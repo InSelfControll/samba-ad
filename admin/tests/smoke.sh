@@ -100,11 +100,14 @@ api alice POST /api/v1/users "$(cat "$TMP/cu.json")" >/dev/null; [[ $CODE == 409
 api alice POST "/api/v1/groups/$SMOKE_GROUP/members" "{\"member\":\"$SMOKE_USER\"}" >/dev/null; [[ $CODE == 200 ]] && ok "add $SMOKE_USER to $SMOKE_GROUP" || fail "add member -> $CODE"
 podman exec dc1 adposix --json show "$SMOKE_USER" > "$TMP/show.json"
 check "adposix show: user has uidNumber and is in $SMOKE_GROUP" python3 -c "import json,sys; d=json.load(open('$TMP/show.json'))['object']; assert int(d['uidNumber'])>=200000; assert any('CN=$SMOKE_GROUP,' in m for m in d['memberOf'])"
-# A previous run may have left a stale cached entry for the same user/group names
-# (deleted and re-created with new IDs); flush client1's SSSD cache first.
+# client1 is bound to dc2: wait until the new membership has replicated there,
+# then drop client1's SSSD cache (it may hold an incomplete initgroups result or
+# a stale entry for the same names from a previous run) and look the user up.
+for _ in $(seq 1 30); do
+  podman exec dc2 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=$SMOKE_USER)" memberOf 2>/dev/null | grep -q "CN=$SMOKE_GROUP," && break; sleep 2
+done
 podman exec client1 sss_cache -E >/dev/null 2>&1 || true
-# SSSD caches entries for 60 s in the lab; wait for the membership to show up
-for _ in $(seq 1 20); do podman exec client1 id "$SMOKE_USER" > "$TMP/id" 2>&1 && grep -q "($SMOKE_GROUP)" "$TMP/id" && break; sleep 5; done
+for _ in $(seq 1 12); do podman exec client1 id "$SMOKE_USER" > "$TMP/id" 2>&1 && grep -q "($SMOKE_GROUP)" "$TMP/id" && break; sleep 5; done
 grep -q "($SMOKE_GROUP)" "$TMP/id" && ok "client1: id $SMOKE_USER shows $SMOKE_GROUP" || fail "client1 id: $(cat "$TMP/id")"
 api alice POST "/api/v1/users/$SMOKE_USER/disable" >/dev/null; [[ $CODE == 200 ]] && ok "disable user" || fail "disable -> $CODE"
 podman exec dc1 adposix --json show "$SMOKE_USER" | jq_ 'd["object"]["disabled"]' | grep -q True && ok "AD shows account disabled" || fail "AD does not show disabled"
