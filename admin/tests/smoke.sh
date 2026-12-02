@@ -17,8 +17,10 @@ STATE=$ROOT/tests/lab/state
 ADMIN_STATE=${ADCTL_STATE_DIR:-$ROOT/admin/state}
 DOMAIN=ad.example.com
 REALM=AD.EXAMPLE.COM
-SMOKE_USER=adctlsmoke
-SMOKE_GROUP=linux-adctl-smoke
+# unique per run: SSSD on the clients keeps stale state for re-used names
+RUN_TAG=$(date +%H%M%S)
+SMOKE_USER=adctlsmoke$RUN_TAG
+SMOKE_GROUP=linux-adctl-smoke-$RUN_TAG
 CLIENT4_IP=10.89.250.24
 TMP=$(mktemp -d)
 chmod 700 "$TMP"
@@ -206,6 +208,9 @@ python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("
 podman exec client4 useradd -m -G wheel onboard >/dev/null 2>&1
 python3 -c 'import sys; print("onboard:" + open(sys.argv[1]).read().strip())' "$TMP/onboard_pw" | podman exec -i client4 chpasswd && ok "temporary password set for client4 user onboard (chpasswd via stdin)" || fail "chpasswd"
 podman exec client4 systemctl is-active sshd >/dev/null 2>&1 && ok "sshd active on client4" || fail "sshd not active on client4"
+# the host may still hold a neighbor entry for the previous container at this IP
+for _ in $(seq 1 20); do ssh-keyscan -T 5 -p 22 "$SSH_IP" 2>/dev/null | grep -q ssh-ed25519 && break; sleep 3; done
+ssh-keyscan -T 5 -p 22 "$SSH_IP" 2>/dev/null | grep -q ssh-ed25519 && ok "client4 reachable over SSH at $SSH_IP" || fail "client4 not reachable at $SSH_IP"
 # ensure a stale pinned key for 10.0.11.2 from an earlier run does not break TOFU
 sed -i "/^\(\[\)\?$SSH_IP\b/d" "$ADMIN_STATE/ssh/known_hosts" 2>/dev/null || true
 python3 -c 'import json,sys; print(json.dumps({"name":"client4","address":sys.argv[1],"port":22,"user":"onboard","auth":"password","password":open(sys.argv[2]).read().strip(),"groups":["staging"]}))' "$SSH_IP" "$TMP/onboard_pw" > "$TMP/ob.json"
@@ -266,7 +271,9 @@ api alice GET /api/v1/me >/dev/null; [[ $CODE == 401 ]] && ok "session invalid a
 if [[ ${KEEP:-0} != 1 ]]; then
   section "cleanup"
   login_api alice "$STATE/user_alice" >/dev/null
-  api alice DELETE "/api/v1/hosts/client4?group=staging" >/dev/null && [[ $CODE == 200 ]] && ok "client4 removed from inventory" || fail "remove client4 -> $CODE"
+  if grep -q 'client4' "$ROOT/ansible/inventories/lab/hosts.yml"; then
+    api alice DELETE "/api/v1/hosts/client4?group=staging" >/dev/null && [[ $CODE == 200 ]] && ok "client4 removed from inventory" || fail "remove client4 -> $CODE"
+  else ok "client4 not in inventory"; fi
   if git -C "$ROOT" diff --quiet HEAD -- ansible/inventories/lab/hosts.yml; then ok "inventory already clean in git"; else
     git -C "$ROOT" -c user.name=adctl -c user.email=adctl@localhost commit -q -m "inventory: client4 removed (adctl smoke test cleanup)" -- ansible/inventories/lab/hosts.yml && ok "inventory cleanup committed" || fail "inventory cleanup commit"; fi
   podman rm -f client4 >/dev/null 2>&1 && ok "client4 container removed" || fail "client4 rm"
