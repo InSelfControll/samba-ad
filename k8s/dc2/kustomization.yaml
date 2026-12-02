@@ -1,0 +1,21 @@
+# DC identity "dc2". Replace placeholders via docs/kubernetes.md before applying.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: samba-ad
+nameSuffix: -dc2
+resources: [../base/dc-statefulset.yaml]
+images:
+  - name: DC_IMAGE
+    newName: registry.example.com/infra/samba-ad-dc
+    digest: sha256:REPLACE_WITH_DIGEST
+patches:
+  - target: {kind: StatefulSet}
+    patch: |-
+      - {op: replace, path: /spec/selector/matchLabels/samba-ad~1dc, value: dc2}
+      - {op: replace, path: /spec/template/metadata/labels/samba-ad~1dc, value: dc2}
+      - {op: replace, path: /spec/template/metadata/annotations/k8s.v1.cni.cncf.io~1networks, value: '[{"name":"samba-lan","interface":"lan0","ips":["192.0.2.11/24"]}]'}
+      - {op: replace, path: /spec/template/spec/hostname, value: dc2}
+      - {op: replace, path: /spec/template/spec/dnsConfig/nameservers, value: [192.0.2.11, 192.0.2.10]}
+      - {op: replace, path: /spec/template/spec/hostAliases, value: [{ip: 192.0.2.11, hostnames: [dc2.ad.example.com, dc2]}]}
+      - {op: replace, path: /spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values, value: [dc2]}
+      - {op: replace, path: /spec/volumeClaimTemplates/0/spec/storageClassName, value: local-xfs}

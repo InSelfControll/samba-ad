@@ -1,0 +1,9 @@
+.venv/
+*.retry
+secrets/
+tests/lab/state/
+tests/results/*.log
+__pycache__/
+target/
+ansible/inventories/*/group_vars/all/vault.yml
+admin/state/

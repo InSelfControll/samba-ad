@@ -1,0 +1,136 @@
+- name: Validate DC inputs
+  ansible.builtin.assert:
+    that:
+      - dc_host_ip is defined
+      - dc_role in ['provision', 'join']
+      - "'@sha256:' in dc_image"
+      - not (ad_domain | lower).endswith('.local')
+      - ad_dns_forwarders | length > 0
+      - dc_host_ip not in ad_dns_forwarders
+    fail_msg: "dc_host_ip/dc_role/dc_image(by digest)/ad_dns_forwarders invalid"
+    quiet: true
+
+- name: Rootful Podman with Quadlet support (rootless is not supported, docs/privileges.md)
+  ansible.builtin.command: podman version --format '{{ "{{" }}.Client.Version{{ "}}" }}'
+  register: podman_version
+  changed_when: false
+  failed_when: podman_version.rc != 0 or podman_version.stdout is version('4.6', '<')
+
+- name: Host packages
+  ansible.builtin.package:
+    name: [podman, attr, acl, rsync, gnupg2, chrony]
+    state: present
+
+- name: Host time synchronisation (the DC container never sets the clock)
+  ansible.builtin.service:
+    name: "{{ 'chronyd' if ansible_facts.os_family == 'RedHat' else 'chrony' }}"
+    state: started
+    enabled: true
+
+- name: Persistent DC directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ dc_data_root }}"
+    - "{{ dc_data_root }}/state"
+    - "{{ dc_data_root }}/etc"
+    - "{{ dc_data_root }}/backup"
+    - /etc/samba-dc
+
+- name: Storage supports security.* xattrs, user xattrs and POSIX ACLs
+  ansible.builtin.shell: |
+    set -euo pipefail
+    f={{ dc_data_root }}/state/.storage-probe
+    trap 'rm -f "$f"' EXIT
+    : > "$f"
+    setfattr -n user.probe -v 1 "$f"
+    setfattr -n security.NTACL -v 0sAA== "$f"
+    setfacl -m u:65534:r "$f"
+    getfacl -p "$f" | grep -q 'user:65534:r'
+    stat -f -c %T {{ dc_data_root }}/state
+  args:
+    executable: /bin/bash
+  register: storage_probe
+  changed_when: false
+
+- name: Report storage filesystem
+  ansible.builtin.debug:
+    msg: "DC storage filesystem: {{ storage_probe.stdout_lines | last }} (xattrs + ACLs OK)"
+
+- name: DC environment for provisioning/join (no secrets)
+  ansible.builtin.template:
+    src: dc.env.j2
+    dest: /etc/samba-dc/dc.env
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Quadlet units (single source is podman/quadlet/*.j2)
+  ansible.builtin.template:
+    src: "{{ role_path }}/../../../podman/quadlet/{{ item.src }}"
+    dest: "/etc/containers/systemd/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: samba-dc.network.j2, dest: samba-dc.network}
+    - {src: samba-dc.container.j2, dest: samba-dc.container}
+  notify: Reload systemd
+
+- name: Backup units
+  ansible.builtin.template:
+    src: "{{ role_path }}/../../../podman/quadlet/{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - {src: samba-dc-backup.service.j2, dest: samba-dc-backup.service}
+    - {src: samba-dc-backup.timer.j2, dest: samba-dc-backup.timer}
+  notify: Reload systemd
+
+- name: Admin scripts
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../podman/{{ item.src }}"
+    dest: "/usr/local/sbin/{{ item.dest }}"
+    mode: "0755"
+  loop:
+    - {src: dc-provision.sh, dest: samba-dc-provision}
+    - {src: dc-backup.sh, dest: samba-dc-backup}
+    - {src: sysvol-sync.sh, dest: samba-dc-sysvol-sync}
+
+- name: Backup configuration
+  ansible.builtin.template:
+    src: backup.env.j2
+    dest: /etc/samba-dc/backup.env
+    mode: "0600"
+
+- name: Flush handlers (render Quadlets before use)
+  ansible.builtin.meta: flush_handlers
+
+- name: Is this DC provisioned?
+  ansible.builtin.stat:
+    path: "{{ dc_data_root }}/state/private/sam.ldb"
+  register: dc_sam
+
+- name: Start the DC (only when already provisioned/joined)
+  ansible.builtin.systemd_service:
+    name: samba-dc.service
+    state: started
+  when: dc_sam.stat.exists
+
+- name: Enable backup timer
+  ansible.builtin.systemd_service:
+    name: samba-dc-backup.timer
+    state: started
+    enabled: true
+  when: dc_sam.stat.exists and dc_backup_offhost_target | length > 0
+
+- name: Next step for an unprovisioned DC
+  ansible.builtin.debug:
+    msg: >-
+      {{ dc_fqdn }} has no domain data. Run on the host, interactively:
+      samba-dc-provision {{ dc_role }}   then   systemctl start samba-dc.service
+  when: not dc_sam.stat.exists

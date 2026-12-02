@@ -1,0 +1,14 @@
+# {{ ansible_managed | default('samba-dc Quadlet network') }}
+# Dedicated LAN address for the DC via macvlan: clients reach the DC directly
+# by its own IP (no NAT, no port publishing, no load balancer).
+# NOTE: macvlan isolates the Podman host itself from the DC IP. The host does
+# not need to reach it (backups use `podman exec`); see docs/deployment-podman.md
+# for an optional macvlan shim.
+[Network]
+NetworkName=samba-dc-lan
+Driver=macvlan
+Options=parent={{ dc_parent_iface }}
+Subnet={{ dc_lan_subnet }}
+Gateway={{ dc_lan_gateway }}
+IPRange={{ dc_host_ip }}/32
+DisableDNS=true

@@ -1,0 +1,11 @@
+FROM docker.io/library/debian:trixie
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv openssh-server openssh-client python3 python3-apt sudo \
+      sssd sssd-ad sssd-tools adcli krb5-user libpam-sss libnss-sss bind9-dnsutils \
+      acl procps dnsutils ca-certificates && \
+    rm -f /etc/ssh/ssh_host_* && systemctl enable ssh && \
+    mkdir -p /etc/systemd/system/ssh.service.d && \
+    printf '[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' \
+      > /etc/systemd/system/ssh.service.d/keygen.conf
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

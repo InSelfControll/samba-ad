@@ -1,0 +1,49 @@
+# Samba AD DC image.
+#
+# Base:     Debian 13 "trixie" (official image, pinned by digest).
+# Samba:    Debian's samba-ad-dc package (Heimdal KDC — the upstream-default and
+#           best-tested AD KDC; Fedora/RHEL-family builds use MIT, which Samba
+#           still documents as the less mature AD option).
+# Updates:  Debian Security Team (DSA/DLA). Rebuild with image/build.sh after
+#           bumping versions in image/versions.env.
+#
+# Build with image/build.sh — it passes the pinned values below.
+ARG BASE_IMAGE
+ARG BASE_DIGEST
+FROM ${BASE_IMAGE}@${BASE_DIGEST}
+
+ARG SAMBA_VERSION
+ARG CHRONY_VERSION
+ARG KRB5_VERSION
+
+# Samba/Kerberos/chrony at exact versions. apt verifies Debian archive
+# signatures; install fails if a pinned version disappears from the archive.
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        samba-ad-dc="${SAMBA_VERSION}" \
+        samba="${SAMBA_VERSION}" \
+        samba-dsdb-modules="${SAMBA_VERSION}" \
+        samba-ad-provision="${SAMBA_VERSION}" \
+        samba-vfs-modules="${SAMBA_VERSION}" \
+        python3-samba="${SAMBA_VERSION}" \
+        winbind="${SAMBA_VERSION}" \
+        smbclient="${SAMBA_VERSION}" \
+        ldb-tools \
+        krb5-user="${KRB5_VERSION}" \
+        chrony="${CHRONY_VERSION}" \
+        tdb-tools acl attr dnsutils iproute2 procps tini ca-certificates; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*; \
+    # Package-shipped config would be mistaken for a provisioned domain.
+    rm -f /etc/samba/smb.conf /etc/krb5.conf; \
+    rm -rf /var/lib/samba/private/* /var/lib/samba/sysvol /var/cache/samba/*; \
+    install -d -m 0750 -o root -g _chrony /var/lib/samba/ntp_signd 2>/dev/null || install -d -m 0750 /var/lib/samba/ntp_signd
+
+COPY --chmod=0755 bin/ /usr/local/sbin/
+
+# AD state (sam.ldb, secrets, SYSVOL, ntp_signd) and smb.conf.
+VOLUME ["/var/lib/samba", "/etc/samba"]
+
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/sbin/dc-entrypoint"]
+CMD ["run"]

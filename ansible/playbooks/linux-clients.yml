@@ -1,0 +1,9 @@
+# Order matters: break-glass first so a bad SSSD/PAM change can't lock us out.
+- name: Linux AD clients
+  hosts: linux_clients
+  become: true
+  roles:
+    - local_breakglass
+    - ad_client_join
+    - sssd_client
+    - access_policy

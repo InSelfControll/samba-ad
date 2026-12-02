@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+includedir /etc/krb5.conf.d/
+
+[libdefaults]
+    default_realm = {{ ad_realm }}
+    dns_lookup_realm = false
+    dns_lookup_kdc = true
+    rdns = false
+    dns_canonicalize_hostname = false
+    ticket_lifetime = 10h
+    renew_lifetime = 7d
+    forwardable = true
+    udp_preference_limit = 0
+    permitted_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96
+
+[domain_realm]
+    .{{ ad_domain }} = {{ ad_realm }}
+    {{ ad_domain }} = {{ ad_realm }}

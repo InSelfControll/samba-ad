@@ -1,0 +1,18 @@
+# Image MUST be referenced by digest in production (docs/image.md).
+dc_image: "registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r1@sha256:REPLACE_WITH_DIGEST"
+dc_data_root: /srv/samba-dc
+dc_fqdn: "{{ inventory_hostname }}"
+dc_parent_iface: eth0
+dc_lan_subnet: 192.0.2.0/24
+dc_lan_gateway: 192.0.2.1
+# Resolvers inside the DC container: itself first, then peer DCs. Never the
+# OPNsense resolver (it forwards the AD zone back to the DCs).
+dc_resolvers: "{{ [dc_host_ip] + (ad_dc_ips | difference([dc_host_ip])) }}"
+dc_ntp_allow: ["{{ dc_lan_subnet }}"]
+dc_ntp_servers: []           # optional: let chronyd -x measure upstream offset
+dc_backup_calendar: "*-*-* 02:17:00"
+dc_backup_gpg_recipient: ""  # fingerprint; public key file in dc_backup_gpg_pubkey
+dc_backup_gpg_pubkey: ""
+dc_backup_offhost_target: "" # e.g. backup@backup.example.com:/backups/samba-dc/
+dc_backup_keep_local: 7
+dc_join_server: "{{ groups['samba_dcs'] | first }}"

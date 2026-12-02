@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Samba AD backup
+
+[Timer]
+OnCalendar={{ dc_backup_calendar | default('*-*-* 02:17:00') }}
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

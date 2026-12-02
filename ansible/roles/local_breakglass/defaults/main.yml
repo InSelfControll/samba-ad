@@ -1,0 +1,3 @@
+breakglass_user: breakglass
+breakglass_uid: 990       # local system range, below AD reserved range
+breakglass_ssh_keys: []

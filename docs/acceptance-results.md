@@ -1,0 +1,73 @@
+# Acceptance test results
+
+Environment: single lab host (Rocky Linux 9, kernel 5.14, Podman 5.8.2, ext4,
+no SELinux), Podman lab from `tests/lab/` on an `--internal` network. DC image
+`samba-ad-dc:4.22.11-deb13u1-r1` (Samba 4.22.11, Debian 13). Clients: Rocky 9
+(SSSD 2.9) ×2 and Debian 13 (SSSD 2.10) as systemd containers. DC1 is
+`podman run`; DC2 is systemd-managed from the production Quadlet template.
+Raw reports with evidence: `tests/results/*.md`.
+
+## Final runs (2026-12-02)
+
+1. Clean rebuild (`tests/run-all.sh`, report `20261202T15…-all.md`):
+   **21 pass, 1 fail (B09), 1 not run (W01).** B09's root cause was a lab-script
+   bug: `lab.sh up` (called by A07) regenerated the break-glass hash with a new
+   salt, so Ansible correctly changed the password. Fixed.
+2. Re-run after the fix (`…-phaseA.md`, `…-phaseB.md`, `…-phaseC.md`):
+   A 8/8 + W01 not run; **B 9/10 (B05 failed, see open issue 1)**; C 4/4.
+   B09 passed (3/3 hosts `changed=0`).
+
+| ID | Requirement | Result |
+|---|---|---|
+| A01 | image pinned (version + base digest) | PASS |
+| A02 | no `--privileged`, no `CAP_SYS_TIME`, `date -s` refused | PASS |
+| A03 | AD SRV records (ldap, kerberos, kpasswd, gc, dc/pdc `_msdcs`) | PASS |
+| A04 | passwords absent from logs, inspect, `/proc/*/cmdline`, provision logs, git | PASS |
+| A05 | Linux joins (Rocky 9, Debian 13) + keytab 0600 | PASS |
+| A06 | secure dynamic DNS registration (GSS-TSIG) | PASS |
+| A07 | container recreation preserves domain identity/data | PASS |
+| A08 | no re-provision on restart; empty volumes refuse to start | PASS |
+| W01 | Windows join, RSAT, GPO | **NOT RUN** (no Windows host) |
+| B01 | identical UID/GID on two clients and in AD | PASS |
+| B02 | allowed SSH logins succeed, unauthorized fail (9 cases) | PASS |
+| B03 | home directories on first login | PASS |
+| B04 | sudo allowed/denied; no Domain Admins rule | PASS |
+| B05 | AD membership controls test directory; inheritance of group + ACL | PASS in clean run; **FAIL** in re-run (open issue 1) |
+| B06 | membership removal within window | PASS (0 s, 6 s); a manual retry took 109 s (open issue 1) |
+| B07 | disabled account denied online | PASS |
+| B08 | disabled account offline | behaviour as documented: **allowed offline with cached creds**, denied after reconnect; break-glass works offline |
+| B09 | re-running automation: no changes | PASS (after lab fix) |
+| B10 | `adposix audit` clean; injected duplicate detected | PASS |
+| C01 | directory + DNS replication | PASS |
+| C02 | SYSVOL: none built in; PDC push sync with ACL verification | PASS |
+| C03 | authentication with either DC stopped | PASS |
+| C04 | Samba backup → GPG → off-host → isolated restore (SID, IDs, kinit, FSMO) | PASS |
+
+Also verified outside the suite: 20 concurrent `adposix` allocations got
+unique GIDs; `ansible-lint` clean; Quadlet units accepted by the Podman
+generator; NixOS module evaluates and the system derivation instantiates
+(nixpkgs 25.11); Kubernetes manifests pass strict schema validation (1.33).
+
+## Open issues before production
+
+1. **SSSD membership propagation timing.** Removal latency varied 0–109 s with
+   `entry_cache_timeout = 60`. Once, a re-granted membership was missing from
+   new SSH sessions for > 10 min (NSS showed it) until SSSD restarted. That
+   caused the B05 re-run failure. It didn't reproduce on a deliberate retry.
+   Investigate on pilot VMs (SSSD debug level 6, memcache, PAC) before you
+   commit to a revocation window.
+2. **Windows (W01)** not executed. Run
+   [windows-administration.md](windows-administration.md) on the pilot network.
+3. **SELinux enforcing** hosts not covered (the lab host and client containers
+   have no SELinux). Re-run A02/A07 on an enforcing DC host and B02–B05 on an
+   enforcing RHEL VM.
+4. **`samba_dc_podman` role** is linted and syntax-checked and its parts are
+   exercised (Quadlet template under systemd, provision/backup/sync scripts),
+   but the role wasn't run end to end. It would have installed packages and
+   units on the lab host.
+5. **Real network:** macvlan on two physical hosts, OPNsense conditional
+   forwarding, firewall scans ([network-and-firewall.md](network-and-firewall.md))
+   are untested; the lab used one host and an internal network.
+6. **Kubernetes** manifests are not deployed to a cluster.
+7. `tests/acceptance.sh` B06 threshold (window + 30 s) may be too tight until
+   issue 1 is understood.

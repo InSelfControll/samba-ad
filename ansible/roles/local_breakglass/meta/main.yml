@@ -1,0 +1,2 @@
+galaxy_info: {role_name: local_breakglass, author: infra, description: Local emergency administrator, license: MIT, min_ansible_version: "2.15"}
+dependencies: []

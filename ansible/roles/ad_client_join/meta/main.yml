@@ -1,0 +1,2 @@
+galaxy_info: {role_name: ad_client_join, author: infra, description: Join Linux host to Samba AD with adcli, license: MIT, min_ansible_version: "2.15"}
+dependencies: []

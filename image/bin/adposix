@@ -1,0 +1,609 @@
+#!/usr/bin/python3
+"""adposix — idempotent RFC2307 identity administration for Samba AD.
+
+Runs on a DC (inside the DC container) against the local directory:
+
+    podman exec samba-dc adposix <command> ...
+
+Design
+  * The numeric-ID range and next-free counters live IN AD, on the standard
+    RFC2307 NIS domain object (CN=<netbios>,CN=ypservers,CN=ypServ30,
+    CN=RpcServices,CN=System,<base>): msSFU30MaxUidNumber /
+    msSFU30MaxGidNumber are the counters (the same ones Windows' former
+    "UNIX Attributes" tab used), the range is stored in its description as
+    "adposix:uid=MIN-MAX;gid=MIN-MAX".
+  * Allocation only happens on the DC holding the PDC emulator FSMO role
+    (single writer across a multi-master domain), inside an ldb
+    transaction, using a delete-old/add-new modify that fails if another
+    writer moved the counter (compare-and-swap). Every candidate is also
+    checked for uniqueness in the directory before use.
+  * Built-in / critical system objects never receive POSIX attributes
+    unless --allow-builtin is given.
+  * Every command is idempotent: it reports "ok" (no change) or "changed".
+    Exit 0 on success, 1 on error, 3 when audit finds problems.
+"""
+import argparse
+import json
+import os
+import re
+import secrets
+import string
+import sys
+
+import ldb
+from samba.auth import system_session
+from samba.dsdb import UF_ACCOUNTDISABLE
+from samba.param import LoadParm
+from samba.samdb import SamDB
+
+RANGE_RE = re.compile(r"adposix:uid=(\d+)-(\d+);gid=(\d+)-(\d+)")
+NAME_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
+DEFAULT_SHELL = "/bin/bash"
+DEFAULT_HOME = "/home/%u"
+
+
+class AdposixError(Exception):
+    pass
+
+
+class Report:
+    def __init__(self, as_json):
+        self.as_json = as_json
+        self.changed = False
+        self.messages = []
+        self.data = {}
+
+    def change(self, msg):
+        self.changed = True
+        self.messages.append(msg)
+
+    def info(self, msg):
+        self.messages.append(msg)
+
+    def emit(self):
+        if self.as_json:
+            print(json.dumps({"changed": self.changed, "messages": self.messages, **self.data}, sort_keys=True))
+        else:
+            for m in self.messages:
+                print(m)
+            print("changed" if self.changed else "ok")
+
+
+# ---------------------------------------------------------------- directory --
+
+def open_samdb(url):
+    lp = LoadParm()
+    lp.load_default()
+    return SamDB(url=url, session_info=system_session(), lp=lp), lp
+
+
+def esc(v):
+    return ldb.binary_encode(str(v))
+
+
+def one(samdb, filt, attrs=None):
+    res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE, expression=filt, attrs=attrs or ["*"])
+    if len(res) > 1:
+        raise AdposixError(f"ambiguous: {len(res)} objects match {filt}")
+    return res[0] if res else None
+
+
+def get_user(samdb, name):
+    return one(samdb, f"(&(objectClass=user)(!(objectClass=computer))(sAMAccountName={esc(name)}))")
+
+
+def get_group(samdb, name):
+    return one(samdb, f"(&(objectClass=group)(sAMAccountName={esc(name)}))")
+
+
+def attr(msg, name, default=None):
+    if msg is None or name not in msg:
+        return default
+    return str(msg[name][0])
+
+
+def is_protected(msg):
+    if attr(msg, "isCriticalSystemObject", "FALSE").upper() == "TRUE":
+        return True
+    sid = msg.get("objectSid", idx=0)
+    if sid is not None:
+        from samba.ndr import ndr_unpack
+        from samba.dcerpc import security
+        rid = int(str(ndr_unpack(security.dom_sid, sid)).rsplit("-", 1)[1])
+        return rid < 1000
+    return False
+
+
+def nis_domain_dn(samdb, lp):
+    netbios = lp.get("workgroup").lower()
+    return ldb.Dn(samdb, f"CN={netbios},CN=ypservers,CN=ypServ30,CN=RpcServices,CN=System,{samdb.domain_dn()}")
+
+
+def nis_domain(samdb, lp):
+    res = samdb.search(base=nis_domain_dn(samdb, lp), scope=ldb.SCOPE_BASE,
+                       attrs=["msSFU30MaxUidNumber", "msSFU30MaxGidNumber", "description"])
+    return res[0]
+
+
+def get_range(samdb, lp):
+    nis = nis_domain(samdb, lp)
+    m = RANGE_RE.search(" ".join(str(d) for d in nis.get("description", [])))
+    if not m:
+        raise AdposixError("no ID range reserved yet; run: adposix range set --uid MIN-MAX --gid MIN-MAX")
+    u0, u1, g0, g1 = map(int, m.groups())
+    return (u0, u1), (g0, g1)
+
+
+def require_pdc(samdb):
+    """Allocation is single-writer: only the PDC emulator allocates."""
+    res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_BASE, attrs=["fSMORoleOwner"])
+    owner = str(res[0]["fSMORoleOwner"][0])
+    me = str(samdb.get_dsServiceName())
+    if owner.lower() != me.lower():
+        raise AdposixError(f"this DC is not the PDC emulator ({owner}); run adposix on the PDC emulator "
+                           "so numeric ID allocation has a single writer")
+
+
+def ids_in_use(samdb, attrname):
+    res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                       expression=f"({attrname}=*)", attrs=[attrname, "sAMAccountName", "objectClass"])
+    used = {}
+    for r in res:
+        used.setdefault(int(str(r[attrname][0])), []).append(attr(r, "sAMAccountName"))
+    return used
+
+
+def id_taken(samdb, attrname, value):
+    res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                       expression=f"({attrname}={int(value)})", attrs=["dn"])
+    return len(res) > 0
+
+
+def allocate(samdb, lp, kind):
+    """Allocate the next free uid/gid. Caller holds a transaction."""
+    counter = "msSFU30MaxUidNumber" if kind == "uid" else "msSFU30MaxGidNumber"
+    attrname = "uidNumber" if kind == "uid" else "gidNumber"
+    (u0, u1), (g0, g1) = get_range(samdb, lp)
+    lo, hi = (u0, u1) if kind == "uid" else (g0, g1)
+    nis = nis_domain(samdb, lp)
+    cur_raw = attr(nis, counter)
+    cur = max(int(cur_raw) if cur_raw else lo, lo)
+    cand = cur
+    while id_taken(samdb, attrname, cand):
+        cand += 1
+    if cand > hi:
+        raise AdposixError(f"{kind} range {lo}-{hi} exhausted")
+    # compare-and-swap: fails with NO_SUCH_ATTRIBUTE if someone else moved it.
+    m = ldb.Message(nis.dn)
+    if cur_raw is not None:
+        m[f"del_{counter}"] = ldb.MessageElement(cur_raw, ldb.FLAG_MOD_DELETE, counter)
+    m[f"add_{counter}"] = ldb.MessageElement(str(cand + 1), ldb.FLAG_MOD_ADD, counter)
+    samdb.modify(m)
+    return cand
+
+
+def in_range(value, rng):
+    return rng[0] <= value <= rng[1]
+
+
+def set_attrs(samdb, dn, changes):
+    m = ldb.Message(dn)
+    for k, v in changes.items():
+        m[k] = ldb.MessageElement(str(v), ldb.FLAG_MOD_REPLACE, k)
+    samdb.modify(m)
+
+
+def with_txn(samdb, fn):
+    samdb.transaction_start()
+    try:
+        out = fn()
+    except BaseException:
+        samdb.transaction_cancel()
+        raise
+    samdb.transaction_commit()
+    return out
+
+
+# ----------------------------------------------------------------- commands --
+
+def cmd_range_set(a, samdb, lp, rep):
+    u0, u1 = map(int, a.uid.split("-"))
+    g0, g1 = map(int, a.gid.split("-"))
+    if not (1000 <= u0 < u1 and 1000 <= g0 < g1):
+        raise AdposixError("ranges must be MIN-MAX with MIN >= 1000 and MIN < MAX")
+    if u1 >= 2**31 or g1 >= 2**31:
+        raise AdposixError("ranges must stay below 2^31")
+    # The range must not contain IDs already used by objects we don't own
+    # unless explicitly accepted (they are skipped by the allocator anyway).
+    for kind, attrname, (lo, hi) in (("uid", "uidNumber", (u0, u1)), ("gid", "gidNumber", (g0, g1))):
+        clash = sorted(i for i in ids_in_use(samdb, attrname) if lo <= i <= hi)
+        if clash:
+            rep.info(f"note: {len(clash)} existing {attrname} values inside new {kind} range (allocator skips them)")
+    for path in a.existing or []:
+        clash = local_id_clashes(path, (u0, u1), (g0, g1))
+        if clash:
+            raise AdposixError(f"range overlaps local IDs in {path}: {clash[:10]}")
+
+    def txn():
+        nis = nis_domain(samdb, lp)
+        desc = " ".join(str(d) for d in nis.get("description", []))
+        want = f"adposix:uid={u0}-{u1};gid={g0}-{g1}"
+        m = RANGE_RE.search(desc)
+        if m and m.group(0) == want:
+            return
+        if m and not a.force:
+            raise AdposixError(f"a different range is already reserved ({m.group(0)}); use --force to change it")
+        newdesc = RANGE_RE.sub(want, desc) if m else (desc + " " + want).strip()
+        set_attrs(samdb, nis.dn, {"description": newdesc})
+        for counter, lo in (("msSFU30MaxUidNumber", u0), ("msSFU30MaxGidNumber", g0)):
+            cur = attr(nis, counter)
+            if cur is None or int(cur) < lo:
+                set_attrs(samdb, nis.dn, {counter: lo})
+        rep.change(f"reserved {want}")
+    with_txn(samdb, txn)
+
+
+def local_id_clashes(path, urange, grange):
+    local = parse_local(path)
+    out = [f"uid {v}={n}" for v, n in local.get("uid", {}).items() if in_range(v, urange)]
+    out += [f"gid {v}={n}" for v, n in local.get("gid", {}).items() if in_range(v, grange)]
+    return sorted(out)
+
+
+def cmd_range_show(a, samdb, lp, rep):
+    (u0, u1), (g0, g1) = get_range(samdb, lp)
+    nis = nis_domain(samdb, lp)
+    rep.data.update(uid_range=[u0, u1], gid_range=[g0, g1],
+                    next_uid=int(attr(nis, "msSFU30MaxUidNumber", u0)),
+                    next_gid=int(attr(nis, "msSFU30MaxGidNumber", g0)))
+    rep.info(f"uid {u0}-{u1} next {rep.data['next_uid']}; gid {g0}-{g1} next {rep.data['next_gid']}")
+
+
+def ensure_gid(samdb, lp, grp, want, rep, allow_builtin):
+    name = attr(grp, "sAMAccountName")
+    have = attr(grp, "gidNumber")
+    if is_protected(grp) and not allow_builtin:
+        if have is None:
+            raise AdposixError(f"{name} is a built-in/critical object; refusing to assign POSIX attributes "
+                               "(use --allow-builtin if this is intended)")
+    if have is not None:
+        if want is not None and int(have) != want:
+            raise AdposixError(f"group {name} already has gidNumber {have} (requested {want}); not changing it")
+        return int(have)
+    if want is not None:
+        if id_taken(samdb, "gidNumber", want):
+            raise AdposixError(f"gidNumber {want} is already in use")
+        gid = want
+    else:
+        require_pdc(samdb)
+        gid = allocate(samdb, lp, "gid")
+    set_attrs(samdb, grp.dn, {"gidNumber": gid})
+    rep.change(f"group {name}: gidNumber={gid}")
+    return gid
+
+
+def cmd_group_ensure(a, samdb, lp, rep):
+    check_name(a.name)
+
+    def txn():
+        grp = get_group(samdb, a.name)
+        if grp is None:
+            ou = a.ou or None
+            samdb.newgroup(a.name, groupou=ou, grouptype=None, description=a.description)
+            rep.change(f"created group {a.name}")
+            grp = get_group(samdb, a.name)
+        gid = ensure_gid(samdb, lp, grp, a.gid, rep, a.allow_builtin)
+        rep.data.update(name=a.name, gidNumber=gid)
+    with_txn(samdb, txn)
+
+
+def check_name(name):
+    if not NAME_RE.match(name):
+        raise AdposixError(f"invalid POSIX name {name!r} (lowercase, start with letter/_, max 32)")
+
+
+def random_password():
+    alphabet = string.ascii_letters + string.digits + "!#%+-.:=@^_~"
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(32))
+        if any(c.isdigit() for c in pw) and any(c.islower() for c in pw) and any(c.isupper() for c in pw):
+            return pw
+
+
+def cmd_user_ensure(a, samdb, lp, rep):
+    check_name(a.name)
+    password = None
+    if a.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+        if not password:
+            raise AdposixError("empty password on stdin")
+
+    def txn():
+        usr = get_user(samdb, a.name)
+        if usr is None:
+            pg = get_group(samdb, a.primary_group)
+            if pg is None or attr(pg, "gidNumber") is None:
+                raise AdposixError(f"primary group {a.primary_group} missing or has no gidNumber; "
+                                   f"run: adposix group ensure {a.primary_group}")
+            samdb.newuser(a.name, password or random_password(), givenname=a.given, surname=a.surname,
+                          userou=a.ou or None, force_password_change_at_next_login_req=password is None)
+            rep.change(f"created user {a.name}" + ("" if password else " (random password; reset it before use)"))
+            usr = get_user(samdb, a.name)
+        elif password:
+            rep.info("user exists; --password-stdin ignored (use samba-tool user setpassword)")
+        if is_protected(usr) and not a.allow_builtin:
+            raise AdposixError(f"{a.name} is a built-in/critical account; refusing to assign POSIX attributes")
+        want = {}
+        uid = attr(usr, "uidNumber")
+        if uid is None:
+            if a.uid is not None:
+                if id_taken(samdb, "uidNumber", a.uid):
+                    raise AdposixError(f"uidNumber {a.uid} is already in use")
+                want["uidNumber"] = a.uid
+            else:
+                require_pdc(samdb)
+                want["uidNumber"] = allocate(samdb, lp, "uid")
+        elif a.uid is not None and int(uid) != a.uid:
+            raise AdposixError(f"user {a.name} already has uidNumber {uid} (requested {a.uid}); not changing it")
+        pg = get_group(samdb, a.primary_group)
+        if pg is None or attr(pg, "gidNumber") is None:
+            raise AdposixError(f"primary group {a.primary_group} missing or has no gidNumber")
+        pgid = int(attr(pg, "gidNumber"))
+        if attr(usr, "gidNumber") is None or (a.primary_group_explicit and int(attr(usr, "gidNumber")) != pgid):
+            want["gidNumber"] = pgid
+        home = (a.home or DEFAULT_HOME).replace("%u", a.name)
+        if attr(usr, "unixHomeDirectory") is None or (a.home and attr(usr, "unixHomeDirectory") != home):
+            want["unixHomeDirectory"] = home
+        shell = a.shell or DEFAULT_SHELL
+        if attr(usr, "loginShell") is None or (a.shell and attr(usr, "loginShell") != shell):
+            want["loginShell"] = shell
+        if want:
+            set_attrs(samdb, usr.dn, want)
+            rep.change(f"user {a.name}: " + ", ".join(f"{k}={v}" for k, v in sorted(want.items())))
+        # primary POSIX group membership in AD too, so ACLs on group work everywhere
+        add_members(samdb, pg, [usr], rep)
+        usr = get_user(samdb, a.name)
+        rep.data.update(name=a.name, uidNumber=int(attr(usr, "uidNumber")), gidNumber=int(attr(usr, "gidNumber")),
+                        unixHomeDirectory=attr(usr, "unixHomeDirectory"), loginShell=attr(usr, "loginShell"))
+    with_txn(samdb, txn)
+
+
+def add_members(samdb, grp, objs, rep):
+    present = {str(v).lower() for v in grp.get("member", [])}
+    m = ldb.Message(grp.dn)
+    todo = [o for o in objs if str(o.dn).lower() not in present]
+    if not todo:
+        return
+    m["member"] = ldb.MessageElement([str(o.dn) for o in todo], ldb.FLAG_MOD_ADD, "member")
+    samdb.modify(m)
+    for o in todo:
+        rep.change(f"added {attr(o, 'sAMAccountName')} to {attr(grp, 'sAMAccountName')}")
+
+
+def resolve_members(samdb, names):
+    objs = []
+    for n in names:
+        o = one(samdb, f"(&(|(objectClass=user)(objectClass=group))(sAMAccountName={esc(n)}))")
+        if o is None:
+            raise AdposixError(f"no such user/group: {n}")
+        objs.append(o)
+    return objs
+
+
+def cmd_member(a, samdb, lp, rep):
+    def txn():
+        grp = get_group(samdb, a.group)
+        if grp is None:
+            raise AdposixError(f"no such group: {a.group}")
+        objs = resolve_members(samdb, a.members)
+        if a.action == "add":
+            add_members(samdb, grp, objs, rep)
+        else:
+            present = {str(v).lower() for v in grp.get("member", [])}
+            todo = [o for o in objs if str(o.dn).lower() in present]
+            if todo:
+                m = ldb.Message(grp.dn)
+                m["member"] = ldb.MessageElement([str(o.dn) for o in todo], ldb.FLAG_MOD_DELETE, "member")
+                samdb.modify(m)
+                for o in todo:
+                    rep.change(f"removed {attr(o, 'sAMAccountName')} from {a.group}")
+    with_txn(samdb, txn)
+
+
+def cmd_user_state(a, samdb, lp, rep):
+    def txn():
+        usr = get_user(samdb, a.name)
+        if usr is None:
+            raise AdposixError(f"no such user: {a.name}")
+        uac = int(attr(usr, "userAccountControl"))
+        disabled = bool(uac & UF_ACCOUNTDISABLE)
+        if a.action == "disable" and not disabled:
+            set_attrs(samdb, usr.dn, {"userAccountControl": uac | UF_ACCOUNTDISABLE})
+            rep.change(f"disabled {a.name}")
+        elif a.action == "enable" and disabled:
+            set_attrs(samdb, usr.dn, {"userAccountControl": uac & ~UF_ACCOUNTDISABLE})
+            rep.change(f"enabled {a.name}")
+    with_txn(samdb, txn)
+
+
+def cmd_show(a, samdb, lp, rep):
+    o = one(samdb, f"(&(|(objectClass=user)(objectClass=group))(sAMAccountName={esc(a.name)}))",
+            ["sAMAccountName", "uidNumber", "gidNumber", "unixHomeDirectory", "loginShell",
+             "userAccountControl", "memberOf", "objectClass"])
+    if o is None:
+        raise AdposixError(f"no such object: {a.name}")
+    d = {k: [str(v) for v in o[k]] if len(o[k]) > 1 or k == "memberOf" else str(o[k][0])
+         for k in o.keys() if k not in ("dn", "objectClass")}
+    if "userAccountControl" in d:
+        d["disabled"] = bool(int(d["userAccountControl"]) & UF_ACCOUNTDISABLE)
+    rep.data.update(object=d)
+    rep.info(json.dumps(d, indent=2, sort_keys=True))
+
+
+def cmd_audit(a, samdb, lp, rep):
+    problems = []
+    for attrname in ("uidNumber", "gidNumber"):
+        objclass = "user" if attrname == "uidNumber" else "group"
+        res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                           expression=f"(&(objectClass={objclass})({attrname}=*))", attrs=[attrname, "sAMAccountName"])
+        seen = {}
+        for r in res:
+            seen.setdefault(int(str(r[attrname][0])), []).append(attr(r, "sAMAccountName"))
+        for v, names in sorted(seen.items()):
+            if len(names) > 1:
+                problems.append(f"duplicate {attrname} {v}: {', '.join(sorted(names))}")
+    # users that carry some POSIX attributes but not all
+    res = samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                       expression="(&(objectClass=user)(!(objectClass=computer))"
+                                  "(|(uidNumber=*)(gidNumber=*)(unixHomeDirectory=*)(loginShell=*)))",
+                       attrs=["sAMAccountName", "uidNumber", "gidNumber", "unixHomeDirectory", "loginShell"])
+    gids = {int(str(r["gidNumber"][0])) for r in samdb.search(
+        base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE, expression="(&(objectClass=group)(gidNumber=*))",
+        attrs=["gidNumber"])}
+    for r in res:
+        missing = [k for k in ("uidNumber", "gidNumber", "unixHomeDirectory", "loginShell") if k not in r]
+        if missing:
+            problems.append(f"user {attr(r, 'sAMAccountName')} missing {', '.join(missing)}")
+        elif int(str(r["gidNumber"][0])) not in gids:
+            problems.append(f"user {attr(r, 'sAMAccountName')} primary gidNumber {r['gidNumber'][0]} "
+                            "does not match any AD group")
+    # members of POSIX groups that are not POSIX-enabled themselves
+    for g in samdb.search(base=samdb.domain_dn(), scope=ldb.SCOPE_SUBTREE,
+                          expression=f"(&(objectClass=group)(gidNumber=*)(sAMAccountName={esc(a.prefix)}*))",
+                          attrs=["sAMAccountName", "member"]):
+        for mdn in g.get("member", []):
+            mo = samdb.search(base=str(mdn), scope=ldb.SCOPE_BASE,
+                              attrs=["sAMAccountName", "uidNumber", "gidNumber", "objectClass"])[0]
+            classes = {str(c) for c in mo["objectClass"]}
+            if "computer" in classes:
+                continue
+            if "group" in classes and "gidNumber" not in mo:
+                problems.append(f"group {attr(g, 'sAMAccountName')} contains non-POSIX group {attr(mo, 'sAMAccountName')}")
+            elif "user" in classes and "uidNumber" not in mo:
+                problems.append(f"group {attr(g, 'sAMAccountName')} contains non-POSIX user {attr(mo, 'sAMAccountName')}")
+    # IDs outside the reserved range (informational: may be preserved migration IDs)
+    outside = []
+    try:
+        urng, grng = get_range(samdb, lp)
+        for v, names in ids_in_use(samdb, "uidNumber").items():
+            if not in_range(v, urng):
+                outside.append(f"uidNumber {v} ({', '.join(names)})")
+        for v, names in ids_in_use(samdb, "gidNumber").items():
+            if not in_range(v, grng):
+                outside.append(f"gidNumber {v} ({', '.join(names)})")
+    except AdposixError as e:
+        problems.append(str(e))
+    for path in a.existing or []:
+        local = parse_local(path)
+        for kind, attrname in (("uid", "uidNumber"), ("gid", "gidNumber")):
+            ad = ids_in_use(samdb, attrname)
+            for v, lname in local.get(kind, {}).items():
+                if v in ad and lname not in ad[v]:
+                    problems.append(f"{path}: local {kind} {v} ({lname}) collides with AD {attrname} ({', '.join(ad[v])})")
+    rep.data.update(problems=problems, outside_range=sorted(outside))
+    for p in problems:
+        rep.info(f"PROBLEM: {p}")
+    for o in sorted(outside):
+        rep.info(f"note: outside reserved range: {o}")
+    if not problems:
+        rep.info("audit: no problems found")
+    return 3 if problems else 0
+
+
+def parse_local(path):
+    """passwd- or group-format file -> {'uid': {n: name}} / {'gid': {n: name}}."""
+    out = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            p = line.rstrip("\n").split(":")
+            if len(p) >= 7 and p[2].isdigit():
+                out.setdefault("uid", {})[int(p[2])] = p[0]
+            elif len(p) == 4 and p[2].isdigit():
+                out.setdefault("gid", {})[int(p[2])] = p[0]
+    return out
+
+
+# --------------------------------------------------------------------- main --
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="adposix", description=__doc__.split("\n\n")[0])
+    ap.add_argument("-H", "--url", default="/var/lib/samba/private/sam.ldb", help="ldb URL (default: local sam.ldb)")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("range", help="reserve/show the numeric ID range")
+    rs = r.add_subparsers(dest="action", required=True)
+    p = rs.add_parser("set")
+    p.add_argument("--uid", required=True, metavar="MIN-MAX")
+    p.add_argument("--gid", required=True, metavar="MIN-MAX")
+    p.add_argument("--existing", action="append", metavar="FILE", help="passwd/group file whose IDs must not overlap")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_range_set)
+    rs.add_parser("show").set_defaults(fn=cmd_range_show)
+
+    g = sub.add_parser("group", help="groups")
+    gs = g.add_subparsers(dest="action", required=True)
+    p = gs.add_parser("ensure")
+    p.add_argument("name")
+    p.add_argument("--gid", type=int, help="explicit gidNumber (migration); default: allocate")
+    p.add_argument("--description")
+    p.add_argument("--ou", help="OU relative DN, e.g. OU=Groups,OU=Linux")
+    p.add_argument("--allow-builtin", action="store_true")
+    p.set_defaults(fn=cmd_group_ensure)
+
+    u = sub.add_parser("user", help="users")
+    us = u.add_subparsers(dest="action", required=True)
+    p = us.add_parser("ensure")
+    p.add_argument("name")
+    p.add_argument("--given")
+    p.add_argument("--surname")
+    p.add_argument("--uid", type=int, help="explicit uidNumber (migration); default: allocate")
+    p.add_argument("--primary-group", default=None)
+    p.add_argument("--home", help="unixHomeDirectory, %%u = username (default /home/%%u)")
+    p.add_argument("--shell", help="loginShell (default /bin/bash)")
+    p.add_argument("--ou", help="OU relative DN, e.g. OU=Users,OU=Linux")
+    p.add_argument("--password-stdin", action="store_true", help="initial password on stdin (new users only)")
+    p.add_argument("--allow-builtin", action="store_true")
+    p.set_defaults(fn=cmd_user_ensure)
+    for act in ("disable", "enable"):
+        p = us.add_parser(act)
+        p.add_argument("name")
+        p.set_defaults(fn=cmd_user_state)
+
+    m = sub.add_parser("member", help="group membership")
+    ms = m.add_subparsers(dest="action", required=True)
+    for act in ("add", "remove"):
+        p = ms.add_parser(act)
+        p.add_argument("group")
+        p.add_argument("members", nargs="+")
+        p.set_defaults(fn=cmd_member)
+
+    p = sub.add_parser("show", help="show POSIX view of a user/group")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_show)
+
+    p = sub.add_parser("audit", help="find duplicate/missing numeric IDs")
+    p.add_argument("--prefix", default="linux-", help="group name prefix whose members must be POSIX-enabled")
+    p.add_argument("--existing", action="append", metavar="FILE", help="local passwd/group file to cross-check")
+    p.set_defaults(fn=cmd_audit)
+
+    a = ap.parse_args(argv)
+    if a.cmd == "user" and a.action == "ensure":
+        a.primary_group_explicit = a.primary_group is not None
+        a.primary_group = a.primary_group or os.environ.get("ADPOSIX_PRIMARY_GROUP", "linux-users")
+    rep = Report(a.json)
+    try:
+        samdb, lp = open_samdb(a.url)
+        rc = a.fn(a, samdb, lp, rep) or 0
+    except (AdposixError, ldb.LdbError) as e:
+        if a.json:
+            print(json.dumps({"failed": True, "msg": str(e)}))
+        else:
+            print(f"adposix: error: {e}", file=sys.stderr)
+        return 1
+    rep.emit()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

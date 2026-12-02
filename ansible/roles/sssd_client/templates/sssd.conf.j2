@@ -1,0 +1,55 @@
+# {{ ansible_managed }}
+# Identity: AD RFC2307 attributes (uidNumber/gidNumber/unixHomeDirectory/loginShell).
+# Login access: access_provider = simple, groups from Ansible access_policy.
+[sssd]
+services = nss, pam
+domains = {{ ad_domain }}
+
+[domain/{{ ad_domain }}]
+id_provider = ad
+auth_provider = ad
+chpass_provider = ad
+ad_domain = {{ ad_domain }}
+krb5_realm = {{ ad_realm }}
+ad_server = {{ (sssd_ad_servers + ['_srv_']) | join(', ') if sssd_ad_servers else '_srv_' }}
+
+# Use explicit AD POSIX attributes; never synthesize IDs from SIDs.
+ldap_id_mapping = false
+ldap_schema = ad
+use_fully_qualified_names = false
+default_shell = {{ sssd_default_shell }}
+fallback_homedir = /home/%u
+
+# Login policy: ONE mechanism — the simple access provider.
+access_provider = simple
+simple_allow_groups = {{ effective_policy.login_groups | join(', ') }}
+# GPO-based access control is only evaluated by access_provider = ad; set
+# explicitly so a future switch to the ad provider cannot silently start
+# enforcing Windows logon-rights GPOs on Linux.
+ad_gpo_access_control = disabled
+
+# Cache & revocation (docs/linux-clients.md#revocation)
+cache_credentials = true
+entry_cache_timeout = {{ sssd_entry_cache_timeout }}
+refresh_expired_interval = {{ (sssd_entry_cache_timeout * 0.75) | int }}
+krb5_store_password_if_offline = false
+account_cache_expiration = {{ [sssd_offline_credentials_days | int, 1] | max }}
+
+# Secure dynamic DNS registration of this host (GSS-TSIG with machine keytab)
+dyndns_update = {{ sssd_dyndns_update | lower }}
+dyndns_update_ptr = false
+dyndns_refresh_interval = 43200
+dyndns_ttl = 3600
+
+enumerate = false
+ignore_group_members = false
+
+[nss]
+# local accounts that AD must never shadow
+filter_users = root, {{ breakglass_user | default('breakglass') }}
+filter_groups = root, wheel, sudo, adm, {{ breakglass_user | default('breakglass') }}
+
+[pam]
+offline_credentials_expiration = {{ sssd_offline_credentials_days }}
+offline_failed_login_attempts = {{ sssd_offline_failed_login_attempts }}
+offline_failed_login_delay = {{ sssd_offline_failed_login_delay }}

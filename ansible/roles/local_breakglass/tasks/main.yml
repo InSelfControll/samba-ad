@@ -1,0 +1,42 @@
+# A LOCAL administrator that works when AD/SSSD is down or misconfigured.
+- name: Validate break-glass inputs
+  ansible.builtin.assert:
+    that:
+      - breakglass_password_hash is defined
+      - breakglass_password_hash is match('^\$(6|y|2b)\$')
+    fail_msg: breakglass_password_hash must be a crypt hash from the vault
+    quiet: true
+
+- name: Break-glass local user
+  ansible.builtin.user:
+    name: "{{ breakglass_user }}"
+    uid: "{{ breakglass_uid }}"
+    password: "{{ breakglass_password_hash }}"
+    shell: /bin/bash
+    create_home: true
+  no_log: true
+
+- name: Break-glass SSH keys
+  ansible.posix.authorized_key:
+    user: "{{ breakglass_user }}"
+    key: "{{ breakglass_ssh_keys | join('\n') }}"
+    exclusive: true
+  when: breakglass_ssh_keys | length > 0
+
+- name: Break-glass sudo rule (independent of AD)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/10-breakglass
+    content: |
+      # Managed by Ansible: local emergency administrator
+      {{ breakglass_user }} ALL=(ALL) ALL
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+# Precedence over AD is guaranteed by SSSD filter_users/filter_groups (see
+# sssd_client), independent of NSS module order, which can differ between
+# distributions and authselect profiles.
+- name: Local files are consulted by NSS
+  ansible.builtin.command: grep -Eq '^passwd:.*\sfiles(\s|$)' /etc/nsswitch.conf
+  changed_when: false

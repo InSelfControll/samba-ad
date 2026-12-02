@@ -1,0 +1,71 @@
+# One-shot creation of the ADDITIONAL DC (joins via dc1)'s data on its PVC. Run once, before the
+# dc1 StatefulSet. The entrypoint refuses if the PVC already holds a domain.
+#
+#   kubectl -n samba-ad create secret generic samba-admin-password \
+#       --from-file=samba_admin_password=/dev/stdin    # type it, Ctrl-D; never a manifest
+#   kubectl apply -f jobs/join-dc2.yaml && kubectl -n samba-ad wait --for=condition=complete job/join-dc2
+#   kubectl -n samba-ad delete secret samba-admin-password
+#
+# The PVC name is the StatefulSet's claim: data-samba-dc-dc2-0. Create it by
+# applying the dc1 overlay with replicas 0 first, or let this Job create it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-samba-dc-dc2-0
+  namespace: samba-ad
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-xfs
+  resources: {requests: {storage: 10Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: join-dc2
+  namespace: samba-ad
+spec:
+  backoffLimit: 0            # never retry a half-done provision automatically
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      annotations:
+        k8s.v1.cni.cncf.io/networks: '[{"name":"samba-lan","interface":"lan0","ips":["192.0.2.11/24"]}]'
+    spec:
+      restartPolicy: Never
+      hostname: dc2
+      automountServiceAccountToken: false
+      dnsPolicy: None
+      dnsConfig: {nameservers: [192.0.2.10], searches: [ad.example.com]}
+      hostAliases: [{ip: 192.0.2.11, hostnames: [dc2.ad.example.com, dc2]}]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{key: samba-ad/dc-node, operator: In, values: [dc2]}]
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: provision
+          image: registry.example.com/infra/samba-ad-dc@sha256:REPLACE_WITH_DIGEST
+          args: [join]
+          env:
+            - {name: AD_REALM, value: AD.EXAMPLE.COM}
+            - {name: AD_DOMAIN, value: EXAMPLE}
+            - {name: DC_HOST_IP, value: 192.0.2.11}
+            - {name: DNS_FORWARDERS, value: 192.0.2.1}
+            - {name: JOIN_SERVER, value: dc1.ad.example.com}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID, SYS_ADMIN]
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/samba, subPath: state}
+            - {name: data, mountPath: /etc/samba, subPath: etc}
+            - {name: admin-password, mountPath: /run/secrets, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: data-samba-dc-dc2-0}
+        - name: admin-password
+          secret: {secretName: samba-admin-password, defaultMode: 0400}

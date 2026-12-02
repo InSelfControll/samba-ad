@@ -1,0 +1,27 @@
+# Render the PRODUCTION Quadlet template for a lab DC so systemd manages it
+# exactly as in production (only network/name/paths differ).
+- hosts: localhost
+  gather_facts: false
+  vars:
+    ad_domain: ad.example.com
+    dc_quadlet_network: adlab.network
+  tasks:
+    - name: External lab network reference for Quadlet
+      ansible.builtin.copy:
+        dest: /etc/containers/systemd/adlab.network
+        content: |
+          [Network]
+          NetworkName=adlab
+          Internal=true
+          DisableDNS=true
+          Subnet=10.89.250.0/24
+    - name: DC Quadlet from podman/quadlet/samba-dc.container.j2
+      ansible.builtin.template:
+        src: ../../podman/quadlet/samba-dc.container.j2
+        dest: "/etc/containers/systemd/adlab-{{ dc_name }}.container"
+      vars:
+        dc_container_name: "{{ dc_name }}"
+        dc_fqdn: "{{ dc_name }}.ad.example.com"
+        dc_resolvers: ["{{ dc_ip }}", "10.89.250.10"]
+        dc_ntp_allow: [10.89.250.0/24]
+        dc_ntp_servers: []

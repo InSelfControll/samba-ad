@@ -1,0 +1,6 @@
+ad_client_packages_redhat: [sssd, sssd-ad, sssd-tools, adcli, krb5-workstation, oddjob, oddjob-mkhomedir, authselect, acl, bind-utils]
+ad_client_packages_debian: [sssd, sssd-ad, sssd-tools, adcli, krb5-user, libpam-sss, libnss-sss, acl, bind9-dnsutils]
+ad_computer_ou: ""
+ad_client_hostname: "{{ inventory_hostname_short }}"
+ad_client_fqdn: "{{ ad_client_hostname }}.{{ ad_domain }}"
+ad_client_packages_offline: false   # true for air-gapped hosts with packages pre-staged

@@ -1,0 +1,21 @@
+# ---- Discovery values (placeholders; see docs/discovery.md) ---------------
+ad_realm: AD.EXAMPLE.COM          # subdomain of a domain you own; never .local
+ad_domain: "{{ ad_realm | lower }}"
+ad_netbios: EXAMPLE
+ad_base_dn: "DC={{ ad_domain.split('.') | join(',DC=') }}"
+ad_dc_ips: [192.0.2.10, 192.0.2.11]
+ad_dns_forwarders: [192.0.2.1]    # OPNsense Unbound (non-AD names)
+ad_join_user: svc-linux-join      # delegated join account, NOT Administrator
+# ad_join_password comes from vault.yml (ansible-vault encrypted)
+ad_computer_ou: "OU=Linux,OU=Computers"   # relative to the domain DN; "" = default container
+
+# ---- SSSD cache / offline behaviour (see docs/linux-clients.md) ------------
+sssd_entry_cache_timeout: 300          # max seconds a membership change is cached
+sssd_offline_credentials_days: 1        # cached-password logins allowed while DCs unreachable
+sssd_offline_failed_login_attempts: 3
+sssd_offline_failed_login_delay: 5
+sssd_dyndns_update: true
+
+# ---- break-glass local admin ----------------------------------------------
+breakglass_user: breakglass
+# breakglass_password_hash and breakglass_ssh_keys come from vault.yml

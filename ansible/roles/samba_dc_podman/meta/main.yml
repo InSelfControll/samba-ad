@@ -1,0 +1,2 @@
+galaxy_info: {role_name: samba_dc_podman, author: infra, description: Samba AD DC as a rootful Podman Quadlet, license: MIT, min_ansible_version: "2.15"}
+dependencies: []

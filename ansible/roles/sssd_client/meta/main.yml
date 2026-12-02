@@ -1,0 +1,2 @@
+galaxy_info: {role_name: sssd_client, author: infra, description: SSSD/NSS/PAM for Samba AD with RFC2307 IDs, license: MIT, min_ansible_version: "2.15"}
+dependencies: []

@@ -1,0 +1,2 @@
+galaxy_info: {role_name: access_policy, author: infra, description: Sudo and directory ACL policy from the access_policy data model, license: MIT, min_ansible_version: "2.15"}
+dependencies: []

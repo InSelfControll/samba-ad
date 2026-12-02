@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+"""Readiness probe: DNS, Kerberos, LDAP and SMB answer locally and the
+directory reports itself synchronized. Never restarts anything."""
+import socket
+import subprocess
+import sys
+
+for port in (53, 88, 389, 445):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=3).close()
+    except OSError as e:
+        sys.exit(f"port {port}/tcp not answering: {e}")
+
+r = subprocess.run(
+    ["ldbsearch", "-H", "ldap://127.0.0.1", "-s", "base", "-b", "", "isSynchronized"],
+    capture_output=True, text=True, timeout=10)
+if "isSynchronized: TRUE" not in r.stdout:
+    sys.exit("rootDSE does not report isSynchronized: TRUE")
+print("ready")

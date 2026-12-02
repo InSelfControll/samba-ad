@@ -1,0 +1,6 @@
+- name: Samba AD domain controllers (Podman Quadlet)
+  hosts: samba_dcs
+  become: true
+  serial: 1          # one DC at a time
+  roles:
+    - samba_dc_podman

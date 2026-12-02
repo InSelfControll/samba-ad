@@ -1,0 +1,86 @@
+- name: Compute effective access policy for this host
+  ansible.builtin.set_fact:
+    effective_policy: "{{ access_policy | effective_access_policy(group_names) }}"
+
+- name: A host must allow at least one login group
+  ansible.builtin.assert:
+    that: effective_policy.login_groups | length > 0
+    fail_msg: "no access_policy login_groups apply to {{ inventory_hostname }} — every AD login would be denied"
+    quiet: true
+
+- name: Ensure /etc/sssd and conf.d exist with restricted permissions
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ sssd_dir_mode }}"
+  loop: [/etc/sssd, /etc/sssd/conf.d]
+
+- name: SSSD configuration (validated with sssctl before install)
+  ansible.builtin.template:
+    src: sssd.conf.j2
+    dest: /etc/sssd/sssd.conf
+    owner: root
+    group: root
+    mode: "{{ sssd_conf_mode }}"
+    validate: sssctl config-check -c %s -s /etc/sssd/conf.d
+  notify: Restart sssd
+
+- name: RHEL-family PAM/NSS via authselect (sssd + mkhomedir)
+  when: ansible_facts.os_family == 'RedHat'
+  block:
+    - name: Read current authselect profile
+      ansible.builtin.command: authselect current --raw
+      register: authselect_current
+      changed_when: false
+      failed_when: false
+    - name: Select sssd profile with mkhomedir
+      ansible.builtin.command: authselect select sssd with-mkhomedir --force
+      when: authselect_current.stdout | trim != 'sssd with-mkhomedir'
+      changed_when: true
+    - name: Enable oddjobd (SELinux-aware home creation)
+      ansible.builtin.service:
+        name: oddjobd
+        state: started
+        enabled: true
+
+- name: Debian-family PAM/NSS
+  when: ansible_facts.os_family == 'Debian'
+  block:
+    - name: Enable pam_sss and pam_mkhomedir profiles
+      ansible.builtin.command: pam-auth-update --enable sss --enable mkhomedir
+      changed_when: false   # idempotent; reported via the check below
+    - name: Verify mkhomedir is in the PAM session stack
+      ansible.builtin.command: grep -q pam_mkhomedir.so /etc/pam.d/common-session
+      changed_when: false
+    - name: NSS uses local files first, then sss
+      ansible.builtin.lineinfile:
+        path: /etc/nsswitch.conf
+        regexp: "^{{ item }}:"
+        line: "{{ item }}:{{ ' ' * (15 - item | length) }}files sss"
+      loop: [passwd, group, shadow]
+
+- name: Sudo policy comes from local files only (Ansible), never from LDAP/SSSD
+  ansible.builtin.lineinfile:
+    path: /etc/nsswitch.conf
+    regexp: "^sudoers:"
+    line: "sudoers:        files"
+
+- name: Start sssd
+  ansible.builtin.service:
+    name: sssd
+    state: started
+    enabled: true
+
+- name: Flush handlers so later roles can resolve AD groups
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait until AD login groups resolve through NSS
+  ansible.builtin.command: getent group {{ item }}
+  loop: "{{ effective_policy.login_groups }}"
+  register: getent_login
+  retries: 12
+  delay: 5
+  until: getent_login.rc == 0
+  changed_when: false

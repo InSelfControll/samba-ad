@@ -1,0 +1,53 @@
+- name: Compute effective access policy for this host
+  ansible.builtin.set_fact:
+    effective_policy: "{{ access_policy | effective_access_policy(group_names) }}"
+
+- name: AD groups referenced by sudo/directory rules resolve through NSS
+  ansible.builtin.command: getent group {{ item }}
+  loop: "{{ (effective_policy.sudo | map(attribute='group') | list
+            + effective_policy.directories | map(attribute='group') | list
+            + effective_policy.directories | map(attribute='acl') | flatten | map(attribute='group') | list) | unique }}"
+  changed_when: false
+
+- name: Sudo rules derived from access_policy (validated with visudo)
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: /etc/sudoers.d/50-ad-access-policy
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Managed directories (never recursive)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+    recurse: false
+  loop: "{{ effective_policy.directories }}"
+  loop_control: {label: "{{ item.path }}"}
+
+- name: Directory access ACL entries
+  ansible.posix.acl:
+    path: "{{ item.0.path }}"
+    etype: group
+    entity: "{{ item.1.group }}"
+    permissions: "{{ item.1.perms }}"
+    state: present
+    recursive: false
+  loop: "{{ effective_policy.directories | subelements('acl') }}"
+  loop_control: {label: "{{ item.0.path }} g:{{ item.1.group }}:{{ item.1.perms }}"}
+
+- name: Directory default ACL entries (inherited by new files/dirs)
+  ansible.posix.acl:
+    path: "{{ item.0.path }}"
+    etype: group
+    entity: "{{ item.1.group }}"
+    permissions: "{{ item.1.perms }}"
+    default: true
+    state: present
+    recursive: false
+  loop: "{{ effective_policy.directories | selectattr('default_acl') | subelements('acl') }}"
+  loop_control: {label: "{{ item.0.path }} d:g:{{ item.1.group }}:{{ item.1.perms }}"}

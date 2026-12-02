@@ -1,0 +1,5 @@
+# Copy to vault.yml and encrypt:  ansible-vault encrypt group_vars/all/vault.yml
+# Never commit the unencrypted file (vault.yml is git-ignored unless encrypted).
+ad_join_password: "CHANGE-ME"
+breakglass_password_hash: "$6$CHANGE-ME"      # mkpasswd -m sha-512
+breakglass_ssh_keys: []

@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Source: access_policy (group_vars/all/access_policy.yml). Do not edit here.
+{% for r in effective_policy.sudo %}
+# from access_policy.{{ r.source }}
+%{{ r.group }} ALL=({{ r.runas }}) {{ 'NOPASSWD: ' if r.nopasswd else '' }}{{ r.commands | join(', ') }}
+{% endfor %}

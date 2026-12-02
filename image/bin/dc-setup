@@ -1,0 +1,126 @@
+#!/usr/bin/python3
+"""First-time DC creation (provision / join).
+
+Called only by `dc-entrypoint provision|join` after it has verified the
+volumes are empty. samba-tool runs in-process so the password read from the
+secret file never appears in any process argv, environment or log line.
+
+Inputs (environment, non-secret):
+  AD_REALM          e.g. AD.EXAMPLE.COM
+  AD_DOMAIN         NetBIOS name, e.g. EXAMPLE
+  DC_HOST_IP        this DC's dedicated IP
+  DNS_FORWARDERS    space separated upstream resolvers (NOT the AD zone forwarder)
+  AD_SITE           optional AD site name
+  JOIN_SERVER       (join) FQDN or IP of an existing DC
+  JOIN_USER         (join) admin account, default Administrator
+Secrets (files):
+  /run/secrets/samba_admin_password
+"""
+import os
+import sys
+
+from samba.netcmd.main import samba_tool
+
+SECRET = os.environ.get("ADMIN_PASSWORD_FILE", "/run/secrets/samba_admin_password")
+
+COMMON_OPTS = [
+    "--option=ntp signd socket directory = /var/lib/samba/ntp_signd",
+    "--option=load printers = no",
+    "--option=printing = bsd",
+    "--option=printcap name = /dev/null",
+    "--option=disable spoolss = yes",
+    "--option=disable netbios = yes",
+    "--option=smb ports = 445",
+    "--option=ldap server require strong auth = yes",
+    "--option=restrict anonymous = 2",
+    "--option=server min protocol = SMB2_10",
+    "--option=kerberos encryption types = strong",
+]
+
+
+def need(name):
+    v = os.environ.get(name, "").strip()
+    if not v:
+        sys.exit(f"dc-setup: required environment variable {name} is not set")
+    return v
+
+
+def read_secret():
+    try:
+        with open(SECRET, encoding="utf-8") as f:
+            pw = f.read().rstrip("\r\n")
+    except OSError as e:
+        sys.exit(f"dc-setup: cannot read admin password secret {SECRET}: {e.strerror}")
+    if len(pw) < 12:
+        sys.exit("dc-setup: admin password secret is shorter than 12 characters")
+    return pw
+
+
+def forwarder_opts():
+    """Explicit upstream resolvers for non-AD names (e.g. OPNsense Unbound).
+
+    Required: without it samba-tool copies whatever is in the container's
+    resolv.conf, which is environment-dependent. A forwarder pointing back at
+    this DC would create a loop, so that is rejected."""
+    fw = need("DNS_FORWARDERS").split()
+    own = {os.environ.get("DC_HOST_IP", ""), "127.0.0.1", "::1"}
+    if own.intersection(fw):
+        sys.exit("dc-setup: DNS_FORWARDERS must not point at this DC (forwarding loop)")
+    return [f"--option=dns forwarder = {' '.join(fw)}"]
+
+
+def provision():
+    realm = need("AD_REALM").upper()
+    domain = need("AD_DOMAIN").upper()
+    ip = need("DC_HOST_IP")
+    if realm.endswith(".LOCAL"):
+        sys.exit("dc-setup: .local AD domains are not allowed (mDNS conflict)")
+    args = [
+        "domain", "provision",
+        f"--realm={realm}", f"--domain={domain}",
+        "--server-role=dc", "--dns-backend=SAMBA_INTERNAL",
+        "--use-rfc2307", f"--host-ip={ip}",
+        f"--adminpass={read_secret()}",
+        "--option=bind interfaces only = no",
+    ] + COMMON_OPTS + forwarder_opts()
+    if os.environ.get("AD_SITE"):
+        args.append(f"--site={os.environ['AD_SITE']}")
+    return samba_tool(*args)
+
+
+def join():
+    realm = need("AD_REALM").upper()
+    server = need("JOIN_SERVER")
+    user = os.environ.get("JOIN_USER", "Administrator")
+    args = [
+        "domain", "join", realm, "DC",
+        f"--server={server}",
+        f"--username={user}", f"--password={read_secret()}",
+        "--dns-backend=SAMBA_INTERNAL",
+        "--option=idmap_ldb:use rfc2307 = yes",
+    ] + COMMON_OPTS + forwarder_opts()
+    if os.environ.get("AD_SITE"):
+        args.append(f"--site={os.environ['AD_SITE']}")
+    return samba_tool(*args)
+
+
+def write_identity(kind):
+    import socket
+    with open("/var/lib/samba/.dc-identity", "w", encoding="utf-8") as f:
+        f.write(f"hostname={socket.gethostname()}\nrealm={os.environ['AD_REALM'].upper()}\n"
+                f"ip={os.environ.get('DC_HOST_IP','')}\ncreated_by={kind}\n")
+
+
+def main():
+    kind = sys.argv[1] if len(sys.argv) > 1 else ""
+    if kind not in ("provision", "join"):
+        sys.exit("usage: dc-setup provision|join")
+    rc = provision() if kind == "provision" else join()
+    if rc:
+        sys.exit(f"dc-setup: samba-tool {kind} failed (rc={rc}); volumes must be wiped before retrying")
+    write_identity(kind)
+    print(f"dc-setup: {kind} completed", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

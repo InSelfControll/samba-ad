@@ -1,0 +1,19 @@
+# Requires Multus + the macvlan CNI plugin on the DC nodes (docs/kubernetes.md).
+# IPAM "static": each DC pod requests its own fixed LAN IP via annotation.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: samba-lan
+  namespace: samba-ad
+spec:
+  config: |
+    {
+      "cniVersion": "0.4.0",
+      "type": "macvlan",
+      "master": "LAN_PARENT_IFACE",
+      "mode": "bridge",
+      "ipam": {
+        "type": "static",
+        "routes": [{ "dst": "0.0.0.0/0", "gw": "192.0.2.1" }]
+      }
+    }

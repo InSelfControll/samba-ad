@@ -1,0 +1,15 @@
+# Export the effective access policy for NixOS hosts as JSON, from the SAME
+# data model the Ansible roles use (single source of truth).
+#   ansible-playbook playbooks/export-nixos-policy.yml -e nixos_groups=production -e out=../nixos/policy/production.json
+- name: Export access policy for NixOS
+  hosts: localhost
+  gather_facts: false
+  vars:
+    nixos_groups: linux_clients
+    out: "{{ playbook_dir }}/../../nixos/policy/{{ nixos_groups | replace(',', '+') }}.json"
+  tasks:
+    - name: Write effective policy
+      ansible.builtin.copy:
+        dest: "{{ out }}"
+        content: "{{ access_policy | effective_access_policy(['linux_clients'] + nixos_groups.split(',')) | to_nice_json }}\n"
+        mode: "0644"

@@ -1,0 +1,6 @@
+# Variables such as ad_realm, sssd_*, breakglass_* and dc_* are a deliberate,
+# documented inventory-level interface shared by several roles, so the
+# role-prefix naming rule does not fit them.
+skip_list:
+  - var-naming[no-role-prefix]
+  - yaml[line-length]
