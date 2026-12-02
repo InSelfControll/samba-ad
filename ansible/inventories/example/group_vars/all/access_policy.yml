@@ -6,27 +6,33 @@
 # (simple_allow_groups), /etc/sudoers.d and directory ACLs from it.
 # Domain Admins never get Linux root implicitly — only groups listed here.
 access_policy:
-  linux_clients:              # every managed Linux host
-    login_groups: [linux-login-all]
+  linux_clients:
+    login_groups:
+    - linux-login-all
   production:
-    login_groups: [linux-login-production]
+    login_groups:
+    - linux-login-production
     sudo:
-      - group: linux-admins-production
-        runas: ALL
-        commands: [ALL]
-      - group: linux-app-writers
-        runas: root
-        nopasswd: false
-        commands:
-          - /usr/bin/systemctl restart app.service
-          - /usr/bin/systemctl status app.service
+    - group: linux-admins-production
+      runas: ALL
+      commands:
+      - ALL
+    - group: linux-app-writers
+      runas: root
+      nopasswd: false
+      commands:
+      - /usr/bin/systemctl restart app.service
+      - /usr/bin/systemctl status app.service
     directories:
-      - path: /srv/app
-        owner: root
-        group: linux-app-writers
-        mode: "2770"           # setgid: new files inherit the group
-        acl:                   # applied as access AND default ACL entries
-          - {group: linux-app-writers, perms: rwx}
-          - {group: linux-app-readers, perms: rx}
+    - path: /srv/app
+      owner: root
+      group: linux-app-writers
+      mode: '2770'
+      acl:
+      - group: linux-app-writers
+        perms: rwx
+      - group: linux-app-readers
+        perms: rx
   staging:
-    login_groups: [linux-login-all]
+    login_groups:
+    - linux-login-all
