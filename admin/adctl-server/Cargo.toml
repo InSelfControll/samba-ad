@@ -1,0 +1,16 @@
+[package]
+name = "adctl-server"
+description = "adctl web admin for the Samba AD lab (HTML + /api/v1 JSON)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+adctl-core = { path = "../adctl-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+indexmap = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }

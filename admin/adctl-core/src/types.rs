@@ -1,0 +1,288 @@
+//! JSON types of the `/api/v1/*` interface, shared with the GUI.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::inventory::InventoryHost;
+use crate::policy::{EffectivePolicy, PolicyFile};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    Viewer,
+}
+
+impl Role {
+    pub fn can_write(self) -> bool {
+        matches!(self, Role::Admin)
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Viewer => "viewer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Me {
+    pub username: String,
+    pub role: Role,
+    /// Send back as `X-CSRF-Token` on every state-changing request.
+    pub csrf_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ok {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+// ----------------------------------------------------------------- identity --
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub name: String,
+    pub uid: u64,
+    pub gid: u64,
+    pub home: String,
+    pub shell: String,
+    pub enabled: bool,
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub gid: u64,
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Directory {
+    pub users: Vec<User>,
+    pub groups: Vec<Group>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateUserRequest {
+    pub name: String,
+    pub password: String,
+    #[serde(default)]
+    pub given: String,
+    #[serde(default)]
+    pub surname: String,
+    #[serde(default)]
+    pub primary_group: Option<String>,
+    #[serde(default)]
+    pub home: Option<String>,
+    #[serde(default)]
+    pub shell: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetPasswordRequest {
+    pub password: String,
+    #[serde(default)]
+    pub must_change: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGroupRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemberRequest {
+    pub member: String,
+}
+
+// ------------------------------------------------------------------- policy --
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyView {
+    pub path: String,
+    pub policy: PolicyFile,
+    pub inventory_groups: Vec<String>,
+    pub hosts: Vec<HostPolicy>,
+    /// Problems the file currently has (empty when valid).
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostPolicy {
+    pub host: String,
+    pub groups: Vec<String>,
+    pub effective: std::result::Result<EffectivePolicy, String>,
+}
+
+// ------------------------------------------------------------------ servers --
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinState {
+    Joined,
+    NotJoined,
+    Unreachable,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostStatus {
+    #[serde(flatten)]
+    pub host: InventoryHost,
+    pub join: JoinState,
+    pub join_detail: String,
+    pub effective: std::result::Result<EffectivePolicy, String>,
+    /// Last finished Ansible job touching this host, if any.
+    pub last_job: Option<JobSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddHostRequest {
+    pub name: String,
+    pub group: String,
+    /// Start the join/configure playbook right away (`--limit host`).
+    #[serde(default = "default_true")]
+    pub join: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+// --------------------------------------------------------------------- DCs --
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DcStatus {
+    pub name: String,
+    pub healthy: bool,
+    pub health_output: String,
+    pub replication_ok: Option<bool>,
+    pub replication_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub file: String,
+    pub size_bytes: u64,
+    pub modified: DateTime<Utc>,
+    pub age_seconds: i64,
+    pub checksum_present: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DcOverview {
+    pub dcs: Vec<DcStatus>,
+    pub fsmo: Vec<(String, String)>,
+    pub latest_backup: Option<BackupInfo>,
+    pub backups: Vec<BackupInfo>,
+    pub backup_dir: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PosixAudit {
+    pub ok: bool,
+    pub problems: Vec<String>,
+    pub outside_range: Vec<String>,
+    pub raw: String,
+}
+
+// -------------------------------------------------------------------- jobs --
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    PolicyPreview,
+    PolicyApply,
+    HostJoin,
+    DcBackup,
+}
+
+impl JobKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobKind::PolicyPreview => "policy_preview",
+            JobKind::PolicyApply => "policy_apply",
+            JobKind::HostJoin => "host_join",
+            JobKind::DcBackup => "dc_backup",
+        }
+    }
+    /// Only one Ansible run at a time: previews, applies and joins share a lane.
+    pub fn lane(self) -> &'static str {
+        match self {
+            JobKind::PolicyPreview | JobKind::PolicyApply | JobKind::HostJoin => "ansible",
+            JobKind::DcBackup => "backup",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobSummary {
+    pub id: String,
+    pub kind: JobKind,
+    pub title: String,
+    pub started_by: String,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub status: JobStatus,
+    pub exit_code: Option<i32>,
+    /// Target of the job (host name, policy file, DC), for filtering.
+    #[serde(default)]
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobDetail {
+    #[serde(flatten)]
+    pub summary: JobSummary,
+    pub output: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobStarted {
+    pub job: JobSummary,
+}
+
+// ------------------------------------------------------------------- audit --
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub ts: DateTime<Utc>,
+    pub user: String,
+    pub ip: String,
+    pub action: String,
+    pub target: String,
+    pub result: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}

@@ -1,0 +1,12 @@
+//! `adctl-core`: types and logic shared by the adctl server and GUI.
+//!
+//! Nothing in here talks to the network, to Podman or to the file system
+//! (apart from pure parse/serialize helpers that take and return strings), so
+//! the GUI can reuse the exact same validation and policy semantics.
+
+pub mod inventory;
+pub mod policy;
+pub mod types;
+pub mod validate;
+
+pub use types::*;
