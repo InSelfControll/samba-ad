@@ -20,8 +20,20 @@
     name: "{{ ad_client_packages_debian }}"
     state: present
     update_cache: "{{ not ad_client_packages_offline }}"
-    cache_valid_time: 3600
+    # cache_valid_time implies an apt-get update, which hangs on air-gapped hosts
+    cache_valid_time: "{{ omit if ad_client_packages_offline else 3600 }}"
   when: ansible_facts.os_family == 'Debian'
+
+- name: Install client packages (SUSE family)
+  community.general.zypper:
+    name: "{{ ad_client_packages_suse }}"
+    state: present
+  when: ansible_facts.os_family == 'Suse'
+
+- name: Unsupported distribution family
+  ansible.builtin.fail:
+    msg: "{{ inventory_hostname }}: os_family {{ ansible_facts.os_family }} is not supported (RedHat, Debian, Suse are)"
+  when: ansible_facts.os_family not in ['RedHat', 'Debian', 'Suse']
 
 - name: Kerberos client configuration
   ansible.builtin.template:

@@ -61,6 +61,22 @@
         line: "{{ item }}:{{ ' ' * (15 - item | length) }}files sss"
       loop: [passwd, group, shadow]
 
+- name: SUSE-family PAM/NSS via pam-config
+  when: ansible_facts.os_family == 'Suse'
+  block:
+    - name: Enable pam_sss and pam_mkhomedir
+      ansible.builtin.command: pam-config -a --sss --mkhomedir
+      changed_when: false   # idempotent; verified below
+    - name: Verify pam_sss is in the PAM stack
+      ansible.builtin.command: grep -q pam_sss.so /etc/pam.d/common-auth
+      changed_when: false
+    - name: NSS uses local files first, then sss
+      ansible.builtin.lineinfile:
+        path: /etc/nsswitch.conf
+        regexp: "^{{ item }}:"
+        line: "{{ item }}:{{ ' ' * (15 - item | length) }}files sss"
+      loop: [passwd, group, shadow]
+
 - name: Sudo policy comes from local files only (Ansible), never from LDAP/SSSD
   ansible.builtin.lineinfile:
     path: /etc/nsswitch.conf

@@ -1,5 +1,6 @@
 ad_client_packages_redhat: [sssd, sssd-ad, sssd-tools, adcli, krb5-workstation, oddjob, oddjob-mkhomedir, authselect, acl, bind-utils]
-ad_client_packages_debian: [sssd, sssd-ad, sssd-tools, adcli, krb5-user, libpam-sss, libnss-sss, acl, bind9-dnsutils]
+ad_client_packages_debian: [sssd, sssd-ad, sssd-tools, adcli, krb5-user, libpam-sss, libnss-sss, acl, bind9-dnsutils]   # Debian and Ubuntu
+ad_client_packages_suse: [sssd, sssd-ad, sssd-tools, sssd-krb5, adcli, krb5-client, acl, bind-utils]   # openSUSE / SLES (pam/nss modules ship in sssd)
 ad_computer_ou: ""
 ad_client_hostname: "{{ inventory_hostname_short }}"
 ad_client_fqdn: "{{ ad_client_hostname }}.{{ ad_domain }}"
