@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users <span class="count">{{ users.len() }}</span></h1>
+<p class="muted">POSIX-enabled AD accounts (uidNumber present). Membership changes are made on the Groups page.</p>
+<table>
+  <thead><tr><th>Name</th><th>UID</th><th>GID</th><th>Home</th><th>Shell</th><th>State</th><th>Groups</th>{% if page.can_write %}<th>Actions</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for u in users %}
+  <tr{% if !u.enabled %} class="disabled"{% endif %}>
+    <td><strong>{{ u.name }}</strong>{% if !u.display_name.is_empty() %}<br><span class="muted">{{ u.display_name }}</span>{% endif %}</td>
+    <td class="num">{{ u.uid }}</td>
+    <td class="num">{{ u.gid }}</td>
+    <td><code>{{ u.home }}</code></td>
+    <td><code>{{ u.shell }}</code></td>
+    <td>{% if u.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge warn">disabled</span>{% endif %}</td>
+    <td class="groups">{% for g in u.groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
+    {% if page.can_write %}
+    <td class="actions">
+      {% if u.enabled %}
+      <form method="post" action="/users/{{ u.name }}/disable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small warn">Disable</button></form>
+      {% else %}
+      <form method="post" action="/users/{{ u.name }}/enable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small">Enable</button></form>
+      {% endif %}
+      <details><summary class="small">Reset password</summary>
+        <form method="post" action="/users/{{ u.name }}/password" class="inline" autocomplete="off">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}">
+          <input type="password" name="password" placeholder="new password" required>
+          <label class="check"><input type="checkbox" name="must_change" value="1"> must change at next login</label>
+          <button class="small">Set</button>
+        </form>
+      </details>
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if page.can_write %}
+<section class="panel">
+<h2>Create user</h2>
+<form method="post" action="/users" class="grid" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}">
+  <label>Username <input name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="jdoe"></label>
+  <label>Initial password <input name="password" type="password" required></label>
+  <label>Given name <input name="given" maxlength="64"></label>
+  <label>Surname <input name="surname" maxlength="64"></label>
+  <label>Primary group
+    <select name="primary_group">
+      <option value="">linux-users (default)</option>
+      {% for g in groups %}<option value="{{ g.name }}">{{ g.name }} ({{ g.gid }})</option>{% endfor %}
+    </select>
+  </label>
+  <label>Home <input name="home" placeholder="/home/&lt;user&gt;"></label>
+  <label>Shell <input name="shell" placeholder="/bin/bash"></label>
+  <div class="actions"><button type="submit">Create</button></div>
+</form>
+<p class="muted">The UID is allocated by <code>adposix</code> on the PDC emulator; the password is passed on stdin only.</p>
+</section>
+{% endif %}
+{% endblock %}

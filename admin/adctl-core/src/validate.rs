@@ -54,16 +54,16 @@ pub fn is_perms(s: &str) -> bool {
 
 /// An absolute path without whitespace or control characters (home, shell).
 pub fn is_abs_path(s: &str) -> bool {
-    s.starts_with('/')
-        && s.len() <= 255
-        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+    s.starts_with('/') && s.len() <= 255 && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub fn abs_path(s: &str, what: &str) -> Result<()> {
     if is_abs_path(s) {
         Ok(())
     } else {
-        err(format!("{what} must be an absolute path without spaces: {s:?}"))
+        err(format!(
+            "{what} must be an absolute path without spaces: {s:?}"
+        ))
     }
 }
 
@@ -112,6 +112,36 @@ pub fn inventory_group(s: &str) -> Result<()> {
         Ok(())
     } else {
         err(format!("invalid inventory group name {s:?}"))
+    }
+}
+
+/// SSH login name: `^[a-z_][a-z0-9_.-]{0,31}$` (POSIX user names).
+pub fn ssh_user(s: &str) -> Result<()> {
+    if is_posix_name(s) {
+        Ok(())
+    } else {
+        err(format!("invalid SSH user name {s:?}"))
+    }
+}
+
+/// Host name or IPv4/IPv6 literal for an SSH target.
+pub fn is_address(s: &str) -> bool {
+    s.parse::<std::net::IpAddr>().is_ok() || is_hostname(s)
+}
+
+pub fn address(s: &str) -> Result<()> {
+    if is_address(s) {
+        Ok(())
+    } else {
+        err(format!("invalid host address {s:?} (host name or IP)"))
+    }
+}
+
+pub fn port(p: u16) -> Result<()> {
+    if p == 0 {
+        err("port must be 1-65535")
+    } else {
+        Ok(())
     }
 }
 
@@ -170,11 +200,29 @@ mod tests {
     #[test]
     fn misc() {
         assert!(is_runas("ALL") && is_runas("root") && !is_runas("") && !is_runas("a b"));
-        assert!(is_perms("rwx") && is_perms("rX") && is_perms("-") && !is_perms("rwxr") && !is_perms("q"));
+        assert!(
+            is_perms("rwx")
+                && is_perms("rX")
+                && is_perms("-")
+                && !is_perms("rwxr")
+                && !is_perms("q")
+        );
         assert!(is_abs_path("/bin/bash") && !is_abs_path("bash") && !is_abs_path("/bin/ba sh"));
         assert!(is_mode("2770") && is_mode("755") && !is_mode("8770") && !is_mode("27700"));
-        assert!(is_hostname("client4") && is_hostname("a.b-c.d") && !is_hostname("-a") && !is_hostname("A"));
+        assert!(
+            is_hostname("client4")
+                && is_hostname("a.b-c.d")
+                && !is_hostname("-a")
+                && !is_hostname("A")
+        );
         assert!(is_inventory_group("linux_clients") && !is_inventory_group("linux-clients"));
         assert!(password("Secr3t!").is_ok() && password("").is_err() && password("a\nb").is_err());
+        assert!(
+            is_address("10.0.11.2")
+                && is_address("fe80::1")
+                && is_address("srv.example.com")
+                && !is_address("a b")
+        );
+        assert!(ssh_user("onboard").is_ok() && ssh_user("Root").is_err() && port(0).is_err());
     }
 }

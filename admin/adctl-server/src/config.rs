@@ -1,0 +1,148 @@
+//! Runtime configuration (CLI flags, all overridable by `ADCTL_*` env vars).
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+
+#[derive(Debug, Clone, Parser)]
+#[command(name = "adctl-server", about = "Web admin for the Samba AD lab")]
+pub struct Config {
+    /// Address to listen on (HTTPS).
+    #[arg(long, env = "ADCTL_BIND", default_value = "10.0.11.14:8443")]
+    pub bind: SocketAddr,
+
+    /// Root of the samba-ad git repository (inventory, policy, lab scripts).
+    #[arg(long, env = "ADCTL_REPO_ROOT", default_value = ".")]
+    pub repo_root: PathBuf,
+
+    /// Writable state directory (audit log, job history, TLS material).
+    /// Default: <repo_root>/admin/state
+    #[arg(long, env = "ADCTL_STATE_DIR")]
+    pub state_dir: Option<PathBuf>,
+
+    /// Inventory directory relative to the repo root.
+    #[arg(
+        long,
+        env = "ADCTL_INVENTORY",
+        default_value = "ansible/inventories/lab"
+    )]
+    pub inventory: PathBuf,
+
+    /// Domain controller container names; the first one must hold the PDC
+    /// emulator role (adposix allocates IDs there).
+    #[arg(
+        long = "dc",
+        env = "ADCTL_DCS",
+        value_delimiter = ',',
+        default_value = "dc1,dc2"
+    )]
+    pub dcs: Vec<String>,
+
+    #[arg(long, env = "ADCTL_REALM", default_value = "AD.EXAMPLE.COM")]
+    pub realm: String,
+
+    #[arg(long, env = "ADCTL_DOMAIN", default_value = "ad.example.com")]
+    pub domain: String,
+
+    /// AD group whose members get read-write access.
+    #[arg(
+        long,
+        env = "ADCTL_ADMIN_GROUP",
+        default_value = "linux-identity-admins"
+    )]
+    pub admin_group: String,
+
+    /// AD group whose members get read-only access.
+    #[arg(
+        long,
+        env = "ADCTL_VIEWER_GROUP",
+        default_value = "linux-identity-viewers"
+    )]
+    pub viewer_group: String,
+
+    /// Command (relative to repo root) that runs the Linux client playbook;
+    /// extra playbook arguments are appended.
+    #[arg(
+        long,
+        env = "ADCTL_ANSIBLE_CMD",
+        value_delimiter = ' ',
+        default_value = "tests/lab/lab.sh ansible"
+    )]
+    pub ansible_cmd: Vec<String>,
+
+    /// Command (relative to repo root) that creates a DC backup bundle.
+    #[arg(
+        long,
+        env = "ADCTL_BACKUP_CMD",
+        value_delimiter = ' ',
+        default_value = "podman/dc-backup.sh --lab"
+    )]
+    pub backup_cmd: Vec<String>,
+
+    /// Directory holding the off-host backup bundles (*.tar.gpg).
+    #[arg(
+        long,
+        env = "ADCTL_BACKUP_DIR",
+        default_value = "/var/lib/adlab/offhost"
+    )]
+    pub backup_dir: PathBuf,
+
+    /// Idle session timeout in minutes.
+    #[arg(long, env = "ADCTL_SESSION_IDLE_MINUTES", default_value_t = 30)]
+    pub session_idle_minutes: u64,
+
+    /// Login failures per user+IP within 5 minutes before further attempts are refused.
+    #[arg(long, env = "ADCTL_LOGIN_MAX_FAILURES", default_value_t = 5)]
+    pub login_max_failures: u32,
+
+    /// Seconds before an external command (podman exec …) is killed.
+    #[arg(long, env = "ADCTL_CMD_TIMEOUT", default_value_t = 60)]
+    pub cmd_timeout_secs: u64,
+
+    /// Git author for policy/inventory commits.
+    #[arg(long, env = "ADCTL_GIT_EMAIL", default_value = "adctl@localhost")]
+    pub git_email: String,
+}
+
+impl Config {
+    pub fn normalize(mut self) -> std::io::Result<Self> {
+        self.repo_root = std::fs::canonicalize(&self.repo_root)?;
+        if self.state_dir.is_none() {
+            self.state_dir = Some(self.repo_root.join("admin/state"));
+        }
+        Ok(self)
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        self.state_dir.as_deref().expect("normalized")
+    }
+
+    pub fn inventory_dir(&self) -> PathBuf {
+        self.repo_root.join(&self.inventory)
+    }
+
+    pub fn hosts_file(&self) -> PathBuf {
+        self.inventory_dir().join("hosts.yml")
+    }
+
+    pub fn policy_file(&self) -> PathBuf {
+        self.inventory_dir()
+            .join("group_vars/all/access_policy.yml")
+    }
+
+    pub fn primary_dc(&self) -> &str {
+        self.dcs.first().map(String::as_str).unwrap_or("dc1")
+    }
+
+    /// Resolve a repo-relative command (first element) to an absolute argv.
+    pub fn repo_cmd(&self, cmd: &[String]) -> Vec<String> {
+        let mut out = cmd.to_vec();
+        if let Some(first) = out.first_mut() {
+            if !first.starts_with('/') {
+                *first = self.repo_root.join(&*first).to_string_lossy().into_owned();
+            }
+        }
+        out
+    }
+}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.summary.id }}{% endblock %}
+{% block content %}
+<h1>{{ job.summary.title }}</h1>
+<p class="muted">
+  <code>{{ job.summary.id }}</code> · target <strong>{{ job.summary.target }}</strong> · started by {{ job.summary.started_by }}
+  at {{ job.summary.started_at.format("%Y-%m-%d %H:%M:%S UTC") }} ·
+  status <span id="status" class="badge {% match job.summary.status %}{% when JobStatus::Running %}warn{% when JobStatus::Succeeded %}ok{% when JobStatus::Failed %}err{% endmatch %}">{{ job.summary.status|fmt("{:?}") }}</span>
+  · <a href="/jobs">all jobs</a>
+</p>
+<pre id="output" class="output" data-job="{{ job.summary.id }}" data-running="{{ running }}">{% if !running %}{% for l in job.output %}{{ l }}
+{% endfor %}{% endif %}</pre>
+<script src="/static/app.js"></script>
+{% endblock %}

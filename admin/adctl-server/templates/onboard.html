@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Onboard {{ o.name }}{% endblock %}
+{% block content %}
+<h1>Onboard {{ o.name }} <span class="badge {% match o.state %}{% when OnboardState::Ready %}ok{% when OnboardState::Failed %}err{% when OnboardState::Joining %}ok{% else %}warn{% endmatch %}">{{ o.state|fmt("{:?}") }}</span></h1>
+<p class="muted">{{ o.user }}@{{ o.address }}:{{ o.port }} · auth {{ o.auth|fmt("{:?}") }} · groups {{ o.groups.join(", ") }} · started {{ o.created_at.format("%H:%M:%S UTC") }} by {{ o.started_by }}</p>
+{% if let Some(e) = o.error %}<div class="flash err">{{ e }}</div>{% endif %}
+
+<section class="panel">
+<h2>1. SSH host key {% if o.host_key_pinned %}<span class="badge ok">pinned</span>{% else %}<span class="badge warn">not yet trusted</span>{% endif %}</h2>
+<p class="muted">Compare with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on the machine before continuing (trust on first use).</p>
+<pre class="small">{% for f in o.fingerprints %}{{ f }}
+{% endfor %}</pre>
+{% if page.can_write && o.state == OnboardState::AwaitingConfirm %}
+<form method="post" action="/servers/onboard/{{ o.id }}/confirm">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}">
+  <button class="primary">Fingerprint is correct: pin it and prepare the machine</button>
+  <span class="muted small">(installs the key, detects the OS, installs python3/dig if missing, runs preflight; may take a minute)</span>
+</form>
+{% endif %}
+</section>
+
+{% if let Some(os) = o.os %}
+<section class="panel">
+<h2>2. Operating system</h2>
+<table class="compact"><tbody>
+<tr><td>Distribution</td><td><strong>{{ os.pretty_name }}</strong> (ID {{ os.id }}, version {{ os.version }})</td></tr>
+<tr><td>Family / package manager</td><td>{{ os.family|fmt("{:?}") }} / {{ os.package_manager }}</td></tr>
+<tr><td>Hostname</td><td>{{ o.remote_hostname }}</td></tr>
+<tr><td>python3</td><td>{% if let Some(p) = o.python3 %}{% if p %}present{% else %}missing{% endif %}{% endif %}</td></tr>
+<tr><td>Privileges</td><td>{% if o.uses_sudo %}{{ o.user }} is not root: Ansible uses sudo (become) with the one-time password{% else %}root{% endif %}</td></tr>
+</tbody></table>
+</section>
+{% endif %}
+
+{% if !o.preflight.is_empty() %}
+<section class="panel">
+<h2>3. Preflight</h2>
+<table class="compact"><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
+{% for c in o.preflight %}<tr><td>{{ c.name }}</td><td>{% if c.ok %}<span class="badge ok">ok</span>{% else %}<span class="badge err">failed</span>{% endif %}</td><td>{{ c.detail }}</td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endif %}
+
+{% if page.can_write && o.state == OnboardState::Ready %}
+<section class="panel">
+<h2>4. Join</h2>
+<p>Adds <strong>{{ o.name }}</strong> to <code>hosts.yml</code> ({{ o.groups.join(", ") }}) with its SSH connection variables, runs the client playbook <code>--limit {{ o.name }}</code> (join, SSSD, access policy) and commits the inventory.</p>
+<form method="post" action="/servers/onboard/{{ o.id }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="primary">Add to inventory and join</button></form>
+</section>
+{% endif %}
+{% if let Some(j) = o.job %}
+<section class="panel"><h2>Job</h2><p><a href="/jobs/{{ j.id }}">{{ j.title }}</a> — {{ j.status|fmt("{:?}") }}. The <a href="/servers">Servers</a> page shows the join state and effective policy once it finishes.</p></section>
+{% endif %}
+
+<section class="panel">
+<h2>Log</h2>
+<pre class="small">{% for l in o.log %}{{ l }}
+{% endfor %}</pre>
+</section>
+{% endblock %}

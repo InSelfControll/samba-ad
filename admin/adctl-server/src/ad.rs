@@ -1,0 +1,203 @@
+//! Users and groups through `adposix` / `samba-tool` inside the primary DC.
+//! All inputs are validated before they become argv elements; passwords are
+//! written to stdin only.
+
+use serde::Deserialize;
+
+use adctl_core::validate;
+use adctl_core::{CreateGroupRequest, CreateUserRequest, Directory, Ok as OkOut};
+
+use crate::cmd;
+use crate::errors::AppError;
+use crate::state::SharedState;
+
+const LIST_SCRIPT: &str = include_str!("adlist.py");
+
+#[derive(Deserialize)]
+struct AdposixOut {
+    #[serde(default)]
+    changed: bool,
+    #[serde(default)]
+    messages: Vec<String>,
+    #[serde(default)]
+    failed: bool,
+    #[serde(default)]
+    msg: String,
+}
+
+async fn adposix(
+    state: &SharedState,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+) -> Result<OkOut, AppError> {
+    let mut full = vec!["adposix", "--json"];
+    full.extend_from_slice(args);
+    let argv = cmd::podman_exec(state.config.primary_dc(), &full, stdin.is_some(), &[]);
+    let out = cmd::run(&argv, stdin, state.cmd_timeout()).await?;
+    let parsed: Result<AdposixOut, _> = serde_json::from_str(out.stdout.trim());
+    match parsed {
+        Ok(p) if p.failed => Err(AppError::BadRequest(format!("adposix: {}", p.msg))),
+        Ok(p) if out.success() => Ok(OkOut {
+            ok: true,
+            messages: p.messages,
+            changed: p.changed,
+        }),
+        Ok(p) => Err(AppError::Internal(format!(
+            "adposix exit {:?}: {}",
+            out.code,
+            p.messages.join("; ")
+        ))),
+        Err(_) => Err(AppError::Internal(format!(
+            "adposix {}: {}",
+            args.first().unwrap_or(&""),
+            out.message()
+        ))),
+    }
+}
+
+pub async fn list(state: &SharedState) -> Result<Directory, AppError> {
+    let argv = cmd::podman_exec(state.config.primary_dc(), &["python3", "-"], true, &[]);
+    let out = cmd::run(&argv, Some(LIST_SCRIPT.as_bytes()), state.cmd_timeout()).await?;
+    if !out.success() {
+        return Err(AppError::Internal(format!(
+            "directory listing failed: {}",
+            out.message()
+        )));
+    }
+    serde_json::from_str(&out.stdout)
+        .map_err(|e| AppError::Internal(format!("directory listing: {e}")))
+}
+
+pub async fn create_user(state: &SharedState, req: &CreateUserRequest) -> Result<OkOut, AppError> {
+    validate::posix_name(&req.name, "user name")?;
+    validate::password(&req.password)?;
+    validate::short_text(&req.given, "given name")?;
+    validate::short_text(&req.surname, "surname")?;
+    let mut args: Vec<&str> = vec!["user", "ensure", &req.name, "--password-stdin"];
+    if !req.given.is_empty() {
+        args.extend(["--given", req.given.as_str()]);
+    }
+    if !req.surname.is_empty() {
+        args.extend(["--surname", req.surname.as_str()]);
+    }
+    if let Some(pg) = req.primary_group.as_deref().filter(|s| !s.is_empty()) {
+        validate::posix_name(pg, "primary group")?;
+        args.extend(["--primary-group", pg]);
+    }
+    if let Some(home) = req.home.as_deref().filter(|s| !s.is_empty()) {
+        validate::abs_path(home, "home")?;
+        args.extend(["--home", home]);
+    }
+    if let Some(shell) = req.shell.as_deref().filter(|s| !s.is_empty()) {
+        validate::abs_path(shell, "shell")?;
+        args.extend(["--shell", shell]);
+    }
+    let mut secret = req.password.as_bytes().to_vec();
+    secret.push(b'\n');
+    let res = adposix(state, &args, Some(&secret)).await;
+    secret.iter_mut().for_each(|b| *b = 0);
+    let res = res?;
+    if res
+        .messages
+        .iter()
+        .any(|m| m.contains("--password-stdin ignored"))
+    {
+        return Err(AppError::Conflict(format!(
+            "user {} already exists",
+            req.name
+        )));
+    }
+    Ok(res)
+}
+
+pub async fn set_enabled(
+    state: &SharedState,
+    name: &str,
+    enabled: bool,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(name, "user name")?;
+    adposix(
+        state,
+        &["user", if enabled { "enable" } else { "disable" }, name],
+        None,
+    )
+    .await
+}
+
+/// `samba-tool user setpassword <name>` reads the new password twice from
+/// stdin when no terminal is attached.
+pub async fn set_password(
+    state: &SharedState,
+    name: &str,
+    password: &str,
+    must_change: bool,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(name, "user name")?;
+    validate::password(password)?;
+    let mut args = vec!["samba-tool", "user", "setpassword", name];
+    if must_change {
+        args.push("--must-change-at-next-login");
+    }
+    let argv = cmd::podman_exec(state.config.primary_dc(), &args, true, &[]);
+    let mut secret = format!("{password}\n{password}\n").into_bytes();
+    let out = cmd::run(&argv, Some(&secret), state.cmd_timeout()).await;
+    secret.iter_mut().for_each(|b| *b = 0);
+    let out = out?;
+    if out.success() && out.stdout.contains("Changed password OK") {
+        Ok(OkOut {
+            ok: true,
+            messages: vec![format!("password of {name} changed")],
+            changed: true,
+        })
+    } else {
+        // samba-tool prints the policy violation (length, complexity, history);
+        // it never echoes the password itself.
+        let msg = out
+            .stderr
+            .lines()
+            .chain(out.stdout.lines())
+            .filter(|l| {
+                !l.contains("Password input may be echoed")
+                    && !l.contains("GetPassWarning")
+                    && !l.contains("fallback_getpass")
+            })
+            .map(str::trim)
+            .filter(|l| {
+                !l.is_empty() && !l.starts_with("New Password") && !l.starts_with("Retype Password")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(AppError::BadRequest(format!(
+            "password change failed: {msg}"
+        )))
+    }
+}
+
+pub async fn create_group(
+    state: &SharedState,
+    req: &CreateGroupRequest,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(&req.name, "group name")?;
+    validate::short_text(&req.description, "description")?;
+    let mut args = vec!["group", "ensure", req.name.as_str()];
+    if !req.description.is_empty() {
+        args.extend(["--description", req.description.as_str()]);
+    }
+    adposix(state, &args, None).await
+}
+
+pub async fn member(
+    state: &SharedState,
+    group: &str,
+    member: &str,
+    add: bool,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(group, "group name")?;
+    validate::posix_name(member, "member name")?;
+    adposix(
+        state,
+        &["member", if add { "add" } else { "remove" }, group, member],
+        None,
+    )
+    .await
+}

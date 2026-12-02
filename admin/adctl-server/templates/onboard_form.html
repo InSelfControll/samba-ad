@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Add machine{% endblock %}
+{% block content %}
+<h1>Add a machine over SSH</h1>
+<p class="muted">adctl connects with SSH, shows the host key fingerprint for you to confirm, installs its own key, detects the distribution, installs python3 if needed, runs preflight checks and then joins the machine with the client playbook.</p>
+<section class="panel">
+<form method="post" action="/servers/onboard" class="grid" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}">
+  <label>Inventory name (= AD computer name) <input name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="web01"></label>
+  <label>SSH host or IP <input name="address" required placeholder="10.0.11.2"></label>
+  <label>SSH port <input name="port" value="22" pattern="[0-9]{1,5}"></label>
+  <label>SSH user <input name="user" required value="root" pattern="[a-z_][a-z0-9_.\-]{0,31}"></label>
+  <label>Authentication
+    <select name="auth">
+      <option value="password">one-time password (installs adctl's key)</option>
+      <option value="key">adctl's SSH key is already authorized</option>
+    </select>
+  </label>
+  <label>One-time password <input name="password" type="password" placeholder="also used for sudo if the user is not root"></label>
+  <label class="wide">Inventory groups
+    <span>{% for g in inventory_groups %}<label class="check"><input type="checkbox" name="groups" value="{{ g }}"> {{ g }}</label>{% endfor %}</span>
+  </label>
+  <div class="actions"><button type="submit" class="primary">Scan host key</button> <a href="/servers">cancel</a></div>
+</form>
+</section>
+<section class="panel">
+<h2>adctl's SSH public key</h2>
+<p class="muted">To use key authentication, add this line to <code>~/.ssh/authorized_keys</code> of the SSH user on the target.</p>
+<pre class="small">{{ public_key }}</pre>
+</section>
+{% if !pending.is_empty() %}
+<section class="panel">
+<h2>Open onboardings</h2>
+<table class="compact"><thead><tr><th>Host</th><th>Address</th><th>State</th><th>Started</th></tr></thead><tbody>
+{% for o in pending %}<tr><td><a href="/servers/onboard/{{ o.id }}">{{ o.name }}</a></td><td>{{ o.user }}@{{ o.address }}:{{ o.port }}</td><td>{{ o.state|fmt("{:?}") }}</td><td>{{ o.created_at.format("%H:%M:%S") }} by {{ o.started_by }}</td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endif %}
+{% endblock %}

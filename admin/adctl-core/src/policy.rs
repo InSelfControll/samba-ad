@@ -116,7 +116,10 @@ fn scalar_to_string(v: &Value) -> String {
             }
         }
         Value::Null => "None".into(),
-        other => serde_yaml::to_string(other).unwrap_or_default().trim().to_string(),
+        other => serde_yaml::to_string(other)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
     }
 }
 
@@ -124,7 +127,9 @@ fn check_group(name: &str, where_: &str) -> Result<()> {
     if validate::is_posix_name(name) {
         Ok(())
     } else {
-        fail(format!("access_policy: invalid group name {name:?} in {where_}"))
+        fail(format!(
+            "access_policy: invalid group name {name:?} in {where_}"
+        ))
     }
 }
 
@@ -159,10 +164,14 @@ pub fn effective(policy: &PolicyFile, group_names: &[String]) -> Result<Effectiv
             }
             for c in &r.commands {
                 if c != "ALL" && !c.starts_with('/') {
-                    return fail(format!("{where_}: command {c:?} must be ALL or an absolute path"));
+                    return fail(format!(
+                        "{where_}: command {c:?} must be ALL or an absolute path"
+                    ));
                 }
                 if c.contains('\n') || c.contains('\\') {
-                    return fail(format!("{where_}: command {c:?} contains forbidden characters"));
+                    return fail(format!(
+                        "{where_}: command {c:?} contains forbidden characters"
+                    ));
                 }
             }
             let runas = r.runas.clone().unwrap_or_else(|| "root".to_string());
@@ -179,7 +188,10 @@ pub fn effective(policy: &PolicyFile, group_names: &[String]) -> Result<Effectiv
         }
         for (i, d) in rules.directories.iter().enumerate() {
             let where_ = format!("access_policy.{g}.directories[{i}]");
-            if d.extra.keys().any(|k| FORBIDDEN_DIR_KEYS.contains(&k.as_str())) {
+            if d.extra
+                .keys()
+                .any(|k| FORBIDDEN_DIR_KEYS.contains(&k.as_str()))
+            {
                 return fail(format!(
                     "{where_}: recursive changes are not allowed here; use a reviewed migration map (docs/migration-runbook.md)"
                 ));
@@ -200,7 +212,11 @@ pub fn effective(policy: &PolicyFile, group_names: &[String]) -> Result<Effectiv
                 path: stripped.to_string(),
                 owner: d.owner.clone().unwrap_or_else(|| "root".to_string()),
                 group: d.group.clone(),
-                mode: d.mode.as_ref().map(scalar_to_string).unwrap_or_else(|| "2770".to_string()),
+                mode: d
+                    .mode
+                    .as_ref()
+                    .map(scalar_to_string)
+                    .unwrap_or_else(|| "2770".to_string()),
                 acl: d.acl.clone(),
                 default_acl: d.default_acl.unwrap_or(true),
                 source: g.clone(),
@@ -301,9 +317,8 @@ impl PolicyDocument {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = include_str!(
-        "../../../ansible/inventories/example/group_vars/all/access_policy.yml"
-    );
+    const EXAMPLE: &str =
+        include_str!("../../../ansible/inventories/example/group_vars/all/access_policy.yml");
 
     fn sv(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()
@@ -328,7 +343,10 @@ mod tests {
     fn effective_production_host() {
         let doc = PolicyDocument::parse(EXAMPLE).unwrap();
         let eff = effective(&doc.policy, &sv(&["linux_clients", "production"])).unwrap();
-        assert_eq!(eff.login_groups, sv(&["linux-login-all", "linux-login-production"]));
+        assert_eq!(
+            eff.login_groups,
+            sv(&["linux-login-all", "linux-login-production"])
+        );
         assert_eq!(eff.sudo.len(), 2);
         assert_eq!(eff.sudo[0].runas, "ALL");
         assert!(!eff.sudo[1].nopasswd);
@@ -363,12 +381,17 @@ mod tests {
             assert!(e.0.contains(expect), "{yaml} -> {e}");
         }
         // unknown rule keys are a parse error
-        assert!(serde_yaml::from_str::<PolicyFile>("access_policy:\n  g:\n    bogus: 1\n").is_err());
+        assert!(
+            serde_yaml::from_str::<PolicyFile>("access_policy:\n  g:\n    bogus: 1\n").is_err()
+        );
         // conflicting directory definitions
         let p = policy_from(
             "access_policy:\n  a:\n    directories: [{path: /srv/x, group: ok}]\n  b:\n    directories: [{path: /srv/x/, group: other}]\n",
         );
-        assert!(effective(&p, &sv(&["a", "b"])).unwrap_err().0.contains("already defined differently"));
+        assert!(effective(&p, &sv(&["a", "b"]))
+            .unwrap_err()
+            .0
+            .contains("already defined differently"));
         // identical redefinition is fine and keeps one entry
         let p = policy_from(
             "access_policy:\n  a:\n    directories: [{path: /srv/x, group: ok}]\n  b:\n    directories: [{path: /srv/x/, group: ok}]\n",
@@ -380,7 +403,8 @@ mod tests {
 
     #[test]
     fn null_section_and_all_group() {
-        let p = policy_from("access_policy:\n  all:\n    login_groups: [linux-login-all]\n  empty:\n");
+        let p =
+            policy_from("access_policy:\n  all:\n    login_groups: [linux-login-all]\n  empty:\n");
         let eff = effective(&p, &sv(&["empty"])).unwrap();
         assert_eq!(eff.login_groups, sv(&["linux-login-all"]));
     }
@@ -433,7 +457,9 @@ print(json.dumps(out))
         {
             use std::io::Write;
             let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(serde_json::to_string(&combos).unwrap().as_bytes()).unwrap();
+            stdin
+                .write_all(serde_json::to_string(&combos).unwrap().as_bytes())
+                .unwrap();
         }
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "python filter failed");

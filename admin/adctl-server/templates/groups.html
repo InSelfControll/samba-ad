@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Groups{% endblock %}
+{% block content %}
+<h1>Groups <span class="count">{{ groups.len() }}</span></h1>
+<p class="muted">POSIX-enabled AD groups (gidNumber present). <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the access policy.</p>
+<table>
+  <thead><tr><th>Name</th><th>GID</th><th>Description</th><th>Members</th>{% if page.can_write %}<th>Add member</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for g in groups %}
+  <tr>
+    <td><strong>{{ g.name }}</strong></td>
+    <td class="num">{{ g.gid }}</td>
+    <td class="muted">{{ g.description }}</td>
+    <td class="groups">
+      {% for m in g.members %}
+        {% if page.can_write %}
+        <form method="post" action="/groups/{{ g.name }}/members/remove" class="tagform">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}">
+          <input type="hidden" name="member" value="{{ m }}">
+          <span class="tag">{{ m }} <button class="x" title="remove {{ m }} from {{ g.name }}">&times;</button></span>
+        </form>
+        {% else %}<span class="tag">{{ m }}</span>{% endif %}
+      {% endfor %}
+    </td>
+    {% if page.can_write %}
+    <td>
+      <form method="post" action="/groups/{{ g.name }}/members/add" class="inline">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}">
+        <input name="member" list="users" placeholder="user or group" required pattern="[a-z_][a-z0-9_.\-]{0,31}">
+        <button class="small">Add</button>
+      </form>
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<datalist id="users">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}</datalist>
+
+{% if page.can_write %}
+<section class="panel">
+<h2>Create group</h2>
+<form method="post" action="/groups" class="grid">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}">
+  <label>Group name <input name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="linux-app-deployers"></label>
+  <label>Description <input name="description" maxlength="128"></label>
+  <div class="actions"><button type="submit">Create</button></div>
+</form>
+</section>
+{% endif %}
+{% endblock %}

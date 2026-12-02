@@ -172,6 +172,86 @@ fn default_true() -> bool {
     true
 }
 
+// --------------------------------------------------------- remote onboarding --
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuth {
+    /// One-time password: used once to install adctl's SSH key, kept in
+    /// memory only until the flow ends.
+    Password,
+    /// adctl's own ed25519 key is already authorized on the target.
+    Key,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnboardRequest {
+    /// Inventory name (becomes the AD computer name).
+    pub name: String,
+    /// Host name or IP to SSH to.
+    pub address: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    pub user: String,
+    pub auth: SshAuth,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Inventory groups to add the host to (the first one carries the SSH vars).
+    pub groups: Vec<String>,
+}
+
+fn default_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardState {
+    /// Host key scanned; admin must confirm the fingerprint.
+    AwaitingConfirm,
+    /// Key install, OS detection, bootstrap and preflight running.
+    Preparing,
+    /// Preflight passed; ready to add to the inventory and join.
+    Ready,
+    Failed,
+    /// Playbook job started.
+    Joining,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Onboarding {
+    pub id: String,
+    pub state: OnboardState,
+    pub created_at: DateTime<Utc>,
+    pub started_by: String,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: SshAuth,
+    pub groups: Vec<String>,
+    /// `ssh-keygen -l` lines for the scanned host keys.
+    pub fingerprints: Vec<String>,
+    pub host_key_pinned: bool,
+    pub os: Option<crate::osinfo::OsInfo>,
+    pub remote_hostname: String,
+    pub python3: Option<bool>,
+    /// SSH user is not root: Ansible will `become` with the one-time password.
+    pub uses_sudo: bool,
+    pub preflight: Vec<Check>,
+    /// Human-readable progress (never contains secrets).
+    pub log: Vec<String>,
+    pub error: Option<String>,
+    pub job: Option<JobSummary>,
+}
+
 // --------------------------------------------------------------------- DCs --
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -29,8 +29,8 @@ pub struct Inventory {
 
 impl Inventory {
     pub fn parse(text: &str) -> Result<Self> {
-        let root: Value = serde_yaml::from_str(text)
-            .map_err(|e| ValidationError(format!("hosts.yml: {e}")))?;
+        let root: Value =
+            serde_yaml::from_str(text).map_err(|e| ValidationError(format!("hosts.yml: {e}")))?;
         let Some(all) = root.get("all") else {
             return fail("hosts.yml: missing top-level `all`");
         };
@@ -108,7 +108,10 @@ fn is_blank_or_comment(line: &str) -> bool {
 
 /// Locate `group:` (as a mapping key anywhere in the tree) and its `hosts:`
 /// child. Returns (group_line, group_indent, Option<(hosts_line, hosts_indent)>).
-fn find_group(lines: &[&str], group: &str) -> Result<(usize, usize, Option<(usize, usize)>)> {
+/// (group_line, group_indent, Option<(hosts_line, hosts_indent)>)
+type GroupLoc = (usize, usize, Option<(usize, usize)>);
+
+fn find_group(lines: &[&str], group: &str) -> Result<GroupLoc> {
     let Some(gi) = lines.iter().position(|l| key_of(l) == Some(group)) else {
         return fail(format!("hosts.yml: inventory group {group:?} not found"));
     };
@@ -133,6 +136,27 @@ fn find_group(lines: &[&str], group: &str) -> Result<(usize, usize, Option<(usiz
 /// Add `host` to inventory group `group`, editing the text minimally so that
 /// comments and layout survive. The result is re-parsed and checked.
 pub fn add_host(text: &str, group: &str, host: &str) -> Result<String> {
+    add_host_with_vars(text, group, host, &[])
+}
+
+fn yaml_scalar(v: &str) -> String {
+    serde_yaml::to_string(v)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| format!("{v:?}"))
+}
+
+/// Like [`add_host`], with host variables (`key: value` lines under the host).
+pub fn add_host_with_vars(
+    text: &str,
+    group: &str,
+    host: &str,
+    vars: &[(String, String)],
+) -> Result<String> {
+    for (k, _) in vars {
+        if !validate::is_inventory_group(k) {
+            return fail(format!("invalid host variable name {k:?}"));
+        }
+    }
     validate::hostname(host)?;
     validate::inventory_group(group)?;
     let inv = Inventory::parse(text)?;
@@ -172,8 +196,20 @@ pub fn add_host(text: &str, group: &str, host: &str) -> Result<String> {
                 out[hi] = format!("{}hosts:", " ".repeat(hind));
             }
             out.insert(insert_at, format!("{}{}:", " ".repeat(entry_indent), host));
+            for (i, (k, v)) in vars.iter().enumerate() {
+                out.insert(
+                    insert_at + 1 + i,
+                    format!("{}{}: {}", " ".repeat(entry_indent + 2), k, yaml_scalar(v)),
+                );
+            }
         }
         None => {
+            for (k, v) in vars.iter().rev() {
+                out.insert(
+                    gi + 1,
+                    format!("{}{}: {}", " ".repeat(gind + 6), k, yaml_scalar(v)),
+                );
+            }
             out.insert(gi + 1, format!("{}{}:", " ".repeat(gind + 4), host));
             out.insert(gi + 1, format!("{}hosts:", " ".repeat(gind + 2)));
         }
@@ -238,7 +274,10 @@ pub fn remove_host(text: &str, group: &str, host: &str) -> Result<String> {
         result.push('\n');
     }
     let check = Inventory::parse(&result)?;
-    if check.host(host).is_some_and(|h| h.groups.iter().any(|g| g == group)) {
+    if check
+        .host(host)
+        .is_some_and(|h| h.groups.iter().any(|g| g == group))
+    {
         return fail("hosts.yml edit failed verification");
     }
     Ok(result)
@@ -263,12 +302,24 @@ mod tests {
     #[test]
     fn add_and_remove_host_keep_comments() {
         let added = add_host(LAB, "staging", "client4").unwrap();
-        assert!(added.contains("# Disposable Podman lab"), "header comment kept");
-        assert!(added.contains("client1:            # Rocky Linux 9"), "inline comment kept");
+        assert!(
+            added.contains("# Disposable Podman lab"),
+            "header comment kept"
+        );
+        assert!(
+            added.contains("client1:            # Rocky Linux 9"),
+            "inline comment kept"
+        );
         assert!(added.contains("            client3:            # Rocky Linux 9, NOT production\n            client4:\n"));
         let inv = Inventory::parse(&added).unwrap();
-        assert_eq!(inv.host("client4").unwrap().groups, vec!["linux_clients", "staging"]);
-        assert!(add_host(&added, "staging", "client4").is_err(), "duplicate rejected");
+        assert_eq!(
+            inv.host("client4").unwrap().groups,
+            vec!["linux_clients", "staging"]
+        );
+        assert!(
+            add_host(&added, "staging", "client4").is_err(),
+            "duplicate rejected"
+        );
         assert!(add_host(LAB, "nope", "client4").is_err());
         assert!(add_host(LAB, "staging", "Client4").is_err());
 
@@ -283,11 +334,41 @@ mod tests {
     }
 
     #[test]
+    fn add_host_with_ssh_vars_and_remove() {
+        let vars = vec![
+            ("ansible_host".to_string(), "10.0.11.2".to_string()),
+            ("ansible_port".to_string(), "22".to_string()),
+            (
+                "ansible_ssh_common_args".to_string(),
+                "-o UserKnownHostsFile=/x/known_hosts -o StrictHostKeyChecking=yes".to_string(),
+            ),
+        ];
+        let added = add_host_with_vars(LAB, "staging", "client4", &vars).unwrap();
+        assert!(added.contains("            client4:\n              ansible_host: 10.0.11.2\n              ansible_port: '22'\n"), "{added}");
+        let root: serde_yaml::Value = serde_yaml::from_str(&added).unwrap();
+        let c4 =
+            &root["all"]["children"]["linux_clients"]["children"]["staging"]["hosts"]["client4"];
+        assert_eq!(c4["ansible_host"].as_str(), Some("10.0.11.2"));
+        assert!(c4["ansible_ssh_common_args"]
+            .as_str()
+            .unwrap()
+            .contains("StrictHostKeyChecking=yes"));
+        let removed = remove_host(&added, "staging", "client4").unwrap();
+        assert_eq!(removed, LAB, "host vars removed with the host");
+        assert!(
+            add_host_with_vars(LAB, "staging", "c5", &[("bad-key".into(), "x".into())]).is_err()
+        );
+    }
+
+    #[test]
     fn add_to_group_without_hosts_key() {
         let text = "all:\n  children:\n    linux_clients:\n      children:\n        production:\n          hosts:\n            client1:\n";
         let added = add_host(text, "linux_clients", "client9").unwrap();
         let inv = Inventory::parse(&added).unwrap();
         assert_eq!(inv.host("client9").unwrap().groups, vec!["linux_clients"]);
-        assert_eq!(inv.host("client1").unwrap().groups, vec!["linux_clients", "production"]);
+        assert_eq!(
+            inv.host("client1").unwrap().groups,
+            vec!["linux_clients", "production"]
+        );
     }
 }

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Servers{% endblock %}
+{% block content %}
+<h1>Servers <span class="count">{{ hosts.len() }}</span></h1>
+<p class="muted">Managed Linux hosts from the Ansible inventory. Join state is <code>adcli testjoin</code> on the host.</p>
+<table>
+  <thead><tr><th>Host</th><th>Inventory groups</th><th>Join</th><th>Login groups</th><th>Sudo groups</th><th>Last job</th>{% if page.can_write %}<th>Actions</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for h in hosts %}
+  <tr>
+    <td><strong>{{ h.name }}</strong></td>
+    <td>{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
+    <td>
+      {% if h.join == "joined" %}<span class="badge ok">joined</span>
+      {% else if h.join == "not joined" %}<span class="badge warn">not joined</span>
+      {% else %}<span class="badge err">{{ h.join }}</span>{% endif %}
+      <div class="muted small">{{ h.join_detail }}</div>
+    </td>
+    <td>{% if let Some(e) = h.policy_error %}<span class="err">{{ e }}</span>{% else %}{{ h.login_groups }}{% endif %}</td>
+    <td>{{ h.sudo_groups }}</td>
+    <td>{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}">{{ j.status|fmt("{:?}") }}</a> <span class="muted small">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+    {% if page.can_write %}
+    <td class="actions">
+      <form method="post" action="/servers/{{ h.name }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small">Run playbook</button></form>
+      {% for g in h.groups %}
+      <form method="post" action="/servers/{{ h.name }}/remove" onsubmit="return confirm('Remove {{ h.name }} from inventory group {{ g }}?')">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="group" value="{{ g }}">
+        <button class="small warn">Remove from {{ g }}</button>
+      </form>
+      {% endfor %}
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if page.can_write %}
+<section class="panel">
+<h2>Add a lab container</h2>
+<p><a href="/servers/onboard"><strong>Add a real machine over SSH &rarr;</strong></a> (host key confirmation, OS detection, preflight, join)</p>
+<p class="muted">The host must already exist and be reachable by Ansible (in the lab: a running client container with that name). It is added to <code>hosts.yml</code>, then the client playbook runs with <code>--limit</code> (join, SSSD, access policy) and the inventory is committed.</p>
+<form method="post" action="/servers" class="grid">
+  <input type="hidden" name="csrf" value="{{ page.csrf }}">
+  <label>Host name <input name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="client4"></label>
+  <label>Inventory group <select name="group">{% for g in inventory_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select></label>
+  <label class="check"><input type="checkbox" name="join" value="1" checked> run the playbook now</label>
+  <div class="actions"><button type="submit">Add server</button></div>
+</form>
+</section>
+{% endif %}
+{% endblock %}

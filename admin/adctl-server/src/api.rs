@@ -1,0 +1,501 @@
+//! `/api/v1/*` JSON interface (same operations as the HTML pages).
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures::stream::{self, Stream, StreamExt};
+use serde::Deserialize;
+use tokio_stream::wrappers::BroadcastStream;
+
+use adctl_core::*;
+
+use crate::auth::{self, Admin, Auth};
+use crate::errors::{ApiErr, ApiResult, AppError};
+use crate::state::SharedState;
+use crate::{ad, dcs, files, ops};
+
+pub fn public_routes() -> Router<SharedState> {
+    Router::new().route("/api/v1/login", post(login))
+}
+
+pub fn routes() -> Router<SharedState> {
+    Router::new()
+        .route("/api/v1/logout", post(logout))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/directory", get(directory))
+        .route("/api/v1/users", get(users).post(create_user))
+        .route("/api/v1/users/{name}/enable", post(enable_user))
+        .route("/api/v1/users/{name}/disable", post(disable_user))
+        .route("/api/v1/users/{name}/password", post(set_password))
+        .route("/api/v1/groups", get(groups).post(create_group))
+        .route("/api/v1/groups/{name}/members", post(add_member))
+        .route(
+            "/api/v1/groups/{name}/members/{member}",
+            axum::routing::delete(remove_member),
+        )
+        .route("/api/v1/policy", get(policy).put(put_policy))
+        .route("/api/v1/policy/effective/{host}", get(effective))
+        .route("/api/v1/policy/preview", post(policy_preview))
+        .route("/api/v1/policy/apply", post(policy_apply))
+        .route("/api/v1/hosts", get(hosts).post(add_host))
+        .route("/api/v1/hosts/{name}", axum::routing::delete(remove_host))
+        .route("/api/v1/hosts/{name}/join", post(join_host))
+        .route("/api/v1/onboard", get(onboard_list).post(onboard_start))
+        .route("/api/v1/onboard/{id}", get(onboard_get))
+        .route("/api/v1/onboard/{id}/confirm", post(onboard_confirm))
+        .route("/api/v1/onboard/{id}/join", post(onboard_join))
+        .route("/api/v1/ssh/public_key", get(ssh_public_key))
+        .route("/api/v1/dcs", get(dc_overview))
+        .route("/api/v1/dcs/audit", get(posix_audit))
+        .route("/api/v1/dcs/backup", post(backup))
+        .route("/api/v1/jobs", get(jobs))
+        .route("/api/v1/jobs/{id}", get(job))
+        .route("/api/v1/jobs/{id}/events", get(job_events))
+        .route("/api/v1/audit", get(audit))
+}
+
+// --------------------------------------------------------------------- auth --
+
+async fn login(
+    State(state): State<SharedState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(req): Json<LoginRequest>,
+) -> ApiResult<Response> {
+    let ip = addr.ip().to_string();
+    let session = auth::login(&state, &req.username, &req.password, &ip).await?;
+    let me = Me {
+        username: session.username.clone(),
+        role: session.role,
+        csrf_token: session.csrf.clone(),
+    };
+    let mut resp = Json(me).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        auth::set_cookie(&session.id, state.sessions.idle()),
+    );
+    Ok(resp)
+}
+
+async fn logout(State(state): State<SharedState>, Auth(user): Auth) -> ApiResult<Response> {
+    state.sessions.remove(&user.session_id);
+    state
+        .audit
+        .record(&user.username, &user.ip, "logout", "", "ok", "");
+    let mut resp = Json(Ok {
+        ok: true,
+        messages: vec![],
+        changed: false,
+    })
+    .into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, auth::clear_cookie());
+    Ok(resp)
+}
+
+async fn me(Auth(user): Auth) -> Json<Me> {
+    Json(Me {
+        username: user.username,
+        role: user.role,
+        csrf_token: user.csrf,
+    })
+}
+
+// ----------------------------------------------------------------- identity --
+
+async fn directory(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<Directory>> {
+    Ok(Json(ad::list(&state).await?))
+}
+
+async fn users(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<Vec<User>>> {
+    Ok(Json(ad::list(&state).await?.users))
+}
+
+async fn groups(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<Vec<Group>>> {
+    Ok(Json(ad::list(&state).await?.groups))
+}
+
+async fn create_user(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<CreateUserRequest>,
+) -> ApiResult<(StatusCode, Json<Ok>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(ops::create_user(&state, &user, &req).await?),
+    ))
+}
+
+async fn enable_user(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(ops::set_enabled(&state, &user, &name, true).await?))
+}
+
+async fn disable_user(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(ops::set_enabled(&state, &user, &name, false).await?))
+}
+
+async fn set_password(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<SetPasswordRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        ops::set_password(&state, &user, &name, &req.password, req.must_change).await?,
+    ))
+}
+
+async fn create_group(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<CreateGroupRequest>,
+) -> ApiResult<(StatusCode, Json<Ok>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(ops::create_group(&state, &user, &req).await?),
+    ))
+}
+
+async fn add_member(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<MemberRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        ops::member(&state, &user, &name, &req.member, true).await?,
+    ))
+}
+
+async fn remove_member(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path((name, member)): Path<(String, String)>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        ops::member(&state, &user, &name, &member, false).await?,
+    ))
+}
+
+// ------------------------------------------------------------------- policy --
+
+async fn policy(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<PolicyView>> {
+    Ok(Json(files::policy_view(&state)?))
+}
+
+async fn put_policy(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(p): Json<PolicyFile>,
+) -> ApiResult<Json<PolicyView>> {
+    ops::put_policy(&state, &user, p).await?;
+    Ok(Json(files::policy_view(&state)?))
+}
+
+async fn effective(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(host): Path<String>,
+) -> ApiResult<Json<HostPolicy>> {
+    let view = files::policy_view(&state)?;
+    view.hosts
+        .into_iter()
+        .find(|h| h.host == host)
+        .map(Json)
+        .ok_or_else(|| ApiErr(AppError::NotFound(format!("host {host} not in inventory"))))
+}
+
+fn started(job: JobSummary) -> (StatusCode, Json<JobStarted>) {
+    (StatusCode::ACCEPTED, Json(JobStarted { job }))
+}
+
+async fn policy_preview(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    Ok(started(ops::start_job(
+        &state,
+        &user,
+        JobKind::PolicyPreview,
+        "access_policy.yml",
+    )?))
+}
+
+async fn policy_apply(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    Ok(started(ops::start_job(
+        &state,
+        &user,
+        JobKind::PolicyApply,
+        "access_policy.yml",
+    )?))
+}
+
+// ------------------------------------------------------------------ servers --
+
+async fn hosts(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> ApiResult<Json<Vec<HostStatus>>> {
+    let (_, inv) = files::load_inventory(&state)?;
+    let doc = files::load_policy(&state)?;
+    let policies = files::host_policies(&doc.policy, &inv);
+    Ok(Json(
+        dcs::host_statuses(&state, &inv.hosts, &policies).await,
+    ))
+}
+
+async fn add_host(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<AddHostRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let job = ops::add_host(&state, &user, &req).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "host": req.name, "group": req.group, "job": job })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct GroupQuery {
+    group: String,
+}
+
+async fn remove_host(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Query(q): Query<GroupQuery>,
+) -> ApiResult<Json<Ok>> {
+    ops::remove_host(&state, &user, &q.group, &name).await?;
+    Ok(Json(Ok {
+        ok: true,
+        messages: vec![],
+        changed: true,
+    }))
+}
+
+async fn join_host(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    adctl_core::validate::hostname(&name)?;
+    let (_, inv) = files::load_inventory(&state)?;
+    if inv.host(&name).is_none() {
+        return Err(ApiErr(AppError::NotFound(format!(
+            "host {name} not in inventory"
+        ))));
+    }
+    Ok(started(ops::start_job(
+        &state,
+        &user,
+        JobKind::HostJoin,
+        &name,
+    )?))
+}
+
+// --------------------------------------------------------- remote onboarding --
+
+async fn onboard_list(State(state): State<SharedState>, Auth(_): Auth) -> Json<Vec<Onboarding>> {
+    Json(state.onboard.list())
+}
+
+async fn onboard_get(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Onboarding>> {
+    Ok(Json(state.onboard.get(&id)?))
+}
+
+async fn onboard_start(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<OnboardRequest>,
+) -> ApiResult<(StatusCode, Json<Onboarding>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::onboard::start(&state, &user, &req).await?),
+    ))
+}
+
+async fn onboard_confirm(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Onboarding>> {
+    Ok(Json(crate::onboard::confirm(&state, &user, &id).await?))
+}
+
+async fn onboard_join(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<Onboarding>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(crate::onboard::join(&state, &user, &id).await?),
+    ))
+}
+
+async fn ssh_public_key(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> Json<serde_json::Value> {
+    Json(
+        serde_json::json!({ "public_key": state.ssh.public_key, "known_hosts": state.ssh.known_hosts }),
+    )
+}
+
+// --------------------------------------------------------------------- DCs --
+
+async fn dc_overview(State(state): State<SharedState>, Auth(_): Auth) -> Json<DcOverview> {
+    Json(dcs::overview(&state).await)
+}
+
+async fn posix_audit(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> ApiResult<Json<PosixAudit>> {
+    Ok(Json(dcs::posix_audit(&state).await?))
+}
+
+async fn backup(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    Ok(started(ops::start_job(
+        &state,
+        &user,
+        JobKind::DcBackup,
+        state.config.primary_dc(),
+    )?))
+}
+
+// -------------------------------------------------------------------- jobs --
+
+async fn jobs(State(state): State<SharedState>, Auth(_): Auth) -> Json<Vec<JobSummary>> {
+    Json(state.jobs.list())
+}
+
+pub fn job_detail(state: &SharedState, id: &str) -> Result<JobDetail, AppError> {
+    state
+        .jobs
+        .get(id)
+        .map(|j| j.detail())
+        .or_else(|| state.jobs.historic(id))
+        .ok_or_else(|| AppError::NotFound(format!("job {id} not found")))
+}
+
+async fn job(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Json<JobDetail>> {
+    Ok(Json(job_detail(&state, &id)?))
+}
+
+/// Server-sent events: `line` events for output, one final `done` event.
+pub async fn job_events(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(id): Path<String>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let (lines, rx, status) = match state.jobs.get(&id) {
+        Some(job) => job.subscribe(),
+        None => {
+            let d = job_detail(&state, &id)?;
+            (d.output, None, d.summary.status)
+        }
+    };
+    let replay = stream::iter(
+        lines
+            .into_iter()
+            .map(|l| Event::default().event("line").data(l)),
+    );
+    let live: futures::stream::BoxStream<'static, (Event, bool)> = match rx {
+        Some(rx) => BroadcastStream::new(rx)
+            .filter_map(|ev| async move {
+                match ev {
+                    Ok(crate::jobs::Event::Line(l)) => {
+                        Some((Event::default().event("line").data(l), false))
+                    }
+                    Ok(crate::jobs::Event::Done(s)) => {
+                        Some((Event::default().event("done").data(status_str(s)), true))
+                    }
+                    Err(_) => Some((
+                        Event::default()
+                            .event("line")
+                            .data("... stream lagged; reload the page for the full output ..."),
+                        false,
+                    )),
+                }
+            })
+            .boxed(),
+        None => stream::once(async move {
+            (
+                Event::default().event("done").data(status_str(status)),
+                true,
+            )
+        })
+        .boxed(),
+    };
+    // end the stream right after the `done` event: a `None` marker follows it
+    let live = live
+        .flat_map(|(ev, is_done)| {
+            stream::iter(if is_done {
+                vec![Some(ev), None]
+            } else {
+                vec![Some(ev)]
+            })
+        })
+        .take_while(|item| futures::future::ready(item.is_some()))
+        .filter_map(futures::future::ready);
+    let stream = replay.chain(live).map(Result::<Event, Infallible>::Ok);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+fn status_str(s: JobStatus) -> &'static str {
+    match s {
+        JobStatus::Running => "running",
+        JobStatus::Succeeded => "succeeded",
+        JobStatus::Failed => "failed",
+    }
+}
+
+// -------------------------------------------------------------------- audit --
+
+#[derive(Deserialize)]
+struct Limit {
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_limit() -> usize {
+    200
+}
+
+async fn audit(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Query(q): Query<Limit>,
+) -> Json<Vec<AuditEntry>> {
+    Json(state.audit.tail(q.limit.min(5000)))
+}

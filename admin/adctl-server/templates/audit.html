@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Audit{% endblock %}
+{% block content %}
+<h1>Audit log <span class="count">{{ entries.len() }}</span></h1>
+<p class="muted">Newest first (last 500). Append-only JSON lines in the state directory; the same records go to journald. Passwords are never recorded.</p>
+<table class="compact">
+  <thead><tr><th>Time (UTC)</th><th>User</th><th>IP</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+  <tr>
+    <td>{{ e.ts.format("%Y-%m-%d %H:%M:%S") }}</td>
+    <td>{{ e.user }}</td>
+    <td class="muted">{{ e.ip }}</td>
+    <td><code>{{ e.action }}</code></td>
+    <td>{{ e.target }}</td>
+    <td>{% if e.result == "ok" %}<span class="badge ok">ok</span>{% else %}<span class="badge err">{{ e.result }}</span>{% endif %}</td>
+    <td class="muted small">{{ e.detail }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

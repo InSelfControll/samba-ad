@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<h1>Jobs <span class="count">{{ jobs.len() }}</span></h1>
+<p class="muted">Ansible previews/applies, host joins and DC backups. One job per lane at a time; output is streamed live.</p>
+<table>
+  <thead><tr><th>Started (UTC)</th><th>Job</th><th>Target</th><th>By</th><th>Status</th><th>Finished</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+  <tr>
+    <td>{{ j.started_at.format("%Y-%m-%d %H:%M:%S") }}</td>
+    <td><a href="/jobs/{{ j.id }}">{{ j.title }}</a><div class="muted small">{{ j.id }}</div></td>
+    <td>{{ j.target }}</td>
+    <td>{{ j.started_by }}</td>
+    <td>{% match j.status %}{% when JobStatus::Running %}<span class="badge warn">running</span>{% when JobStatus::Succeeded %}<span class="badge ok">succeeded</span>{% when JobStatus::Failed %}<span class="badge err">failed{% if let Some(c) = j.exit_code %} ({{ c }}){% endif %}</span>{% endmatch %}</td>
+    <td>{% if let Some(f) = j.finished_at %}{{ f.format("%H:%M:%S") }}{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+  {% if jobs.is_empty() %}<tr><td colspan="6" class="muted">no jobs yet</td></tr>{% endif %}
+  </tbody>
+</table>
+{% endblock %}

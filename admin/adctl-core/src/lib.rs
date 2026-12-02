@@ -5,8 +5,10 @@
 //! the GUI can reuse the exact same validation and policy semantics.
 
 pub mod inventory;
+pub mod osinfo;
 pub mod policy;
 pub mod types;
 pub mod validate;
 
+pub use policy::{EffectivePolicy, PolicyFile};
 pub use types::*;

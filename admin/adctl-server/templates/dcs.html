@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Domain controllers{% endblock %}
+{% block content %}
+<h1>Domain controllers</h1>
+<div class="cards">
+{% for dc in overview.dcs %}
+  <section class="card dc">
+    <h2>{{ dc.name }} {% if dc.healthy %}<span class="badge ok">healthy</span>{% else %}<span class="badge err">unhealthy</span>{% endif %}</h2>
+    <pre class="small">{{ dc.health_output }}</pre>
+    <h3>Replication {% if let Some(ok) = dc.replication_ok %}{% if ok %}<span class="badge ok">ALL GOOD</span>{% else %}<span class="badge err">problems</span>{% endif %}{% else %}<span class="badge warn">unknown</span>{% endif %}</h3>
+    <pre class="small">{{ dc.replication_summary }}</pre>
+  </section>
+{% endfor %}
+</div>
+
+<section class="panel">
+<h2>FSMO roles</h2>
+<table class="compact"><tbody>
+{% for (role, dc) in overview.fsmo %}<tr><td>{{ role }}</td><td><strong>{{ dc }}</strong></td></tr>{% endfor %}
+{% if overview.fsmo.is_empty() %}<tr><td class="muted">could not read FSMO roles</td></tr>{% endif %}
+</tbody></table>
+</section>
+
+<section class="panel">
+<header class="row">
+  <h2>Backups <span class="muted small">{{ overview.backup_dir }}</span></h2>
+  {% if page.can_write %}
+  <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="primary">Run backup now</button></form>
+  {% endif %}
+</header>
+{% if let Some(b) = overview.latest_backup %}
+<p>Latest bundle <code>{{ b.file }}</code> — {{ b.size_bytes / 1024 }} KiB, created {{ b.modified.format("%Y-%m-%d %H:%M:%S UTC") }},
+  age {% if b.age_seconds < 3600 %}{{ b.age_seconds / 60 }} min{% else if b.age_seconds < 172800 %}{{ b.age_seconds / 3600 }} h{% else %}{{ b.age_seconds / 86400 }} days{% endif %}
+  {% if b.checksum_present %}<span class="badge ok">sha256</span>{% else %}<span class="badge warn">no checksum</span>{% endif %}</p>
+{% else %}
+<p class="muted">No backup bundle found.</p>
+{% endif %}
+<table class="compact">
+  <thead><tr><th>Bundle</th><th>Size</th><th>Created (UTC)</th><th>Checksum</th></tr></thead>
+  <tbody>{% for b in overview.backups %}<tr><td><code>{{ b.file }}</code></td><td class="num">{{ b.size_bytes / 1024 }} KiB</td><td>{{ b.modified.format("%Y-%m-%d %H:%M:%S") }}</td><td>{% if b.checksum_present %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody>
+</table>
+</section>
+
+<section class="panel">
+<h2>POSIX identity audit <span class="muted small">adposix audit</span></h2>
+{% if let Some(a) = audit %}
+  {% if a.ok %}<div class="flash ok">No problems found.</div>{% else %}<div class="flash err">{{ a.problems.len() }} problem(s) found.</div>{% endif %}
+  {% for p in a.problems %}<div class="err">PROBLEM: {{ p }}</div>{% endfor %}
+  {% if !a.outside_range.is_empty() %}<h3>Outside the reserved range (informational)</h3><ul>{% for o in a.outside_range %}<li>{{ o }}</li>{% endfor %}</ul>{% endif %}
+{% endif %}
+{% if let Some(e) = audit_error %}<div class="flash err">{{ e }}</div>{% endif %}
+</section>
+{% endblock %}
