@@ -4,6 +4,17 @@ Status: design approved in chat (2026-12-02). Choice: **both** (a web UI
 first, then a native Rust GUI on the same API). Scope for v1: users and
 groups, the access policy, server join, and DC health/backups.
 
+**Implementation status (2026-12-02):** steps 1–5 and 7 are done in
+`admin/` (`adctl-core`, `adctl-server`), installed as `adctl.service` on
+`https://10.0.11.14:8443/`; see [admin-app.md](admin-app.md) for install,
+usage, security notes and test evidence. Deviations from the sketch below:
+no htmx (plain HTML forms + one hand-written SSE script), the server runs
+directly on the host under systemd instead of in a container, and it listens
+on the host's existing vlan11 IP `10.0.11.14` rather than `10.0.11.254`.
+Added beyond the table: onboarding of real machines over SSH (host-key
+confirmation, OS detection, python3 bootstrap, preflight, join with sudo).
+Step 6 (`adctl-gui`) is not started.
+
 ## Shape
 
 ```

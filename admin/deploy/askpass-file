@@ -1,0 +1,5 @@
+#!/bin/sh
+# SSH_ASKPASS helper for adctl-server: prints the one-time password that the
+# server wrote to a 0600 file on tmpfs ($PWFILE) for exactly one ssh run.
+# The file is removed as soon as that ssh process exits.
+exec cat "${PWFILE:?PWFILE not set}"

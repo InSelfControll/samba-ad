@@ -1,0 +1,37 @@
+# adctl-server: web admin for the Samba AD lab.
+# Install:  install -m 0644 admin/deploy/adctl.service /etc/systemd/system/
+#           systemctl daemon-reload && systemctl enable --now adctl
+# It runs as root on the DC host because it needs `podman exec` into the DC
+# and client containers plus the Ansible venv; the sandboxing below limits
+# what else it can reach. Every change it makes is audited to the journal and
+# to <repo>/admin/state/audit.jsonl.
+[Unit]
+Description=adctl web admin (Samba AD lab)
+After=network-online.target podman.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/claude-remote/samba-ad
+Environment=ADCTL_BIND=10.0.11.14:8443
+Environment=ADCTL_REPO_ROOT=/root/claude-remote/samba-ad
+Environment=ADCTL_DCS=dc1,dc2
+Environment=RUST_LOG=info
+# systemd does not set HOME for root services; podman and Ansible expect it
+Environment=HOME=/root
+ExecStart=/root/claude-remote/samba-ad/admin/target/release/adctl-server
+Restart=on-failure
+RestartSec=3
+# Hardening. Anything that creates a private mount namespace (ProtectSystem,
+# ProtectKernelTunables/Modules, ProtectControlGroups, PrivateTmp, ...) is NOT
+# allowed here: containers created after the service starts would be mounted a
+# second time by `podman cp`/`podman mount` inside that namespace, corrupting
+# their overlay filesystem. podman exec also needs writable cgroups.
+NoNewPrivileges=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target
