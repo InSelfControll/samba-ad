@@ -59,6 +59,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/help/{slug}", get(help_page))
         .route("/static/media/adctl-tour.webm", get(tour_video))
         .route("/static/media/adctl-tour.png", get(tour_poster))
+        .route("/static/media/adctl-tour.vtt", get(tour_captions))
         .route("/policy/sections", post(add_section))
         .route("/policy/preview", post(policy_preview))
         .route("/policy/apply", post(policy_apply))
@@ -1030,6 +1031,7 @@ struct HelpTpl {
     doc: &'static docs::Rendered,
     pages: Vec<HelpNav>,
     video_size: String,
+    transcript: &'static [String],
 }
 
 fn help_tpl(user: &CurrentUser, slug: &str) -> HtmlResult<Html<String>> {
@@ -1045,6 +1047,7 @@ fn help_tpl(user: &CurrentUser, slug: &str) -> HtmlResult<Html<String>> {
             })
             .collect(),
         video_size: media::human_size(media::TOUR_WEBM.len()),
+        transcript: media::transcript(),
     })
 }
 
@@ -1062,6 +1065,10 @@ async fn tour_video(Auth(_): Auth, headers: axum::http::HeaderMap) -> Response {
 
 async fn tour_poster(Auth(_): Auth, headers: axum::http::HeaderMap) -> Response {
     media::serve(&headers, media::TOUR_POSTER, "image/png")
+}
+
+async fn tour_captions(Auth(_): Auth, headers: axum::http::HeaderMap) -> Response {
+    media::serve(&headers, media::TOUR_VTT, "text/vtt; charset=utf-8")
 }
 
 // ------------------------------------------------------------------ servers --

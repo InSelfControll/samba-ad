@@ -64,7 +64,7 @@ the lab `alice` is an admin and `carol` a viewer (created with
 | Groups | POSIX groups with gid, description, members | create, add/remove member |
 | Policy | `access_policy.yml` per inventory group + effective policy per host (Rust port of the `effective_access_policy` filter) | edit login groups / sudo rules / directories, add/remove sections, **Preview** (`lab.sh ansible --check --diff` as a job), **Apply + commit** (`lab.sh ansible`, then `git commit -- access_policy.yml`) |
 | Group permissions | per AD group (every group named in the policy, every `linux-*` group, the two adctl role groups): members with nested groups, login access per inventory group resolved to hosts (direct vs via `linux_clients`), sudo rules with hosts, directories with owner/group/mode, ACL perms, access vs default ACL and hosts, adctl role, the exact `access_policy.yml` keys; **missing in AD** badge for groups the policy names but AD lacks; `?q=` filter (JS live filter on top). `/permissions`, `/permissions/{group}`; computed by `adctl_core::permissions::compute`, cross-checked against `policy::effective` in the test suite | read-only for everyone |
-| Help | in-app documentation (`/help`, `/help/{page}`): getting started with the tour video, concepts, how-to guides, security model, limits and known issues, troubleshooting, glossary; sidebar with pages + in-page TOC; every page header has a **?** link to its topic | — |
+| Help | in-app documentation (`/help`, `/help/{page}`): getting started with the narrated tour video, concepts, how-to guides, security model, limits and known issues, troubleshooting, glossary; sidebar with pages + in-page TOC; every page header has a **?** link to its topic | — |
 | Servers | inventory hosts, join state (`adcli testjoin` over SSH or `podman exec`, DC health for `samba_dcs`; see [Join-state probe](#join-state-probe)), effective login/sudo groups, last job | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group |
 | DCs | `dc-health`, `samba-tool drs showrepl --summary`, FSMO owners, backup bundles (latest + age), `adposix audit` | run `podman/dc-backup.sh --lab` as a job |
 | Jobs | job history with live output (SSE) | |
@@ -120,29 +120,61 @@ Headings get slug ids (`/help/how-to#create-a-user`) that the page headers'
 **?** links and the sidebar TOC use; a unit test checks that every `/help/…`
 link in the pages points at an existing page and anchor.
 
-**Tour video.** `admin/tests/tour-video.js` records the walkthrough with
-Playwright's `recordVideo` (1280×720, light theme, alice; captions and a
-cursor highlight are injected into the recording context only, with
-`bypassCSP`, never into the product), then the demo user, the membership and
-the SSH key it installed on client2 are removed. The raw VP8 recording was
-re-encoded with `ffmpeg-free` to VP9 (`-crf 34`, 1.15× speed) and the poster is
-a Playwright screenshot of the Group permissions page:
+**Tour video.** The tour is a narrated screen recording with captions,
+produced offline by three scripts in `admin/tests/`:
+
+| Step | Script | Produces |
+|---|---|---|
+| 1 | `tour-narration.json` | the script: one scene per entry with the on-screen caption, the spoken line (`narration`, also the transcript and the caption cue) and an optional `say` override for the TTS engine (acronyms spelled out, "adctl" said as "A D control") |
+| 2 | `tour-audio.js synth` | one WAV per scene with [Piper](https://github.com/OHF-Voice/piper1-gpl) TTS, two-pass `loudnorm` to −16 LUFS, 48 kHz mono, plus `narration/durations.json` |
+| 3 | `tour-video.js` | the raw recording with Playwright's `recordVideo` (1280×720, light theme, alice; captions and a cursor highlight are injected into the recording context only, with `bypassCSP`, never into the product). A scene starts (caption shown, start time noted) just before the click that leads to its page, so the voice leads the picture, and the next scene may start only after the narration clip + 0.5 s; the scene start times are written to `timing.json`. The demo user, the membership and the SSH key it installed on client2 are removed at the end |
+| 4 | `tour-audio.js check --offset` | measures when the first caption appears in the recording (Playwright starts the video slightly before the script clock) and stores the offset in `timing.json` |
+| 5 | `tour-audio.js mux` | places each clip at its scene start, adds a very quiet synthesized pad (five low sines with slow tremolo, low-passed, −26 dB under the voice; `TOUR_MUSIC=0` leaves it out), encodes VP9 (`-crf 34`) + Opus (56 kb/s mono) and writes `adctl-tour.vtt` (one cue per scene) from the same timeline |
+| 6 | `tour-audio.js check` | sync check: the caption region of the frames 0.5 s before and after every scene start must differ (the caption changes exactly there; a steady page differs by < 1), and the voice RMS in the second after each scene start must be well above the RMS just before it (silence); a frame per scene is saved to `frames/` for a look |
+
+Voice: `en_US-ljspeech-high` from the official
+[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) repository
+(the repository is MIT-licensed; the training data, LJ Speech, is public
+domain; both allow shipping the generated audio in a product). Voices with
+non-commercial training data (`hfc_*`, `ryan`) or an unclear licence
+(`lessac`, `amy`) were rejected. The venv and the model (≈110 MB) stay outside
+the repository:
+
+```sh
+python3.12 -m venv /root/tour-tts/venv && /root/tour-tts/venv/bin/pip install piper-tts
+mkdir -p /root/tour-tts/voices && cd /root/tour-tts/voices
+for f in en_US-ljspeech-high.onnx en_US-ljspeech-high.onnx.json; do
+  curl -fLO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/high/$f; done
+cd /path/to/samba-ad
+N=/root/.nvm/versions/node/v22.22.2/bin/node; OUT=/tmp/adctl-tour
+$N admin/tests/tour-audio.js synth $OUT                      # PIPER_PY / PIPER_VOICE override the paths above
+NODE_PATH=/root/FortressBackup/node_modules $N admin/tests/tour-video.js $OUT
+$N admin/tests/tour-audio.js check --offset $OUT && $N admin/tests/tour-audio.js mux $OUT && $N admin/tests/tour-audio.js check $OUT
+cp $OUT/adctl-tour.webm $OUT/adctl-tour.vtt admin/adctl-server/static/media/ && cp $OUT/poster.png admin/adctl-server/static/media/adctl-tour.png
+```
+
+Only `ffmpeg-free` (libvpx-vp9, libopus), Node 22, Playwright and the Piper
+PyPI package are used; nothing is downloaded at runtime. The poster is a
+Playwright screenshot of the Group permissions page.
 
 | File | Size | Served at |
 |---|---|---|
-| `admin/adctl-server/static/media/adctl-tour.webm` | 3.6 MB, 120 s, 1280×720, VP9/WebM | `/static/media/adctl-tour.webm` (session required, `Range` supported, `media-src 'self'`) |
+| `admin/adctl-server/static/media/adctl-tour.webm` | 4.1 MB, 131 s, 1280×720, VP9 + Opus/WebM | `/static/media/adctl-tour.webm` (session required, `Range` supported, `media-src 'self'`) |
+| `admin/adctl-server/static/media/adctl-tour.vtt` | WebVTT captions, one cue per scene | `/static/media/adctl-tour.vtt` (`text/vtt`, same auth) |
 | `admin/adctl-server/static/media/adctl-tour.png` | 1280×720 poster | `/static/media/adctl-tour.png` |
 
-Both are compiled into `adctl-server` (and therefore into the single `adctl`
-binary) with `include_bytes!` (`adctl-server/src/media.rs`). That was the
-cheaper option: 3.6 MB on a 14 MB installer is acceptable and keeps the
+All three are compiled into `adctl-server` (and therefore into the single
+`adctl` binary) with `include_bytes!` (`adctl-server/src/media.rs`). That was
+the cheaper option: a few MB on a 14 MB installer is acceptable and keeps the
 promise that `adctl` ships everything it serves; a 15 MB raw recording would
 not have been, which is why the file is re-encoded and a unit test fails the
 build above 15 MB. No MP4 is shipped (it would double the embedded size;
 WebM plays in every current browser, and the page offers a download link).
 The Help "Getting started" page embeds it with `<video controls
-preload="metadata" poster=…>`, a transcript of the captions and the download
-link.
+preload="metadata" poster=…>`, a `<track kind="captions">` pointing at the
+VTT, the download links and a transcript. The transcript is rendered from
+`tour-narration.json` (`include_str!`), and a unit test checks that the VTT
+carries exactly those lines in order, so neither can drift from the audio.
 
 ### Join-state probe
 
@@ -399,6 +431,17 @@ screens for them call the same endpoints the web UI uses.
   (desktop + phone, light + dark) reports no overflow, no console errors, no
   failed requests, all phone targets ≥ 44 px; see
   [acceptance-results.md](acceptance-results.md#adctl-group-permissions-in-app-help-tour-video-2026-12-03).
+
+- 2026-12-03 (narrated tour video): `smoke.sh` 161 passed, 0 failed,
+  including the new checks that the served video carries VP9 + Opus streams
+  (ffprobe on the downloaded bytes), is 100–180 s long, and that the WebVTT
+  captions are served as `text/vtt` behind the session; `cargo test -p
+  adctl-server` 12 passed (incl. the captions-match-the-narration test);
+  `ui-shots.js` sweep (104 screenshots) reports no overflow, no console
+  errors, no failed requests; `tour-audio.js check` finds all 16 scenes in
+  sync (caption change at every scene start, voice onset within the next
+  second). Lab left clean: demo user, membership, client2 key and pinned host
+  key removed.
 
 Not done: SUSE end-to-end test, a real external machine joining the lab
 domain (see the lab limitation above).

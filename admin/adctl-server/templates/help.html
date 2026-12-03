@@ -27,24 +27,17 @@
       <h2 id="h-tour" class="eyebrow">Two-minute tour</h2>
       <video controls preload="metadata" poster="/static/media/adctl-tour.png" width="1280" height="720" aria-describedby="tour-transcript-summary">
         <source src="/static/media/adctl-tour.webm" type="video/webm">
+        <track kind="captions" src="/static/media/adctl-tour.vtt" srclang="en" label="English" default>
         Your browser cannot play WebM video. <a href="/static/media/adctl-tour.webm" download>Download the tour</a> instead.
       </video>
-      <p class="muted small" id="tour-transcript-summary">Silent screen recording with captions (1280×720, WebM, {{ video_size }}). <a href="/static/media/adctl-tour.webm" download="adctl-tour.webm">Download the video</a>.</p>
+      <p class="muted small" id="tour-transcript-summary">Narrated screen recording with captions (1280×720, WebM with VP9 video and Opus audio, {{ video_size }}). <a href="/static/media/adctl-tour.webm" download="adctl-tour.webm">Download the video</a> · <a href="/static/media/adctl-tour.vtt" download="adctl-tour.vtt">captions (WebVTT)</a>.</p>
       <details class="inline-details">
-        <summary>Transcript of the captions</summary>
+        <summary>Transcript of the narration</summary>
         <div class="body">
         <ol class="transcript">
-          <li>Log in with your AD account. adctl accepts members of the admin and viewer groups only.</li>
-          <li>The dashboard: DC health, replication, last backup, counts of users, groups and servers, recent jobs and audit events.</li>
-          <li>Users: POSIX-enabled AD accounts. Create one; the password goes to the DC on stdin only.</li>
-          <li>Groups: add the user to an AD group. Membership is the "who"; it reaches the hosts without an Ansible run.</li>
-          <li>Group permissions: what every group grants, in one place: login, sudo, directories, adctl role.</li>
-          <li>The detail page resolves inventory groups to hosts and names the exact policy keys to edit.</li>
-          <li>Policy: the single source of Linux access rules. Preview runs the playbook in check mode with a live log.</li>
-          <li>Servers: inventory hosts with their live join state. Add a real machine over SSH.</li>
-          <li>The wizard scans the host key: confirm the fingerprint, then adctl installs its key, detects the OS and runs preflight checks.</li>
-          <li>Domain controllers: health, replication, FSMO roles and backup bundles; run a backup as a job.</li>
-          <li>Help: documentation built into the app. Every page header has a "?" that opens the relevant topic.</li>
+          {% for line in transcript %}
+          <li>{{ line }}</li>
+          {% endfor %}
         </ol>
         </div>
       </details>

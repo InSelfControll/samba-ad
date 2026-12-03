@@ -1,15 +1,46 @@
-//! Media shipped inside the binary (the product tour video and its poster),
-//! served with single-range support so `<video preload="metadata">` can seek.
+//! Media shipped inside the binary (the product tour video, its poster and
+//! its WebVTT captions), served with single-range support so
+//! `<video preload="metadata">` can seek.
 //!
 //! The files are compiled in with `include_bytes!`, like the stylesheet and
 //! scripts, so the single `adctl` binary carries them (see docs/admin-app.md
-//! for the size trade-off).
+//! for the size trade-off). The transcript shown under the video comes from
+//! the narration script the voice-over was generated from
+//! (`admin/tests/tour-narration.json`), so it cannot drift from the audio.
+
+use std::sync::OnceLock;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 pub const TOUR_WEBM: &[u8] = include_bytes!("../static/media/adctl-tour.webm");
 pub const TOUR_POSTER: &[u8] = include_bytes!("../static/media/adctl-tour.png");
+pub const TOUR_VTT: &[u8] = include_bytes!("../static/media/adctl-tour.vtt");
+const TOUR_NARRATION: &str = include_str!("../../tests/tour-narration.json");
+
+#[derive(Deserialize)]
+struct Narration {
+    scenes: Vec<Scene>,
+}
+
+#[derive(Deserialize)]
+struct Scene {
+    narration: String,
+}
+
+/// The spoken lines of the tour, one per scene, in order.
+pub fn transcript() -> &'static [String] {
+    static LINES: OnceLock<Vec<String>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        serde_json::from_str::<Narration>(TOUR_NARRATION)
+            .expect("admin/tests/tour-narration.json is valid")
+            .scenes
+            .into_iter()
+            .map(|s| s.narration)
+            .collect()
+    })
+}
 
 /// Parse `Range: bytes=a-b` (one range only). `None` → whole body.
 /// `Some(Err)` → unsatisfiable.
@@ -119,6 +150,28 @@ mod tests {
             "EBML/WebM magic"
         );
         assert_eq!(&TOUR_POSTER[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(TOUR_VTT.starts_with(b"WEBVTT"), "captions are WebVTT");
         assert_eq!(human_size(4_200_000), "4.2 MB");
+    }
+
+    #[test]
+    fn captions_match_the_narration() {
+        // one cue per scene, in order, carrying the spoken line
+        let vtt = std::str::from_utf8(TOUR_VTT).unwrap();
+        let lines = transcript();
+        assert!(lines.len() >= 10, "narration has {} scenes", lines.len());
+        assert!(
+            lines.iter().all(|l| !l.contains('<')),
+            "transcript is plain text"
+        );
+        let cues = vtt.matches(" --> ").count();
+        assert_eq!(cues, lines.len(), "one cue per scene");
+        let mut pos = 0;
+        for l in lines {
+            let at = vtt[pos..]
+                .find(l.as_str())
+                .unwrap_or_else(|| panic!("cue missing or out of order: {l}"));
+            pos += at + l.len();
+        }
     }
 }

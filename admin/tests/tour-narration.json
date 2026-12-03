@@ -1,0 +1,104 @@
+{
+  "_comment": "Narration for the adctl product tour (admin/tests/tour-video.js). One entry per scene, in order. `caption` is the on-screen caption (HTML, <b> allowed), `narration` is the spoken text as shown in the transcript and the WebVTT captions, `say` (optional) is what is handed to the TTS engine instead of `narration` when the written form would be mispronounced (acronyms spelled out, 'adctl' said as 'A D control'). Regenerate with admin/tests/tour-audio.js; see docs/admin-app.md.",
+  "voice": {
+    "engine": "piper-tts 1.8 (PyPI)",
+    "model": "en_US-ljspeech-high",
+    "source": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high",
+    "license": "model repository rhasspy/piper-voices: MIT; training data LJ Speech: public domain",
+    "length_scale": 0.85,
+    "sentence_silence": 0.25,
+    "target_lufs": -16
+  },
+  "scenes": [
+    {
+      "id": "login",
+      "caption": "<b>Log in</b> with your AD account. adctl admits members of the admin and viewer groups only.",
+      "narration": "Welcome to adctl, the admin console for your Samba Active Directory domain. Log in with your AD account: admin and viewer group members only.",
+      "say": "Welcome to A D control, the admin console for your Samba Active Directory domain. Log in with your A D account: admin and viewer group members only."
+    },
+    {
+      "id": "dashboard",
+      "caption": "The <b>Dashboard</b>: DC health, replication, last backup, counts, recent jobs and audit events.",
+      "narration": "The dashboard: controller health, replication, the last backup, counts, recent jobs and audit events."
+    },
+    {
+      "id": "users",
+      "caption": "<b>Users</b> are POSIX-enabled AD accounts. Create one: adctl allocates the uid, the password goes to the DC on stdin only.",
+      "narration": "Users are POSIX-enabled AD accounts. Let's create one: adctl allocates the user id, and the password reaches the domain controller on standard input only.",
+      "say": "Users are POSIX enabled A D accounts. Let's create one: A D control allocates the user I D, and the password reaches the domain controller on standard input only."
+    },
+    {
+      "id": "user-created",
+      "caption": "Created. The new user cannot log in anywhere yet: a login needs a <b>login group</b>.",
+      "narration": "The account exists, but it cannot log in anywhere yet: a login needs a login group."
+    },
+    {
+      "id": "groups",
+      "caption": "<b>Groups</b> carry the rights. Add the user to a group; the hosts pick it up within the SSSD cache window, no playbook run needed.",
+      "narration": "Groups carry the rights. Add the user to a group, and the hosts pick it up within the SSSD cache window. No playbook run needed.",
+      "say": "Groups carry the rights. Add the user to a group, and the hosts pick it up within the S S S D cache window. No playbook run needed."
+    },
+    {
+      "id": "permissions",
+      "caption": "<b>Group permissions</b>: what every group grants, in one place — login hosts, sudo, directories, adctl role.",
+      "narration": "Group permissions shows what every group grants, in one place: login hosts, sudo, directories and the adctl role.",
+      "say": "Group permissions shows what every group grants, in one place: login hosts, sudo, directories and the A D control role."
+    },
+    {
+      "id": "permission-detail",
+      "caption": "The detail page resolves inventory groups to <b>hosts</b> and names the exact <b>policy keys</b> to edit.",
+      "narration": "The detail page resolves inventory groups to hosts and names the exact policy keys to edit."
+    },
+    {
+      "id": "policy",
+      "caption": "<b>Policy</b>: the single source of Linux access rules — login groups, sudo, directories with default ACLs, per host group.",
+      "narration": "Policy is the single source of Linux access rules: login groups, sudo and directories, per host group."
+    },
+    {
+      "id": "preview",
+      "caption": "<b>Preview</b> runs the playbook in check mode as a job; the log streams live and stays in the history.",
+      "narration": "Preview runs the playbook in check mode as a job. The log streams live and stays in the history."
+    },
+    {
+      "id": "servers",
+      "caption": "<b>Servers</b>: inventory hosts with their live join state and effective policy. Add a real machine over SSH.",
+      "narration": "Servers lists the inventory hosts with their live join state. Let's add a real machine over SSH.",
+      "say": "Servers lists the inventory hosts with their live join state. Let's add a real machine over S S H."
+    },
+    {
+      "id": "onboard-connect",
+      "caption": "Step 1: where to connect. A one-time password or adctl's own SSH key; the first inventory group carries the connection.",
+      "narration": "Step one: where to connect, with a one-time password or adctl's own SSH key. The first inventory group carries the connection.",
+      "say": "Step one: where to connect, with a one-time password or A D control's own S S H key. The first inventory group carries the connection."
+    },
+    {
+      "id": "onboard-fingerprint",
+      "caption": "Step 2: adctl scanned the host key. <b>Compare the fingerprint</b> with the machine before you confirm.",
+      "narration": "Step two: adctl has scanned the host key. Compare the fingerprint with the machine before you confirm.",
+      "say": "Step two: A D control has scanned the host key. Compare the fingerprint with the machine before you confirm."
+    },
+    {
+      "id": "onboard-preflight",
+      "caption": "Key installed, <b>OS detected</b>, <b>preflight</b> run on the target: SRV record, clock offset, DC ports. The join would be next.",
+      "narration": "Key installed, OS detected, preflight run on the target: SRV record, clock offset and domain controller ports. The join would be next.",
+      "say": "Key installed, O S detected, preflight run on the target: S R V record, clock offset and domain controller ports. The join would be next."
+    },
+    {
+      "id": "dcs",
+      "caption": "<b>Domain controllers</b>: health, replication, FSMO roles and backup bundles. A backup is one click and one job.",
+      "narration": "Domain controllers: health, replication, FSMO roles and backups. A backup is one click and one job.",
+      "say": "Domain controllers: health, replication, F S M O roles and backups. A backup is one click and one job."
+    },
+    {
+      "id": "help",
+      "caption": "<b>Help</b> is built in: concepts, how-tos, the security model, limits and troubleshooting. Every page header has a “?”.",
+      "narration": "Help is built in: concepts, how-tos, the security model, limits and troubleshooting. Every page header has a question mark that opens its topic."
+    },
+    {
+      "id": "outro",
+      "caption": "That is adctl: AD stores <b>who</b>, the policy stores <b>what</b>, and every change is a visible, audited job.",
+      "narration": "That is adctl: AD stores who, the policy stores what, and every change is a visible, audited job.",
+      "say": "That is A D control: A D stores who, the policy stores what, and every change is a visible, audited job."
+    }
+  ]
+}

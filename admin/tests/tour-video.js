@@ -1,7 +1,17 @@
 // Records the ~2 minute product tour (admin/adctl-server/static/media/adctl-tour.webm)
 // with Playwright's recordVideo, 1280x720, light theme, logged in as alice.
 //
+//   node admin/tests/tour-audio.js synth [outdir]                                  # narration first
 //   NODE_PATH=/root/FortressBackup/node_modules node admin/tests/tour-video.js [outdir]
+//   node admin/tests/tour-audio.js check --offset [outdir] && node admin/tests/tour-audio.js mux [outdir]
+//
+// Scenes and captions come from tour-narration.json. A scene starts (caption
+// shown, time noted) just before the click that leads to its page, so the
+// voice leads the picture, and it is held for at least its narration clip
+// (outdir/narration/durations.json) plus a pad, so the voice-over muxed in by
+// tour-audio.js never runs into the next scene. The scene start times are
+// written to outdir/timing.json (the manifest the mux and the WebVTT captions
+// are built from).
 //
 // Captions and the cursor highlight are injected into the recording context
 // only (addInitScript + bypassCSP); the product itself is untouched. The
@@ -23,7 +33,13 @@ const DEMO_GROUP = "linux-app-readers";
 const DEMO_HOST = "demo-client2";
 const CLIENT2_IP = "10.0.11.252";
 const STATE = path.join(ROOT, "admin/state");
+const SCENE_PAD = 0.5; // seconds of quiet after a narration clip before the next scene (and its page change) may start
 fs.mkdirSync(OUT, { recursive: true });
+const SCRIPT = JSON.parse(fs.readFileSync(path.join(__dirname, "tour-narration.json"), "utf8"));
+const SCENES = Object.fromEntries(SCRIPT.scenes.map((s) => [s.id, s]));
+const durFile = path.join(OUT, "narration/durations.json");
+const DUR = fs.existsSync(durFile) ? JSON.parse(fs.readFileSync(durFile, "utf8")).durations : null;
+if (!DUR) console.log(`no ${durFile}: run tour-audio.js synth first; scenes will not be paced to the narration`);
 
 const pw = (u) => fs.readFileSync(path.join(ROOT, "tests/lab/state/user_" + u), "utf8").replace(/\r?\n/g, "");
 const demoPassword = "Tour-" + crypto.randomBytes(12).toString("base64url") + "-9x";
@@ -79,13 +95,33 @@ const OVERLAY = `(() => {
   await ctx.addInitScript(() => { try { localStorage.setItem("adctl-theme", "light"); } catch (e) { } });
   await ctx.addInitScript(OVERLAY);
   const page = await ctx.newPage();
+  const t0 = Date.now(); // the recording starts with the page; scene times below are relative to this
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
 
-  const t0 = Date.now();
-  const log = (s) => console.log(((Date.now() - t0) / 1000).toFixed(1).padStart(6) + "s  " + s);
-  const cap = async (html, hold = 0) => { await page.evaluate((h) => window.__cap(h), html); log("caption: " + html.replace(/<[^>]+>/g, "")); if (hold) await sleep(hold); };
+  const now = () => (Date.now() - t0) / 1000;
+  const log = (s) => console.log(now().toFixed(1).padStart(6) + "s  " + s);
+  const timing = { recorded: new Date().toISOString(), base: BASE, scene_pad: SCENE_PAD, scenes: [], end: 0 };
+  let current = null; // { id, start }
+  // wait until the running scene has been on screen for its narration + pad
+  const settle = async () => {
+    if (!current) return;
+    const need = (DUR ? DUR[current.id] || 0 : 0) + SCENE_PAD;
+    const left = current.start + need - now();
+    if (left > 0) await sleep(left * 1000);
+  };
+  // start a scene: let the previous one finish its narration, then show the caption and note the time
+  const scene = async (id, hold = 0) => {
+    const sc = SCENES[id]; if (!sc) throw new Error("unknown scene " + id);
+    await settle();
+    await page.evaluate((h) => window.__cap(h), sc.caption);
+    current = { id, start: +now().toFixed(3) };
+    timing.scenes.push({ id, start: current.start, narration: DUR ? DUR[id] : null });
+    log(`scene ${id}: ` + sc.caption.replace(/<[^>]+>/g, ""));
+    if (hold) await sleep(hold);
+  };
+  const cap = async (html) => { await page.evaluate((h) => window.__cap(h), html); };
   const goto = async (url) => { await page.goto(BASE + url, { waitUntil: "networkidle" }); await sleep(400); };
   const box = async (sel) => { const l = page.locator(sel).first(); await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); if (!b) throw new Error("no box for " + sel); return b; };
   const move = async (sel) => { const b = await box(sel); await page.mouse.move(b.x + Math.min(b.width / 2, 120), b.y + b.height / 2, { steps: 28 }); await sleep(350); };
@@ -100,75 +136,79 @@ const OVERLAY = `(() => {
 
   let poster = null;
   try {
+    // Every scene() call sits right before the click that leads to its page, so
+    // the narration starts as the cursor moves and the page change happens under
+    // the voice; scene() first lets the previous narration finish (+ pad).
     // 1. login
     await goto("/login");
-    await cap("<b>Log in</b> with your AD account. adctl admits members of the admin and viewer groups only.", 1500);
+    await scene("login", 1200);
     await type("#username", "alice");
     await click("#password");
     await page.fill("#password", pw("alice"));          // masked field, never typed in the clear
-    await sleep(700);
-    await click("button[type=submit]", { nav: true });
+    await sleep(500);
 
     // 2. dashboard
-    await cap("The <b>Dashboard</b>: DC health, replication, last backup, counts, recent jobs and audit events.", 2500);
+    await scene("dashboard");
+    await click("button[type=submit]", { nav: true });
     await scrollBy(500);
-    await sleep(1200);
+    await sleep(900);
     await scrollBy(-500);
 
     // 3. users: create the demo user
+    await scene("users");
     await click("a.nav-link[href='/users']", { nav: true });
-    await cap("<b>Users</b> are POSIX-enabled AD accounts. Create one: adctl allocates the uid, the password goes to the DC on stdin only.", 2000);
     await click("a[href='#new-user']");
-    await sleep(500);
+    await sleep(300);
     await type("#nu-name", DEMO_USER);
     await click("#nu-pw");
     await page.fill("#nu-pw", demoPassword);
     await type("#nu-given", "Tour");
     await type("#nu-surname", "Demo");
+    await scene("user-created");
     await click("#new-user button[type=submit]", { nav: true });
-    await cap("Created. The new user cannot log in anywhere yet: a login needs a <b>login group</b>.", 2500);
     await move("#user-" + DEMO_USER);
-    await sleep(1200);
+    await sleep(800);
 
     // 4. groups: add the user to a group
+    await scene("groups");
     await click("a.nav-link[href='/groups']", { nav: true });
-    await cap("<b>Groups</b> carry the rights. Add the user to a group; the hosts pick it up within the SSSD cache window, no playbook run needed.", 2000);
     await type("#add-" + DEMO_GROUP, DEMO_USER);
     await click("form[action='/groups/" + DEMO_GROUP + "/members/add'] button", { nav: true });
-    await sleep(1800);
+    await sleep(900);
 
     // 5. group permissions
+    await scene("permissions");
     await click("a.nav-link[href='/permissions']", { nav: true });
-    await cap("<b>Group permissions</b>: what every group grants, in one place — login hosts, sudo, directories, adctl role.", 2500);
     await type("#perm-q", "app");
-    await sleep(1500);
+    await sleep(1200);
     await page.fill("#perm-q", "");
     await page.keyboard.press("Backspace");
-    await sleep(600);
+    await sleep(500);
     poster = path.join(OUT, "poster.png");
     await page.screenshot({ path: poster });
+    await scene("permission-detail");
     await click("a[href='/permissions/" + DEMO_GROUP + "']", { nav: true });
-    await cap("The detail page resolves inventory groups to <b>hosts</b> and names the exact <b>policy keys</b> to edit.", 2500);
     await scrollBy(420);
-    await sleep(1800);
+    await sleep(1200);
     await scrollBy(400);
-    await sleep(1400);
+    await sleep(800);
 
     // 6. policy: preview with live log
+    await scene("policy");
     await click("a.nav-link[href='/policy']", { nav: true });
-    await cap("<b>Policy</b>: the single source of Linux access rules — login groups, sudo, directories with default ACLs, per host group.", 2500);
     await scrollBy(300);
-    await sleep(900);
+    await sleep(800);
     await scrollBy(-300);
+    await scene("preview");
     await click("form[action='/policy/preview'] button", { nav: true });
-    await cap("<b>Preview</b> runs the playbook in check mode as a job; the log streams live and stays in the history.", 1000);
-    await sleep(6500);
+    await sleep(6000);
 
     // 7. servers: onboarding wizard against client2 (stop before joining)
+    await scene("servers");
     await click("a.nav-link[href='/servers']", { nav: true });
-    await cap("<b>Servers</b>: inventory hosts with their live join state and effective policy. Add a real machine over SSH.", 2500);
+    await sleep(1200);
+    await scene("onboard-connect");
     await click("a[href='/servers/onboard']", { nav: true });
-    await cap("Step 1: where to connect. A one-time password or adctl's own SSH key; the first inventory group carries the connection.", 1500);
     await type("#ob-name", DEMO_HOST);
     await type("#ob-address", CLIENT2_IP);
     await click("#ob-user");
@@ -176,36 +216,40 @@ const OVERLAY = `(() => {
     await page.selectOption("#ob-auth", "key");
     await sleep(300);
     await click("input[name=groups][value=staging]");
+    await scene("onboard-fingerprint");
     await click("form[action='/servers/onboard'] button[type=submit]", { nav: true });
-    await cap("Step 2: adctl scanned the host key. <b>Compare the fingerprint</b> with the machine before you confirm.", 3500);
+    await sleep(2500);
+    await scene("onboard-preflight");
     await click("form[action$='/confirm'] button", { nav: true });
-    await cap("Key installed, <b>OS detected</b>, <b>preflight</b> run on the target: SRV record, clock offset, DC ports. The join would be next.", 2500);
     await scrollBy(450);
-    await sleep(3000);
+    await sleep(1500);
 
     // 8. DCs
+    await scene("dcs");
     await click("a.nav-link[href='/dcs']", { nav: true });
-    await cap("<b>Domain controllers</b>: health, replication, FSMO roles and backup bundles. A backup is one click and one job.", 2500);
     await scrollBy(500);
-    await sleep(2000);
+    await sleep(1500);
 
     // 9. help
+    await scene("help");
     await click("a.nav-link[href='/help']", { nav: true });
-    await cap("<b>Help</b> is built in: concepts, how-tos, the security model, limits and troubleshooting. Every page header has a “?”.", 2500);
     await scrollBy(600);
-    await sleep(2000);
+    await sleep(1500);
+    await scene("outro");
     await click("a[href='/help/how-to']", { nav: true });
-    await sleep(1200);
-    await cap("That is adctl: AD stores <b>who</b>, the policy stores <b>what</b>, and every change is a visible, audited job.", 3500);
+    await settle();
     await cap("");
-    await sleep(800);
+    await sleep(1000);
+    timing.end = +now().toFixed(3);
   } catch (e) {
     console.error("TOUR FAILED:", e.message);
     await page.screenshot({ path: path.join(OUT, "failure.png") }).catch(() => { });
     process.exitCode = 1;
   }
   const video = page.video();
+  if (!timing.end) timing.end = +now().toFixed(3);
   await ctx.close();
+  fs.writeFileSync(path.join(OUT, "timing.json"), JSON.stringify(timing, null, 2) + "\n");
   const raw = await video.path();
   const dest = path.join(OUT, "adctl-tour-raw.webm");
   fs.renameSync(raw, dest);
@@ -217,6 +261,6 @@ const OVERLAY = `(() => {
   if (fs.existsSync(kh)) { fs.writeFileSync(kh, fs.readFileSync(kh, "utf8").split("\n").filter((l) => !l.startsWith(CLIENT2_IP + " ") && !l.startsWith("[" + CLIENT2_IP + "]")).join("\n")); }
   sh("systemctl", ["restart", "adctl"]); // drops the open onboarding (in-memory) and sessions
   const left = sh("podman", ["exec", "dc1", "samba-tool", "user", "show", DEMO_USER]);
-  console.log(`video: ${dest} (${(fs.statSync(dest).size / 1e6).toFixed(1)} MB), poster: ${poster}, demo user removed: ${left === ""}`);
+  console.log(`video: ${dest} (${(fs.statSync(dest).size / 1e6).toFixed(1)} MB, ${timing.end.toFixed(1)} s, ${timing.scenes.length} scenes), timing: ${path.join(OUT, "timing.json")}, poster: ${poster}, demo user removed: ${left === ""}`);
   if (errors.length) { console.log("console errors during the tour:\n  " + errors.join("\n  ")); }
 })();

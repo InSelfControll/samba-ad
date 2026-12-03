@@ -150,9 +150,20 @@ curl -sk -b "$TMP/cj-carol" "$BASE/help/how-to" > "$TMP/help.html"
 grep -q 'id="create-a-user"' "$TMP/help.html" && grep -q 'id="disable-a-user-and-what-they-see"' "$TMP/help.html" && grep -q 'reveal_before_password' "$TMP/help.html" && ok "help: how-to page has the expected anchors and content" || fail "help content"
 grep -q 'href="/help/how-to#create-a-user"' <(curl -sk -b "$TMP/cj-alice" "$BASE/users") && ok "Users page header links to its help topic" || fail "contextual help link missing on /users"
 curl -sk -b "$TMP/cj-alice" "$BASE/help" > "$TMP/gs.html"
-grep -q '<video controls preload="metadata" poster="/static/media/adctl-tour.png"' "$TMP/gs.html" && grep -q 'Transcript of the captions' "$TMP/gs.html" && ok "getting-started embeds the tour video with poster and transcript" || fail "video embed"
+grep -q '<video controls preload="metadata" poster="/static/media/adctl-tour.png"' "$TMP/gs.html" && grep -q 'Transcript of the narration' "$TMP/gs.html" && ok "getting-started embeds the tour video with poster and transcript" || fail "video embed"
+grep -q '<track kind="captions" src="/static/media/adctl-tour.vtt" srclang="en"' "$TMP/gs.html" && ok "video has a captions track" || fail "captions track missing"
+n=$(grep -c '<li>' <(sed -n '/<ol class="transcript">/,/<\/ol>/p' "$TMP/gs.html")); e=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["scenes"]))' "$ROOT/admin/tests/tour-narration.json")
+[[ $n == "$e" && $n -ge 10 ]] && ok "transcript has one line per narration scene ($n)" || fail "transcript lines: $n, narration scenes: $e"
 ct=$(curl -sk -b "$TMP/cj-alice" -o "$TMP/tour.webm" -w '%{content_type} %{http_code}' "$BASE/static/media/adctl-tour.webm"); sz=$(stat -c %s "$TMP/tour.webm")
 [[ $ct == "video/webm 200" && $sz -gt 100000 && $sz -lt 15000000 ]] && ok "tour video served as video/webm ($((sz/1000)) kB)" || fail "tour video: $ct $sz bytes"
+if command -v ffprobe >/dev/null; then
+  streams=$(ffprobe -v error -show_entries stream=codec_type,codec_name -of csv=p=0 "$TMP/tour.webm" | tr '\n' ' '); dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$TMP/tour.webm" | cut -d. -f1)
+  [[ $streams == *"vp9,video"* && $streams == *"opus,audio"* ]] && ok "served video has VP9 video and an Opus audio stream" || fail "streams: $streams"
+  [[ $dur -ge 100 && $dur -le 180 ]] && ok "video length ${dur}s" || fail "video length ${dur}s"
+else ok "ffprobe not installed: audio stream check skipped"; fi
+ct=$(curl -sk -b "$TMP/cj-alice" -o "$TMP/tour.vtt" -w '%{content_type} %{http_code}' "$BASE/static/media/adctl-tour.vtt")
+[[ $ct == "text/vtt; charset=utf-8 200" ]] && head -c 6 "$TMP/tour.vtt" | grep -q WEBVTT && ok "captions served as text/vtt ($(grep -c -- '-->' "$TMP/tour.vtt") cues)" || fail "captions: $ct"
+code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/static/media/adctl-tour.vtt"); [[ $code == 303 ]] && ok "captions need a session" || fail "unauthenticated captions -> $code"
 code=$(curl -sk -b "$TMP/cj-alice" -H 'Range: bytes=0-99' -o /dev/null -w '%{http_code}' "$BASE/static/media/adctl-tour.webm"); [[ $code == 206 ]] && ok "video supports Range requests (206)" || fail "range -> $code"
 code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/static/media/adctl-tour.webm"); [[ $code == 303 ]] && ok "video needs a session (unauthenticated -> login redirect)" || fail "unauthenticated video -> $code"
 curl -skI -b "$TMP/cj-alice" "$BASE/help" | grep -qi "content-security-policy:.*media-src 'self'" && ok "CSP allows media from self only" || fail "CSP media-src"
