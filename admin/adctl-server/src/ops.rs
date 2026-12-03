@@ -5,7 +5,7 @@ use adctl_core::policy::{AclEntry, DirectoryRule, GroupRules, SudoRule};
 use adctl_core::validate;
 use adctl_core::{
     AddHostRequest, CreateGroupRequest, CreateUserRequest, JobKind, JobSummary, Ok as OkOut,
-    PolicyFile,
+    PolicyFile, UpdateUserRequest,
 };
 
 use crate::ad;
@@ -85,6 +85,16 @@ pub async fn set_password(
     audited(state, user, "user.set_password", name, res, |_| {
         format!("must_change={must_change}")
     })
+}
+
+pub async fn update_user(
+    state: &SharedState,
+    user: &CurrentUser,
+    name: &str,
+    req: &UpdateUserRequest,
+) -> Result<OkOut, AppError> {
+    let res = ad::update_user(state, name, req).await;
+    audited(state, user, "user.update", name, res, msgs)
 }
 
 pub async fn create_group(

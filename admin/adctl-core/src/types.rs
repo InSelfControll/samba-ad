@@ -106,6 +106,16 @@ pub struct SetPasswordRequest {
     pub must_change: bool,
 }
 
+/// Change the POSIX home directory and/or login shell of an existing user
+/// (`adposix user ensure --home/--shell`). Unset fields are left alone.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateUserRequest {
+    #[serde(default)]
+    pub home: Option<String>,
+    #[serde(default)]
+    pub shell: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateGroupRequest {
     pub name: String,

@@ -5,7 +5,9 @@
 use serde::Deserialize;
 
 use adctl_core::validate;
-use adctl_core::{CreateGroupRequest, CreateUserRequest, Directory, Ok as OkOut};
+use adctl_core::{
+    CreateGroupRequest, CreateUserRequest, Directory, Ok as OkOut, UpdateUserRequest,
+};
 
 use crate::cmd;
 use crate::errors::AppError;
@@ -122,6 +124,34 @@ pub async fn set_enabled(
         None,
     )
     .await
+}
+
+/// Update home directory and/or login shell of an existing POSIX user.
+pub async fn update_user(
+    state: &SharedState,
+    name: &str,
+    req: &UpdateUserRequest,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(name, "user name")?;
+    let mut args: Vec<&str> = vec!["user", "ensure", name];
+    if let Some(home) = req.home.as_deref().filter(|s| !s.is_empty()) {
+        validate::abs_path(home, "home")?;
+        args.extend(["--home", home]);
+    }
+    if let Some(shell) = req.shell.as_deref().filter(|s| !s.is_empty()) {
+        validate::abs_path(shell, "shell")?;
+        args.extend(["--shell", shell]);
+    }
+    if args.len() == 3 {
+        return Err(AppError::BadRequest(
+            "nothing to change: give home and/or shell".into(),
+        ));
+    }
+    // `user ensure` would create a missing user; only ever modify here.
+    if !list(state).await?.users.iter().any(|u| u.name == name) {
+        return Err(AppError::NotFound(format!("user {name} not found")));
+    }
+    adposix(state, &args, None).await
 }
 
 /// `samba-tool user setpassword <name>` reads the new password twice from

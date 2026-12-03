@@ -4,12 +4,14 @@
 browser UI and a JSON API (`/api/v1/*`) for the things the lab otherwise does
 with `podman exec dc1 adposix …`, `lab.sh ansible` and `dc-backup.sh`. It is
 the "server" half of the design in [admin-app-design.md](admin-app-design.md);
-the native GUI (`adctl-gui`) is a later step and will use the same API.
+the native GUI (`adctl-gui`, [below](#adctl-gui-native-desktop-app)) uses the
+same API.
 
 ```
 admin/
   adctl-core/      shared types, validation, policy filter port, inventory edits
   adctl-server/    axum server: HTML pages (askama) + /api/v1 JSON + SSE jobs
+  adctl-gui/       native desktop app (egui/eframe) on /api/v1, certificate pinning
   deploy/          adctl.service (systemd), askpass-file (SSH_ASKPASS helper)
   tests/smoke.sh   end-to-end test against the running service and the lab
   state/           (git-ignored) TLS cert, SSH key + known_hosts, audit log, job logs
@@ -69,6 +71,7 @@ POST /api/v1/logout            GET /api/v1/me
 GET  /api/v1/directory | /users | /groups
 POST /api/v1/users {name,password,given,surname,primary_group?,home?,shell?}
 POST /api/v1/users/{n}/enable | /disable | /password {password,must_change}
+POST /api/v1/users/{n}/posix {home?,shell?}   (adposix user ensure --home/--shell)
 POST /api/v1/groups {name,description}
 POST /api/v1/groups/{g}/members {member}      DELETE /api/v1/groups/{g}/members/{m}
 GET  /api/v1/policy            PUT /api/v1/policy {access_policy:{…}}  (validated, header kept)
@@ -138,6 +141,99 @@ For real machines also set `ad_client_packages_offline: false` (it is `true`
 in the lab inventory because the lab network has no egress) and make sure the
 join account password is available to Ansible as `ad_join_password`.
 
+## adctl-gui (native desktop app)
+
+`admin/adctl-gui` is the design's step 6: a Rust desktop client (egui/eframe,
+OpenGL via glow, X11 or Wayland) that talks only to `/api/v1`. It needs no
+access to the DCs, Podman or Ansible and runs on any admin workstation that
+can reach `https://10.0.11.14:8443`.
+
+```
+admin/adctl-gui/
+  src/lib.rs          client library (no egui): client, pin, sse, worker, policy_edit
+  src/client.rs       async /api/v1 client: login (cookie + CSRF), all endpoints, SSE job stream
+  src/pin.rs          SHA-256 certificate pinning: rustls verifier + pins.json store
+  src/sse.rs          server-sent events parser
+  src/worker.rs       tokio runtime + channel; the UI thread never blocks
+  src/policy_edit.rs  form model of access_policy.yml <-> PolicyFile
+  src/main.rs, src/app/*.rs   the egui application (one module per screen)
+  tests/live.rs       integration test against the running server (ignored by default)
+  screenshots/        headless visual check (Xvfb), admin and viewer runs
+```
+
+### Build and run
+
+```sh
+cd admin
+cargo build --release -p adctl-gui        # target/release/adctl-gui
+target/release/adctl-gui [--url https://10.0.11.14:8443] [--user alice]
+```
+
+Runtime needs on Linux: libX11/libxkbcommon (or a Wayland compositor) and an
+OpenGL driver (`LIBGL_ALWAYS_SOFTWARE=1` works with Mesa's llvmpipe). The
+connect dialog asks for server URL, AD user name and password; the password
+is sent in the login request and dropped (it is never written anywhere).
+
+**Certificate pinning.** The lab certificate is self-signed, so the GUI does
+not use the system trust store at all. On first contact with a `host:port`
+it connects once without credentials, shows the SHA-256 fingerprint of the
+presented certificate and asks for confirmation; compare it with
+`openssl x509 -in admin/state/tls/cert.pem -noout -fingerprint -sha256`.
+Confirmed pins are stored in `~/.config/adctl-gui/pins.json` (0600;
+`ADCTL_GUI_CONFIG_DIR` overrides the directory). Every later connection must
+present exactly that certificate; a different one is refused before any
+request is sent, with both fingerprints shown and a "forget pin" button for
+a deliberate re-pin after a legitimate certificate change.
+
+### Screens
+
+| Tab | Shows | Admin actions (disabled for viewers) |
+|---|---|---|
+| Users | name, uid/gid, home, shell, enabled, groups; filter | create (password typed twice), enable/disable, reset password (+ must change), edit home/shell |
+| Groups | name, gid, members, description; member list of the selected group | create, add member (pick a user or type a name), remove member |
+| Policy | sections per inventory group as a form (login groups, sudo rules, directories/ACLs) or raw YAML; effective policy per host | Save (`PUT /policy`, validated server-side), Preview (`--check --diff`), Apply + commit; job output streams into the screen |
+| Servers | inventory hosts, join state, effective login groups, last job | add a lab container (+ join), join/configure, remove from group; **onboard a real machine over SSH**: scan, host-key fingerprint confirmation, OS detection, python3/preflight results, join job |
+| DCs | per DC health and replication, FSMO owners, backup bundles with age/checksum | run backup; run `adposix audit` |
+| Jobs | history; live output of the selected job over SSE | |
+| Audit | who/what/when/result with filter | |
+
+Server errors (`{"error": ...}`) are shown in the status bar with the HTTP
+status, e.g. the AD password policy message on a rejected password or
+`carol has read-only access (HTTP 403)` if a viewer manages to trigger a
+mutation. A `401` drops back to the connect dialog.
+
+### Tests and evidence
+
+- `cargo fmt`, `cargo clippy -p adctl-gui --all-targets -- -D warnings`
+  (clean), `cargo test -p adctl-gui` (14 unit tests: fingerprint parsing and
+  store permissions, verifier accept/reject, URL normalisation, cookie and
+  error parsing, SSE parser, worker delivery, policy form round trip).
+- `cargo test -p adctl-gui --test live -- --ignored --nocapture` drives the
+  client library against the running service: probe fingerprint equals
+  `state/tls/cert.pem`, wrong pin rejected (`PinMismatch`), bob `403`, alice
+  logs in as admin, lists users/groups/directory, creates
+  `linux-guitest-<tag>`, adds/removes carol, creates `guitest<tag>`, edits
+  home/shell, disables/enables, resets the password, sees the `400` for a
+  too-short password and `404` for an unknown user, reads policy/effective/
+  hosts/DCs/audit/SSH key, replays a finished job over SSE (line count equals
+  the job detail), checks the audit log, logs in as carol (viewer) and gets
+  `403` on create group, add member, disable user, preview and backup, and
+  verifies logout; the test user and group are deleted with `samba-tool` at
+  the end. Passed (10 s).
+- Visual check under `Xvfb :99` with the `--autopilot` mode
+  (`ADCTL_GUI_URL`, `ADCTL_GUI_USER`, `ADCTL_GUI_PASSWORD_FILE`,
+  `ADCTL_GUI_SCREENSHOT_DIR`, `ADCTL_GUI_TRUST_FIRST=1`): the app logs in,
+  walks every tab and saves PNGs through egui's screenshot command.
+  `screenshots/01-login.png … 08-audit.png` are the admin run,
+  `screenshots/viewer/` the same screens as carol with every mutation control
+  greyed out and the read-only notice in the status bar.
+- After the `/users/{n}/posix` endpoint was added, `adctl-server` was
+  rebuilt/restarted and `admin/tests/smoke.sh` re-run: 107 passed, 0 failed.
+
+Not exercised through the GUI itself (only through the API in the smoke
+test): the SSH onboarding of a real machine and a policy apply; the GUI
+screens for them call the same endpoints the web UI uses.
+
 ## Security notes
 
 - **Authentication**: `podman exec -i -e KRB5CCNAME=MEMORY:adctl dc1 kinit
@@ -201,5 +297,5 @@ join account password is available to Ansible as `ad_join_password`.
   producing a new encrypted bundle; audit log completeness and absence of
   every password in logs; logout invalidates the session.
 
-Not done: `adctl-gui` (design step 6), SUSE end-to-end test, a real external
-machine joining the lab domain (see the lab limitation above).
+Not done: SUSE end-to-end test, a real external machine joining the lab
+domain (see the lab limitation above).

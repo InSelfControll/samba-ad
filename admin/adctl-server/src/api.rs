@@ -33,6 +33,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/users/{name}/enable", post(enable_user))
         .route("/api/v1/users/{name}/disable", post(disable_user))
         .route("/api/v1/users/{name}/password", post(set_password))
+        .route("/api/v1/users/{name}/posix", post(update_user))
         .route("/api/v1/groups", get(groups).post(create_group))
         .route("/api/v1/groups/{name}/members", post(add_member))
         .route(
@@ -156,6 +157,15 @@ async fn set_password(
     Ok(Json(
         ops::set_password(&state, &user, &name, &req.password, req.must_change).await?,
     ))
+}
+
+async fn update_user(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<UpdateUserRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(ops::update_user(&state, &user, &name, &req).await?))
 }
 
 async fn create_group(

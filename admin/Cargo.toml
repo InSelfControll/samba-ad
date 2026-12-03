@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["adctl-core", "adctl-server"]
+members = ["adctl-core", "adctl-server", "adctl-gui"]
 
 [workspace.package]
 version = "0.1.0"
