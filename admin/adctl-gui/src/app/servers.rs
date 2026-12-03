@@ -374,13 +374,14 @@ impl App {
                         ui.label(h.host.groups.join(", "));
                     });
                     row.col(|ui| {
-                        let (c, t) = match h.join {
-                            JoinState::Joined => (OK, "joined"),
-                            JoinState::NotJoined => (ERROR, "not joined"),
-                            JoinState::Unreachable => (WARN, "unreachable"),
-                            JoinState::Unknown => (MUTED, "unknown"),
+                        let c = match h.join {
+                            JoinState::Joined | JoinState::DcHealthy => OK,
+                            JoinState::NotJoined | JoinState::DcUnhealthy => ERROR,
+                            JoinState::Unreachable => WARN,
+                            JoinState::Unknown => MUTED,
                         };
-                        ui.colored_label(c, t);
+                        ui.colored_label(c, h.join.label())
+                            .on_hover_text(format!("probe: {}", h.probe));
                     });
                     row.col(|ui| {
                         ui.label(&h.join_detail).on_hover_text(&h.join_detail);

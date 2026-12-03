@@ -2,7 +2,7 @@
 {% block title %}Servers{% endblock %}
 {% block content %}
 <h1>Servers <span class="count">{{ hosts.len() }}</span></h1>
-<p class="muted">Managed Linux hosts from the Ansible inventory. Join state is <code>adcli testjoin</code> on the host.</p>
+<p class="muted">Managed Linux hosts from the Ansible inventory. Join state is <code>adcli testjoin</code> on the host: over SSH (adctl's key, pinned host key) for machines with <code>ansible_host</code>/SSH variables, with <code>podman exec</code> for hosts whose inventory says <code>ansible_connection: containers.podman.podman</code>. Domain controllers (<code>samba_dcs</code>) show <code>dc-health</code> instead.</p>
 <table>
   <thead><tr><th>Host</th><th>Inventory groups</th><th>Join</th><th>Login groups</th><th>Sudo groups</th><th>Last job</th>{% if page.can_write %}<th>Actions</th>{% endif %}</tr></thead>
   <tbody>
@@ -11,10 +11,10 @@
     <td><strong>{{ h.name }}</strong></td>
     <td>{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
     <td>
-      {% if h.join == "joined" %}<span class="badge ok">joined</span>
-      {% else if h.join == "not joined" %}<span class="badge warn">not joined</span>
+      {% if h.join == "joined" || h.join == "DC healthy" %}<span class="badge ok">{{ h.join }}</span>
+      {% else if h.join == "not joined" || h.join == "unknown" %}<span class="badge warn">{{ h.join }}</span>
       {% else %}<span class="badge err">{{ h.join }}</span>{% endif %}
-      <div class="muted small">{{ h.join_detail }}</div>
+      <div class="muted small"><code>{{ h.probe }}</code> {{ h.join_detail }}</div>
     </td>
     <td>{% if let Some(e) = h.policy_error %}<span class="err">{{ e }}</span>{% else %}{{ h.login_groups }}{% endif %}</td>
     <td>{{ h.sudo_groups }}</td>

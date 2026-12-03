@@ -86,3 +86,24 @@
     owner: root
     group: root
     mode: "0600"
+
+- name: Allow the management user to run adcli testjoin without a password (adctl join probe)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/40-adctl-join-probe
+    # '=' in sudoers command arguments must be escaped
+    content: "{{ ansible_user }} ALL=(root) NOPASSWD: /usr/sbin/adcli testjoin --domain\\={{ ad_domain }}\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when:
+    - ad_client_probe_sudo | bool
+    - ansible_user is defined
+    - ansible_user != 'root'
+    - ansible_become | default(false) | bool
+
+- name: Remove the adctl join-probe sudo rule when not wanted
+  ansible.builtin.file:
+    path: /etc/sudoers.d/40-adctl-join-probe
+    state: absent
+  when: not (ad_client_probe_sudo | bool and ansible_user is defined and ansible_user != 'root' and (ansible_become | default(false) | bool))

@@ -205,23 +205,37 @@ fn free_ip(a: &Answers) -> Result<String> {
     Ok(format!("{ip}: no ping reply (arping not available)"))
 }
 
-fn binaries() -> Result<String> {
+/// OpenSSH client tools the web admin needs (its own key, host key scans,
+/// SSH onboarding and join probes).
+const SSH_TOOLS: [&str; 3] = ["ssh", "ssh-keygen", "ssh-keyscan"];
+
+fn binaries(web: bool) -> Result<String> {
     let mut missing = vec![];
-    for b in ["systemctl", "setfattr", "setfacl", "git", "ping"] {
+    let mut want = vec!["systemctl", "setfattr", "setfacl", "git", "ping"];
+    if web {
+        want.extend(SSH_TOOLS);
+    }
+    for b in &want {
         if cmd::which(b).is_none() {
-            missing.push(b);
+            missing.push(*b);
         }
     }
     if !missing.is_empty() {
         bail!("missing: {}", missing.join(", "));
     }
-    Ok("systemctl setfattr setfacl git ping".into())
+    Ok(want.join(" "))
+}
+
+fn ssh_tools_missing() -> bool {
+    SSH_TOOLS.iter().any(|b| cmd::which(b).is_none())
 }
 
 /// Install the host packages adctl relies on (not podman: that is the
-/// prerequisite). Idempotent; a no-op when everything is present.
-pub fn install_packages(os: &OsInfo, python: Option<&str>) -> Result<()> {
+/// prerequisite). Idempotent; a no-op when everything is present. `web`: the
+/// web admin is installed here too (Python >= 3.11 for Ansible, OpenSSH client).
+pub fn install_packages(os: &OsInfo, python: Option<&str>, web: bool) -> Result<()> {
     let need_python = python.is_none();
+    let need_ssh = web && ssh_tools_missing();
     let mut pkgs: Vec<&str> = vec![];
     if cmd::which("setfattr").is_none() {
         pkgs.push("attr");
@@ -240,6 +254,9 @@ pub fn install_packages(os: &OsInfo, python: Option<&str>) -> Result<()> {
             if need_python {
                 pkgs.push("python3.12");
             }
+            if need_ssh {
+                pkgs.push("openssh-clients");
+            }
             if !pkgs.is_empty() {
                 let mut argv = vec!["dnf", "-y", "install"];
                 argv.extend(pkgs.iter());
@@ -255,6 +272,9 @@ pub fn install_packages(os: &OsInfo, python: Option<&str>) -> Result<()> {
             }
             if need_python {
                 pkgs.push("python3-venv");
+            }
+            if need_ssh {
+                pkgs.push("openssh-client");
             }
             if !pkgs.is_empty() {
                 cmd::stream_ok(&["apt-get", "update"], None)?;
@@ -326,9 +346,18 @@ pub fn run(a: &Answers, join: bool, need_python: bool) -> Result<(OsInfo, Option
             } else {
                 Some("unused")
             },
+            need_python,
         )?;
         python = find_python();
-        ui::check(true, "packages", "attr, acl, git, iputils present");
+        ui::check(
+            true,
+            "packages",
+            if need_python {
+                "attr, acl, git, iputils, openssh client present"
+            } else {
+                "attr, acl, git, iputils present"
+            },
+        );
     }
     let mut checks = vec![];
     if need_python {
@@ -342,7 +371,7 @@ pub fn run(a: &Answers, join: bool, need_python: bool) -> Result<(OsInfo, Option
     checks.push(check("podman >= 4.6", podman_version()));
     checks.push(check("podman mode", rootful_podman()));
     checks.push(check("time sync", time_sync(a.skip_time_check)));
-    checks.push(check("tools", binaries()));
+    checks.push(check("tools", binaries(need_python)));
     checks.push(check("storage", storage(&a.data_root)));
     if a.network_driver == NetworkDriver::Macvlan {
         checks.push(check("parent interface", iface_exists(&a.parent_iface)));

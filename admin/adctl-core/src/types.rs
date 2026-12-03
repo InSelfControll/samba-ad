@@ -152,10 +152,31 @@ pub struct HostPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinState {
+    /// `adcli testjoin` succeeded on the host.
     Joined,
+    /// The probe ran on the host and the join is missing or broken.
     NotJoined,
+    /// The host could not be reached (SSH/container failure).
     Unreachable,
+    /// Not probed: no usable connection, or the probe itself failed.
     Unknown,
+    /// Member of `samba_dcs`: `dc-health` passed (DCs are not clients).
+    DcHealthy,
+    /// Member of `samba_dcs`: `dc-health` failed or the container is down.
+    DcUnhealthy,
+}
+
+impl JoinState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            JoinState::Joined => "joined",
+            JoinState::NotJoined => "not joined",
+            JoinState::Unreachable => "unreachable",
+            JoinState::Unknown => "unknown",
+            JoinState::DcHealthy => "DC healthy",
+            JoinState::DcUnhealthy => "DC unhealthy",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -164,6 +185,10 @@ pub struct HostStatus {
     pub host: InventoryHost,
     pub join: JoinState,
     pub join_detail: String,
+    /// How the state was determined, e.g. `ssh onboard@10.0.11.2:22`,
+    /// `podman exec client1`, `dc-health dc1`, or `none`.
+    #[serde(default)]
+    pub probe: String,
     pub effective: std::result::Result<EffectivePolicy, String>,
     /// Last finished Ansible job touching this host, if any.
     pub last_job: Option<JobSummary>,

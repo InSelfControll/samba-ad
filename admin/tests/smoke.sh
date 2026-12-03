@@ -78,9 +78,19 @@ code=$(login_api bob "$STATE/user_bob"); [[ $code == 403 ]] && ok "bob (no adctl
 echo wrong-password > "$TMP/bad"; code=$(login_api erin "$TMP/bad"); [[ $code == 401 ]] && ok "bad password -> 401" || fail "bad password -> $code"
 code=$(login_api alice "$STATE/user_alice"); [[ $code == 200 && $(jq_ 'd["role"]' < "$TMP/login-alice.json") == admin ]] && ok "alice logs in as admin" || fail "alice login -> $code"
 code=$(login_api carol "$STATE/user_carol"); [[ $code == 200 && $(jq_ 'd["role"]' < "$TMP/login-carol.json") == viewer ]] && ok "carol logs in as viewer" || fail "carol login -> $code"
-# HTML form login (password from file via stdin, newline stripped)
+# HTML form login: the page issues a pre-session CSRF token (signed adctl_login
+# cookie + hidden field); a POST without it is refused (login CSRF).
 tr -d '\r\n' < "$STATE/user_alice" | curl -sk -c "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode "username=alice" --data-urlencode "password@-" "$BASE/login" > "$TMP/form"
-grep -q '^303 .*/users$' "$TMP/form" && ok "HTML form login redirects to /users" || fail "HTML form login: $(cat "$TMP/form")"
+grep -q '^303 .*/login?err=.*expired' "$TMP/form" && ok "HTML form login without login token -> refused (login CSRF)" || fail "form login without token: $(cat "$TMP/form")"
+curl -sk -c "$TMP/cj-form" -o "$TMP/login.html" "$BASE/login"
+LOGIN_TOKEN=$(grep -o 'name="login_csrf" value="[0-9a-f]*"' "$TMP/login.html" | grep -o '[0-9a-f]\{32\}')
+grep -q 'adctl_login' "$TMP/cj-form" && [[ -n $LOGIN_TOKEN ]] && ok "login page sets adctl_login cookie and hidden login_csrf field" || fail "login page token missing"
+tr -d '\r\n' < "$STATE/user_alice" | curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode "username=alice" --data-urlencode "password@-" --data-urlencode "login_csrf=deadbeef" "$BASE/login" > "$TMP/form"
+grep -q '^303 .*/login?err=' "$TMP/form" && ok "HTML form login with a wrong login token -> refused" || fail "form login wrong token: $(cat "$TMP/form")"
+tr -d '\r\n' < "$STATE/user_alice" | curl -sk -b "$TMP/cj-form" -c "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode "username=alice" --data-urlencode "password@-" --data-urlencode "login_csrf=$LOGIN_TOKEN" "$BASE/login" > "$TMP/form"
+grep -q '^303 .*/users$' "$TMP/form" && ok "HTML form login with the token redirects to /users" || fail "HTML form login: $(cat "$TMP/form")"
+# the JSON API login is CSRF-safe by content type: a form body is not accepted
+code=$(tr -d '\r\n' < "$STATE/user_alice" | curl -sk -o /dev/null -w '%{http_code}' --data-urlencode "username=alice" --data-urlencode "password@-" "$BASE/api/v1/login"); [[ $code == 415 ]] && ok "API login with a form body -> 415 (JSON only)" || fail "API login form body -> $code"
 FORM_CSRF=$(curl -sk -b "$TMP/cj-form" "$BASE/api/v1/me" | jq_ 'd["csrf_token"]')
 code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code}' --data-urlencode "name=linux-nocsrf" "$BASE/groups"); [[ $code == 403 ]] && ok "form POST without CSRF token -> 403" || fail "form POST without CSRF -> $code"
 code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d '{"name":"linux-nocsrf"}' "$BASE/api/v1/groups"); [[ $code == 403 ]] && ok "API POST without X-CSRF-Token -> 403" || fail "API POST without CSRF -> $code"
@@ -180,7 +190,7 @@ if ! podman container exists client4; then
 else
   ok "client4 container already exists"
 fi
-api alice GET /api/v1/hosts | python3 -c "import json,sys; hs=json.load(sys.stdin); assert all(h['join']=='joined' for h in hs if h['name']!='client4'), hs" && ok "existing hosts report joined" || fail "existing hosts not all joined"
+api alice GET /api/v1/hosts | python3 -c "import json,sys; hs=json.load(sys.stdin); assert all(h['join']=='joined' for h in hs if h['name']!='client4'), hs; assert all(h['probe']=='podman exec '+h['name'] and h['vars']['ansible_connection']=='containers.podman.podman' for h in hs if h['name']!='client4'), hs" && ok "existing lab hosts report joined, probed with podman exec (explicit ansible_connection)" || fail "existing hosts not all joined via podman"
 api alice POST /api/v1/hosts '{"name":"client4","group":"staging","join":true}' > "$TMP/add.json"; [[ $CODE == 202 ]] && ok "client4 added to staging, join job started" || fail "add host -> $CODE $(cat "$TMP/out")"
 grep -q 'client4' "$ROOT/ansible/inventories/lab/hosts.yml" && ok "hosts.yml contains client4" || fail "hosts.yml not updated"
 JID=$(jq_ 'd["job"]["id"]' < "$TMP/add.json"); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "join/configure job succeeded ($JID)" || { fail "join job $st"; job_tail "$JID" 25; }
@@ -228,7 +238,14 @@ api alice POST "/api/v1/onboard/$OBID/join" > "$TMP/ob3.json"; [[ $CODE == 202 ]
 grep -A3 'client4:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ansible_host: $SSH_IP" && ok "hosts.yml has client4 with ansible_host/ansible_user/known_hosts args" || fail "hosts.yml vars missing"
 JID=$(jq_ 'd["job"]["id"]' < "$TMP/ob3.json"); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "SSH join job (become via sudo) succeeded ($JID)" || { fail "ssh join job $st"; job_tail "$JID" 25; }
 podman exec client4 adcli testjoin --domain=$DOMAIN >/dev/null 2>&1 && ok "client4: adcli testjoin OK after SSH onboarding" || fail "client4 testjoin failed"
-api alice GET /api/v1/hosts | python3 -c "import json,sys; h=[x for x in json.load(sys.stdin) if x['name']=='client4'][0]; assert h['join']=='joined' and h['effective']['Ok']['login_groups']==['linux-login-all'], h" && ok "Servers API: client4 joined, staging policy" || fail "client4 host status"
+api alice GET /api/v1/hosts > "$TMP/hosts.json"
+python3 -c "import json; h=[x for x in json.load(open('$TMP/hosts.json')) if x['name']=='client4'][0]; assert h['join']=='joined' and h['effective']['Ok']['login_groups']==['linux-login-all'], h; assert h['probe']=='ssh onboard@$SSH_IP:22', h['probe']; assert h['vars']['ansible_user']=='onboard' and h['vars']['ansible_become']=='true'" && ok "Servers API: client4 joined via SSH probe (ssh onboard@$SSH_IP:22, sudo -n adcli testjoin)" || fail "client4 host status: $(python3 -c "import json; print([x for x in json.load(open('$TMP/hosts.json')) if x['name']=='client4'])" | cut -c1-400)"
+podman exec client4 cat /etc/sudoers.d/40-adctl-join-probe 2>/dev/null | grep -qxF "onboard ALL=(root) NOPASSWD: /usr/sbin/adcli testjoin --domain\\=$DOMAIN" && ok "client4 has the narrow join-probe sudo rule (visudo-validated)" || fail "join-probe sudoers rule missing/wrong: $(podman exec client4 cat /etc/sudoers.d/40-adctl-join-probe 2>&1)"
+grep -q "ssh-ed25519" "$ADMIN_STATE/ssh/known_hosts" && ssh -i "$ADMIN_STATE/ssh/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile="$ADMIN_STATE/ssh/known_hosts" -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -p 22 onboard@$SSH_IP "sudo -n /usr/sbin/adcli testjoin --domain=$DOMAIN" >/dev/null 2>&1 && ok "manual SSH probe as onboard with adctl's key and pinned host key succeeds" || fail "manual SSH probe failed"
+# an unreachable SSH host is reported as such, not as an error page
+podman exec client4 systemctl stop sshd >/dev/null 2>&1
+api alice GET /api/v1/hosts | python3 -c "import json,sys; h=[x for x in json.load(sys.stdin) if x['name']=='client4'][0]; assert h['join']=='unreachable', h" && ok "sshd stopped on client4 -> join state unreachable" || fail "client4 unreachable state"
+podman exec client4 systemctl start sshd >/dev/null 2>&1
 ls /dev/shm/adctl-* >/dev/null 2>&1 && fail "tmpfs secret dir left behind" || ok "no one-time secret files left on tmpfs"
 grep -rqF -- "$(tr -d '\r\n' < "$TMP/onboard_pw")" "$ADMIN_STATE/audit.jsonl" "$ADMIN_STATE"/jobs/*.log "$ROOT/ansible/inventories/lab/hosts.yml" && fail "ONBOARD PASSWORD LEAKED" || ok "one-time password not in audit/job logs/inventory"
 # OS detection over SSH against a Debian host (client2, key auth as root; not joined again)

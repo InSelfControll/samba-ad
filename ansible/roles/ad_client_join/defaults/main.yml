@@ -5,3 +5,7 @@ ad_computer_ou: ""
 ad_client_hostname: "{{ inventory_hostname_short }}"
 ad_client_fqdn: "{{ ad_client_hostname }}.{{ ad_domain }}"
 ad_client_packages_offline: false   # true for air-gapped hosts with packages pre-staged
+# Let the (non-root) Ansible/adctl SSH user verify the join without a password:
+# exactly `adcli testjoin --domain=<ad_domain>`, nothing else. adctl-server's
+# Servers page uses it to show the join state of onboarded machines.
+ad_client_probe_sudo: true

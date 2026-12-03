@@ -188,15 +188,22 @@ pub fn run(answers: Option<&Answers>) -> Result<i32> {
             );
         }
     }
-    line(
-        "venv",
-        Some(layout::venv().join("bin/ansible-playbook").exists()),
-        &layout::venv().display().to_string(),
-    );
-    line(
-        "repo",
-        Some(layout::repo().join(".git").exists()),
-        &layout::repo().display().to_string(),
-    );
+    // The Ansible control node and the web admin live on the first DC's host
+    // only; on a DC-only host (`--join`, `--dc-only`) they are not expected.
+    let web_installed = cmd::systemctl(&["cat", "adctl.service"])
+        .map(|o| o.success())
+        .unwrap_or(false);
+    let venv_ok = layout::venv().join("bin/ansible-playbook").exists();
+    let repo_ok = layout::repo().join(".git").exists();
+    if web_installed || venv_ok || repo_ok {
+        line("venv", Some(venv_ok), &layout::venv().display().to_string());
+        line("repo", Some(repo_ok), &layout::repo().display().to_string());
+    } else {
+        line(
+            "venv, repo",
+            None,
+            "not installed (DC-only host: the web admin and Ansible live on the first DC's host)",
+        );
+    }
     Ok(rc)
 }

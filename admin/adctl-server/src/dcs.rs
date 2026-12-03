@@ -7,11 +7,13 @@ use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use serde::Deserialize;
 
-use adctl_core::inventory::InventoryHost;
+use adctl_core::inventory::{Connection, InventoryHost};
+use adctl_core::validate;
 use adctl_core::{BackupInfo, DcOverview, DcStatus, HostStatus, JoinState, PosixAudit};
 
 use crate::cmd;
 use crate::errors::AppError;
+use crate::ssh::{Ssh, Target};
 use crate::state::SharedState;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -158,10 +160,73 @@ pub async fn posix_audit(state: &SharedState) -> Result<PosixAudit, AppError> {
     })
 }
 
+/// Join state of one inventory host, by its connection:
+///
+/// * `samba_dcs` members are domain controllers, never clients: `dc-health`
+///   of the matching DC container is shown instead;
+/// * an explicit podman connection (the lab) runs `adcli testjoin` with
+///   `podman exec`;
+/// * SSH hosts (onboarded machines, Ansible's default) run it over SSH with
+///   adctl's key, the pinned `known_hosts` and `StrictHostKeyChecking=yes`
+///   (`sudo -n` when the inventory says `ansible_become: true`);
+/// * anything else is not probed.
+///
+/// `dc_hosts` is the number of `samba_dcs` hosts in the inventory (lets a
+/// single DC host map onto a single configured DC container).
+/// Returns (state, detail, probe description).
+pub async fn join_state(
+    state: &SharedState,
+    host: &InventoryHost,
+    dc_hosts: usize,
+) -> (JoinState, String, String) {
+    let domain = state.config.domain.as_str();
+    if host.is_dc() {
+        return dc_probe(state, host, dc_hosts).await;
+    }
+    match host.connection() {
+        Connection::Podman { container } => {
+            let probe = format!("podman exec {container}");
+            if validate::hostname(&container).is_err() {
+                return (
+                    JoinState::Unknown,
+                    format!("invalid container name {container:?}"),
+                    probe,
+                );
+            }
+            let (st, detail) = testjoin_podman(&container, domain).await;
+            (st, detail, probe)
+        }
+        Connection::Ssh {
+            address,
+            port,
+            user,
+            sudo,
+        } => {
+            let probe = format!("ssh {user}@{address}:{port}");
+            let target = match Target::new(&address, port, &user) {
+                Ok(t) => t,
+                Err(e) => return (JoinState::Unknown, e.to_string(), probe),
+            };
+            let (st, detail) = testjoin_ssh(&state.ssh, &target, domain, sudo).await;
+            (st, detail, probe)
+        }
+        Connection::Local => (
+            JoinState::Unknown,
+            "ansible_connection: local — the control node is not a managed client".into(),
+            "none".into(),
+        ),
+        Connection::Unsupported { plugin } => (
+            JoinState::Unknown,
+            format!("ansible_connection {plugin} is not probed by adctl"),
+            "none".into(),
+        ),
+    }
+}
+
 /// `adcli testjoin` inside the client container (lab: hosts are containers).
-pub async fn join_state(host: &str, domain: &str) -> (JoinState, String) {
+async fn testjoin_podman(container: &str, domain: &str) -> (JoinState, String) {
     let domain_arg = format!("--domain={domain}");
-    let argv = cmd::podman_exec(host, &["adcli", "testjoin", &domain_arg], false, &[]);
+    let argv = cmd::podman_exec(container, &["adcli", "testjoin", &domain_arg], false, &[]);
     match cmd::run(&argv, None, PROBE_TIMEOUT).await {
         Ok(o) if o.success() => (JoinState::Joined, o.message()),
         Ok(o) => {
@@ -179,20 +244,105 @@ pub async fn join_state(host: &str, domain: &str) -> (JoinState, String) {
     }
 }
 
+/// The remote command for an SSH probe. `adcli testjoin` reads the machine
+/// keytab, so a non-root user needs the narrow sudo rule the `ad_client_join`
+/// role installs (`/etc/sudoers.d/adctl-join-probe`). Fixed strings only; the
+/// domain is validated before it is interpolated.
+pub fn ssh_testjoin_command(domain: &str, sudo: bool, user: &str) -> Result<String, AppError> {
+    validate::hostname(domain)?;
+    let base = format!("/usr/sbin/adcli testjoin --domain={domain}");
+    Ok(if sudo && user != "root" {
+        format!("sudo -n {base}")
+    } else {
+        base
+    })
+}
+
+async fn testjoin_ssh(ssh: &Ssh, t: &Target, domain: &str, sudo: bool) -> (JoinState, String) {
+    let remote = match ssh_testjoin_command(domain, sudo, &t.user) {
+        Ok(r) => r,
+        Err(e) => return (JoinState::Unknown, e.to_string()),
+    };
+    match ssh.run_key(t, &remote, None, PROBE_TIMEOUT).await {
+        Ok(o) if o.success() => (JoinState::Joined, crate::ssh::sanitize(&o.message())),
+        // 255 is ssh itself: connection, host key or authentication failure
+        Ok(o) if o.code == Some(255) => (JoinState::Unreachable, crate::ssh::sanitize(&o.stderr)),
+        Ok(o) => {
+            let msg = crate::ssh::sanitize(&o.message());
+            if msg.starts_with("sudo:") || msg.contains("a password is required") {
+                (
+                    JoinState::Unknown,
+                    format!("{msg} — run the client playbook to install /etc/sudoers.d/adctl-join-probe for {}", t.user),
+                )
+            } else {
+                (JoinState::NotJoined, msg)
+            }
+        }
+        Err(e) => (JoinState::Unknown, e.to_string()),
+    }
+}
+
+/// DC container for an inventory DC host: its short name must be one of the
+/// configured DC containers, or there is exactly one of each.
+pub fn dc_container<'a>(dcs: &'a [String], host: &str, dc_hosts: usize) -> Option<&'a str> {
+    let short = host.split('.').next().unwrap_or(host);
+    dcs.iter()
+        .find(|d| d.eq_ignore_ascii_case(short) || d.eq_ignore_ascii_case(host))
+        .map(String::as_str)
+        .or_else(|| {
+            if dcs.len() == 1 && dc_hosts == 1 {
+                dcs.first().map(String::as_str)
+            } else {
+                None
+            }
+        })
+}
+
+async fn dc_probe(
+    state: &SharedState,
+    host: &InventoryHost,
+    dc_hosts: usize,
+) -> (JoinState, String, String) {
+    let Some(container) = dc_container(&state.config.dcs, &host.name, dc_hosts) else {
+        return (
+            JoinState::Unknown,
+            format!(
+                "domain controller: no DC container named like {} among {} (see --dc)",
+                host.name,
+                state.config.dcs.join(",")
+            ),
+            "none".into(),
+        );
+    };
+    let probe = format!("dc-health {container}");
+    match cmd::run(
+        &cmd::podman_exec(container, &["dc-health"], false, &[]),
+        None,
+        PROBE_TIMEOUT,
+    )
+    .await
+    {
+        Ok(o) if o.success() => (JoinState::DcHealthy, o.message(), probe),
+        Ok(o) => (JoinState::DcUnhealthy, o.message(), probe),
+        Err(e) => (JoinState::DcUnhealthy, e.to_string(), probe),
+    }
+}
+
 pub async fn host_statuses(
     state: &SharedState,
     hosts: &[InventoryHost],
     policies: &[adctl_core::HostPolicy],
 ) -> Vec<HostStatus> {
-    let domain = state.config.domain.clone();
-    let probes = join_all(hosts.iter().map(|h| join_state(&h.name, &domain))).await;
+    let dc_hosts = hosts.iter().filter(|h| h.is_dc()).count();
+    let probes = join_all(hosts.iter().map(|h| join_state(state, h, dc_hosts))).await;
     hosts
         .iter()
         .zip(probes)
-        .map(|(h, (join, join_detail))| HostStatus {
+        .map(|(h, (join, join_detail, probe))| HostStatus {
             host: h.clone(),
             join,
             join_detail,
+            probe,
             effective: policies
                 .iter()
                 .find(|p| p.host == h.name)
@@ -203,4 +353,41 @@ pub async fn host_statuses(
                 .last_for_target(&[adctl_core::JobKind::HostJoin], &h.name),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_probe_command() {
+        assert_eq!(
+            ssh_testjoin_command("ad.example.com", false, "root").unwrap(),
+            "/usr/sbin/adcli testjoin --domain=ad.example.com"
+        );
+        assert_eq!(
+            ssh_testjoin_command("ad.example.com", true, "onboard").unwrap(),
+            "sudo -n /usr/sbin/adcli testjoin --domain=ad.example.com"
+        );
+        // root never needs sudo even with ansible_become
+        assert_eq!(
+            ssh_testjoin_command("ad.example.com", true, "root").unwrap(),
+            "/usr/sbin/adcli testjoin --domain=ad.example.com"
+        );
+        assert!(ssh_testjoin_command("ad.example.com; rm -rf /", false, "root").is_err());
+    }
+
+    #[test]
+    fn dc_container_mapping() {
+        let dcs = vec!["dc1".to_string(), "dc2".to_string()];
+        assert_eq!(dc_container(&dcs, "dc2.ad.example.com", 2), Some("dc2"));
+        assert_eq!(dc_container(&dcs, "DC1", 1), Some("dc1"));
+        assert_eq!(dc_container(&dcs, "dc3.ad.example.com", 1), None);
+        let one = vec!["samba-dc".to_string()];
+        assert_eq!(
+            dc_container(&one, "dc1.test.adctl.example", 1),
+            Some("samba-dc")
+        );
+        assert_eq!(dc_container(&one, "dc1.test.adctl.example", 2), None);
+    }
 }

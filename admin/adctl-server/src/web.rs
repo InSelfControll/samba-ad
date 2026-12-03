@@ -167,24 +167,52 @@ fn job_redirect(r: Result<JobSummary, AppError>, back: &str) -> Response {
 #[template(path = "login.html")]
 struct LoginTpl {
     error: Option<String>,
+    login_csrf: String,
 }
 
-async fn login_page(Query(f): Query<Flash>) -> HtmlResult<Html<String>> {
-    render(LoginTpl { error: f.err })
+/// The login page issues a fresh pre-session CSRF token: signed cookie plus
+/// hidden field (see `auth::LoginCsrf`).
+async fn login_page(
+    State(state): State<SharedState>,
+    Query(f): Query<Flash>,
+) -> HtmlResult<Response> {
+    let (cookie, field) = state.login_csrf.issue();
+    let mut resp = render(LoginTpl {
+        error: f.err,
+        login_csrf: field,
+    })?
+    .into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, auth::set_login_cookie(&cookie));
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
 struct LoginForm {
     username: String,
     password: String,
+    #[serde(default)]
+    login_csrf: String,
 }
 
 async fn login_submit(
     State(state): State<SharedState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
     let ip = addr.ip().to_string();
+    let token_ok = auth::login_cookie(&headers)
+        .map(|c| state.login_csrf.verify(&c, &form.login_csrf))
+        .unwrap_or(false);
+    if !token_ok {
+        tracing::warn!("login form from {ip} without a valid login token");
+        return Redirect::to(&format!(
+            "/login?err={}",
+            enc("the login form has expired; please try again")
+        ))
+        .into_response();
+    }
     match auth::login(&state, &form.username, &form.password, &ip).await {
         Ok(session) => {
             let mut resp = Redirect::to("/users").into_response();
@@ -192,6 +220,8 @@ async fn login_submit(
                 header::SET_COOKIE,
                 auth::set_cookie(&session.id, state.sessions.idle()),
             );
+            resp.headers_mut()
+                .append(header::SET_COOKIE, auth::clear_login_cookie());
             resp
         }
         Err(AppError::Unauthorized) => Redirect::to(&format!(
@@ -712,6 +742,7 @@ pub struct ServerView {
     pub groups: Vec<String>,
     pub join: String,
     pub join_detail: String,
+    pub probe: String,
     pub login_groups: String,
     pub sudo_groups: String,
     pub policy_error: Option<String>,
@@ -740,13 +771,9 @@ async fn servers_page(
         .map(|s| ServerView {
             name: s.host.name,
             groups: s.host.groups,
-            join: match s.join {
-                JoinState::Joined => "joined".into(),
-                JoinState::NotJoined => "not joined".into(),
-                JoinState::Unreachable => "unreachable".into(),
-                JoinState::Unknown => "unknown".into(),
-            },
+            join: s.join.label().to_string(),
             join_detail: s.join_detail,
+            probe: s.probe,
             login_groups: s
                 .effective
                 .as_ref()

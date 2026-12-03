@@ -17,6 +17,7 @@ thiserror = { workspace = true }
 
 axum = { version = "0.8", features = ["macros"] }
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.14"
 tokio = { version = "1", features = ["full"] }

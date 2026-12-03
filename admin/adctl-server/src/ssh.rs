@@ -110,7 +110,13 @@ impl Ssh {
                 .arg(format!("adctl@{host}"))
                 .arg("-f")
                 .arg(&key)
-                .status()?;
+                .status()
+                .map_err(|e| {
+                    std::io::Error::new(
+                        e.kind(),
+                        format!("cannot run ssh-keygen (install the OpenSSH client): {e}"),
+                    )
+                })?;
             if !status.success() {
                 return Err(std::io::Error::other("ssh-keygen failed"));
             }

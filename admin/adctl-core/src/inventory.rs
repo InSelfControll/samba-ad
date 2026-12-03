@@ -1,6 +1,8 @@
 //! Ansible YAML inventory (`hosts.yml`): read host → group membership and make
 //! minimal text edits (add/remove a host) that keep comments intact.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
@@ -12,12 +14,94 @@ fn fail<T>(msg: impl Into<String>) -> Result<T> {
     Err(ValidationError(msg.into()))
 }
 
+/// Inventory group whose members are domain controllers (never probed as
+/// clients; the DC's own health is shown instead).
+pub const DC_GROUP: &str = "samba_dcs";
+
+/// The connection variables adctl reads from the inventory (host vars override
+/// group vars override `all.vars`, as in Ansible). Nothing else is exposed, so
+/// a variable such as `ansible_become_password` can never reach the API.
+pub const CONNECTION_VARS: &[&str] = &[
+    "ansible_connection",
+    "ansible_host",
+    "ansible_port",
+    "ansible_user",
+    "ansible_become",
+    "ansible_ssh_private_key_file",
+    "ansible_ssh_common_args",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryHost {
     pub name: String,
     /// Ansible `group_names`: every group the host is in, direct or via
     /// parents, without `all`, sorted.
     pub groups: Vec<String>,
+    /// Effective connection variables (see [`CONNECTION_VARS`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, String>,
+}
+
+/// How adctl (and Ansible) reach a host, derived from its connection variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Connection {
+    /// `ansible_connection: containers.podman.podman` (the lab): the host is a
+    /// container on this machine, reached with `podman exec`.
+    Podman { container: String },
+    /// `ansible_connection: ssh` (or Ansible's default) and/or `ansible_host`:
+    /// a real machine reached over SSH.
+    Ssh {
+        address: String,
+        port: u16,
+        user: String,
+        /// `ansible_become: true` (the SSH user is not root).
+        sudo: bool,
+    },
+    /// `ansible_connection: local`: the Ansible control node itself.
+    Local,
+    /// Any other `ansible_connection` plugin.
+    Unsupported { plugin: String },
+}
+
+impl InventoryHost {
+    pub fn var(&self, key: &str) -> Option<&str> {
+        self.vars.get(key).map(String::as_str)
+    }
+
+    /// Member of [`DC_GROUP`].
+    pub fn is_dc(&self) -> bool {
+        self.groups.iter().any(|g| g == DC_GROUP)
+    }
+
+    /// Only an *explicit* podman connection selects the container path; SSH
+    /// is Ansible's default and the choice for onboarded machines.
+    pub fn connection(&self) -> Connection {
+        let plugin = self.var("ansible_connection").unwrap_or("ssh");
+        match plugin {
+            "containers.podman.podman" | "podman" => Connection::Podman {
+                container: self.var("ansible_host").unwrap_or(&self.name).to_string(),
+            },
+            "local" => Connection::Local,
+            "ssh" | "smart" | "paramiko" | "ansible.builtin.ssh" | "paramiko_ssh" => {
+                Connection::Ssh {
+                    address: self.var("ansible_host").unwrap_or(&self.name).to_string(),
+                    port: self
+                        .var("ansible_port")
+                        .and_then(|p| p.parse().ok())
+                        .unwrap_or(22),
+                    user: self.var("ansible_user").unwrap_or("root").to_string(),
+                    sudo: self
+                        .var("ansible_become")
+                        .map(|b| matches!(b.to_ascii_lowercase().as_str(), "true" | "yes" | "1"))
+                        .unwrap_or(false),
+                }
+            }
+            other => Connection::Unsupported {
+                plugin: other.to_string(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +119,7 @@ impl Inventory {
             return fail("hosts.yml: missing top-level `all`");
         };
         let mut inv = Inventory::default();
-        walk(all, &[], &mut inv)?;
+        walk(all, &[], &BTreeMap::new(), &mut inv)?;
         for h in &mut inv.hosts {
             h.groups.sort();
             h.groups.dedup();
@@ -48,18 +132,60 @@ impl Inventory {
     }
 }
 
-fn walk(group: &Value, ancestors: &[String], inv: &mut Inventory) -> Result<()> {
+/// Scalar YAML value as Ansible would render it in a string context.
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Merge the connection variables of a `vars:` mapping (group) or a host's own
+/// mapping into `into`; later (more specific) definitions win.
+fn merge_vars(mapping: Option<&Value>, into: &mut BTreeMap<String, String>) {
+    let Some(map) = mapping.and_then(Value::as_mapping) else {
+        return;
+    };
+    for (k, v) in map {
+        if let (Some(key), Some(val)) = (k.as_str(), scalar(v)) {
+            if CONNECTION_VARS.contains(&key) {
+                into.insert(key.to_string(), val);
+            }
+        }
+    }
+}
+
+fn walk(
+    group: &Value,
+    ancestors: &[String],
+    inherited: &BTreeMap<String, String>,
+    inv: &mut Inventory,
+) -> Result<()> {
+    let mut vars = inherited.clone();
+    merge_vars(group.get("vars"), &mut vars);
     if let Some(hosts) = group.get("hosts") {
         if let Some(map) = hosts.as_mapping() {
-            for k in map.keys() {
+            for (k, v) in map {
                 let Some(name) = k.as_str() else {
                     return fail("hosts.yml: host names must be strings");
                 };
+                let mut host_vars = vars.clone();
+                merge_vars(Some(v), &mut host_vars);
                 match inv.hosts.iter_mut().find(|h| h.name == name) {
-                    Some(h) => h.groups.extend(ancestors.iter().cloned()),
+                    Some(h) => {
+                        h.groups.extend(ancestors.iter().cloned());
+                        // a host listed in several groups: its own vars are
+                        // the same everywhere, group vars from either path
+                        for (key, val) in host_vars {
+                            h.vars.entry(key).or_insert(val);
+                        }
+                    }
                     None => inv.hosts.push(InventoryHost {
                         name: name.to_string(),
                         groups: ancestors.to_vec(),
+                        vars: host_vars,
                     }),
                 }
             }
@@ -80,7 +206,7 @@ fn walk(group: &Value, ancestors: &[String], inv: &mut Inventory) -> Result<()> 
             }
             let mut next = ancestors.to_vec();
             next.push(name.to_string());
-            walk(v, &next, inv)?;
+            walk(v, &next, &vars, inv)?;
         }
     }
     Ok(())
@@ -297,6 +423,78 @@ mod tests {
         assert_eq!(c1.groups, vec!["linux_clients", "production"]);
         let c3 = inv.host("client3").unwrap();
         assert_eq!(c3.groups, vec!["linux_clients", "staging"]);
+        // all.vars makes the lab containers explicit podman hosts
+        assert_eq!(
+            c1.connection(),
+            Connection::Podman {
+                container: "client1".into()
+            }
+        );
+        assert!(!c1.is_dc());
+        assert!(
+            c1.var("ansible_python_interpreter").is_none(),
+            "only connection vars kept"
+        );
+    }
+
+    #[test]
+    fn connection_from_vars() {
+        // host vars override all.vars (an onboarded machine in the lab inventory)
+        let vars = vec![
+            ("ansible_host".to_string(), "10.0.11.2".to_string()),
+            ("ansible_port".to_string(), "2222".to_string()),
+            ("ansible_user".to_string(), "onboard".to_string()),
+            ("ansible_connection".to_string(), "ssh".to_string()),
+            ("ansible_become".to_string(), "true".to_string()),
+        ];
+        let text = add_host_with_vars(LAB, "staging", "client4", &vars).unwrap();
+        let inv = Inventory::parse(&text).unwrap();
+        let c4 = inv.host("client4").unwrap();
+        assert_eq!(
+            c4.connection(),
+            Connection::Ssh {
+                address: "10.0.11.2".into(),
+                port: 2222,
+                user: "onboard".into(),
+                sudo: true,
+            }
+        );
+        // a production-style inventory: DC local, clients default to ssh by name
+        let prod = "all:\n  children:\n    samba_dcs:\n      hosts:\n        dc1.ad.example.com:\n          dc_host_ip: 192.0.2.10\n          ansible_connection: local\n    linux_clients:\n      vars:\n        ansible_user: deploy\n        ansible_become: yes\n      children:\n        production:\n          hosts:\n            app1.example.com:\n            app2.example.com:\n              ansible_host: 192.0.2.50\n              ansible_connection: community.docker.docker\n";
+        let inv = Inventory::parse(prod).unwrap();
+        let dc = inv.host("dc1.ad.example.com").unwrap();
+        assert!(dc.is_dc());
+        assert_eq!(dc.connection(), Connection::Local);
+        assert!(dc.var("dc_host_ip").is_none());
+        let app1 = inv.host("app1.example.com").unwrap();
+        assert!(!app1.is_dc());
+        assert_eq!(
+            app1.connection(),
+            Connection::Ssh {
+                address: "app1.example.com".into(),
+                port: 22,
+                user: "deploy".into(),
+                sudo: true,
+            }
+        );
+        assert_eq!(
+            inv.host("app2.example.com").unwrap().connection(),
+            Connection::Unsupported {
+                plugin: "community.docker.docker".into()
+            }
+        );
+        // no connection vars at all: Ansible's default, ssh as root to the name
+        let bare =
+            Inventory::parse("all:\n  children:\n    g:\n      hosts:\n        h1:\n").unwrap();
+        assert_eq!(
+            bare.host("h1").unwrap().connection(),
+            Connection::Ssh {
+                address: "h1".into(),
+                port: 22,
+                user: "root".into(),
+                sudo: false
+            }
+        );
     }
 
     #[test]

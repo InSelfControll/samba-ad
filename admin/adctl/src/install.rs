@@ -85,7 +85,9 @@ pub fn run(a: &Answers, secrets: &Secrets, opts: &Options) -> Result<()> {
     }
 
     if opts.dc_only {
-        ui::step("Save answers");
+        ui::step("Save answers and install the adctl binary");
+        // `adctl status` / `adctl uninstall` must work on a DC-only host too
+        webapp::install_binary()?;
     } else {
         ui::step("Ansible control node (venv, repository, inventory)");
         ansible_env::venv(python.as_deref().unwrap_or("python3"), &a.ansible_core_spec)?;
@@ -393,8 +395,9 @@ fn summary(a: &Answers, opts: &Options) {
         "Scripts     {}/samba-dc-provision | samba-dc-backup | samba-dc-sysvol-sync",
         layout::SBIN
     );
-    if let Ok(info) = seed::domain_info(&a.dc_ip) {
-        println!("Domain info\n{}", indent(&info));
+    match seed::domain_info(&a.dc_ip) {
+        Ok(info) => println!("Domain info\n{}", indent(&info)),
+        Err(e) => println!("Domain info unavailable right now ({e}); `adctl status` shows it"),
     }
     if !opts.join && !opts.dc_only {
         println!(
