@@ -88,3 +88,17 @@ were removed afterwards; logs: `tests/results/adctl-*.log`.
 6. **Kubernetes** manifests are not deployed to a cluster.
 7. `tests/acceptance.sh` B06 threshold (window + 30 s) may be too tight until
    issue 1 is understood.
+
+## Final combined run (2026-12-03, redesign + login messages, binaries rebuilt from HEAD)
+
+- `admin/tests/smoke.sh`: 114 passed, 0 failed.
+- `tests/acceptance.sh all`: 22 passed, **1 failed (C03)**, 1 not run (W01).
+  The C03 failure: with DC1 stopped, **immediately after the test restarts
+  SSSD**, bob's first login on client2 got `pam_sss … 4 (System error)`
+  while SSSD hadn't failed over to DC2 yet. sshd then aborted with
+  `pam_setcred(): Failure setting user credentials` ("Connection reset by
+  peer"). C03 re-run twice right afterwards: **PASS 2/2**.
+  Known issue: in the first seconds after an SSSD (re)start while the
+  primary DC is down, a login can fail. Later logins succeed. Consider
+  listing both DCs explicitly in `ad_server` (`sssd_ad_servers`) and testing
+  `dns_resolver_timeout`/`ldap_network_timeout` on the pilot.
