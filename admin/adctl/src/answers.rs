@@ -125,7 +125,12 @@ fn default_join_account() -> String {
     DEFAULT_JOIN_ACCOUNT.into()
 }
 fn default_ansible_spec() -> String {
-    "ansible-core".into()
+    // Cap below 2.19: ansible-core 2.19+ dropped support for Python 3.8 on
+    // managed nodes, which breaks Ubuntu 20.04 clients (they ship only 3.8,
+    // and no python3-apt exists for a hand-installed 3.9). 2.18 still supports
+    // Python 3.8-3.13 targets. Override with `ansible_core_spec` if every
+    // client is new enough.
+    "ansible-core<2.19".into()
 }
 
 impl Default for Answers {

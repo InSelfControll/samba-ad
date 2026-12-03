@@ -5,5 +5,15 @@
 # file, so this drop-in must sort before 50-redhat.conf (which sets
 # ChallengeResponseAuthentication no). Password and public-key authentication
 # are untouched.
+#
+# The option that actually gates PAM keyboard-interactive was renamed in
+# OpenSSH 8.7: ChallengeResponseAuthentication (<= 8.6, e.g. Ubuntu 20.04's
+# 8.2) -> KbdInteractiveAuthentication (>= 8.7). On 8.2 the new name parses but
+# does NOT enable PAM kbd-interactive, so AD password logins silently fail;
+# emit the name this host's sshd actually honours.
+{% if sshd_kbdint_legacy_name | default(false) %}
+ChallengeResponseAuthentication yes
+{% else %}
 KbdInteractiveAuthentication yes
+{% endif %}
 UsePAM yes

@@ -59,15 +59,45 @@
     mode: "{{ sssd_dir_mode }}"
   loop: [/etc/sssd, /etc/sssd/conf.d]
 
-- name: SSSD configuration (validated with sssctl before install)
+# SSSD requires sssd.conf to be 0600, but Debian 13's sssd.service re-chmods
+# /etc/sssd g+r on every start; match that (0640) only where it actually
+# happens, else keep the strict 0600 that older SSSD (Ubuntu 20.04) demands.
+- name: Read this host's sssd.service unit
+  ansible.builtin.command: systemctl cat sssd.service
+  register: _sssd_unit
+  changed_when: false
+  failed_when: false
+
+- name: SSSD file/dir modes follow the unit's own g+r chmod behaviour
+  ansible.builtin.set_fact:
+    sssd_conf_mode: "{{ '0640' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0600' }}"
+    sssd_dir_mode: "{{ '0740' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0700' }}"
+
+# Older sssctl (e.g. SSSD 2.2 on Ubuntu 20.04) has no `-c`/`-s` options for
+# config-check, so it cannot validate an arbitrary temp file before install.
+# Detect the capability and fall back to a post-install check there.
+- name: Does sssctl config-check support checking a specific file (-c)?
+  ansible.builtin.shell: set -o pipefail; sssctl config-check --help 2>&1 | grep -q -- '-c,'
+  args:
+    executable: /bin/bash
+  register: _sssctl_has_c
+  changed_when: false
+  failed_when: false
+
+- name: SSSD configuration (pre-validated with sssctl where supported)
   ansible.builtin.template:
     src: sssd.conf.j2
     dest: /etc/sssd/sssd.conf
     owner: root
     group: root
     mode: "{{ sssd_conf_mode }}"
-    validate: sssctl config-check -c %s -s /etc/sssd/conf.d
+    validate: "{{ 'sssctl config-check -c %s -s /etc/sssd/conf.d' if _sssctl_has_c.rc == 0 else omit }}"
   notify: Restart sssd
+
+- name: Validate the installed SSSD configuration (older sssctl without -c)
+  ansible.builtin.command: sssctl config-check
+  changed_when: false
+  when: _sssctl_has_c.rc != 0
 
 - name: RHEL-family PAM/NSS via authselect (custom sssd profile + mkhomedir)
   when: ansible_facts.os_family == 'RedHat'
@@ -153,7 +183,12 @@
         mode: "0644"
     - name: Enable ad-sss and pam_mkhomedir profiles, disable the stock sss profile
       ansible.builtin.command:
-        argv: [pam-auth-update, --disable, sss, --enable, ad-sss, --enable, mkhomedir]
+        argv: [pam-auth-update, --package, --disable, sss, --enable, ad-sss, --enable, mkhomedir]
+      # --package + a non-interactive debconf frontend so pam-auth-update never
+      # blocks on a prompt (e.g. when it detects a locally edited common-auth);
+      # without this it can hang forever waiting on the debconf readline UI.
+      environment:
+        DEBIAN_FRONTEND: noninteractive
       changed_when: false   # idempotent; reported via the checks below
     - name: Verify mkhomedir is in the PAM session stack
       ansible.builtin.command: grep -q pam_mkhomedir.so /etc/pam.d/common-session
@@ -195,6 +230,22 @@
 
 # PAM text only reaches an SSH client over keyboard-interactive authentication;
 # the drop-in enables it and nothing else (password/pubkey behaviour unchanged).
+# The gating option was renamed in OpenSSH 8.7, so pick the right name per host.
+- name: Read the OpenSSH version
+  ansible.builtin.command: ssh -V
+  register: _ssh_version
+  changed_when: false
+
+- name: OpenSSH < 8.7 needs the legacy ChallengeResponseAuthentication name
+  ansible.builtin.set_fact:
+    sshd_kbdint_legacy_name: >-
+      {{ (((_ssh_version.stderr ~ _ssh_version.stdout)
+           | regex_replace('(?s).*OpenSSH_([0-9]+)\.([0-9]+).*', '\1') | int) < 8)
+         or (((_ssh_version.stderr ~ _ssh_version.stdout)
+           | regex_replace('(?s).*OpenSSH_([0-9]+)\.([0-9]+).*', '\1') | int) == 8
+         and ((_ssh_version.stderr ~ _ssh_version.stdout)
+           | regex_replace('(?s).*OpenSSH_([0-9]+)\.([0-9]+).*', '\2') | int) < 7) }}
+
 - name: /etc/ssh/sshd_config.d is included by the main sshd_config
   ansible.builtin.command:
     argv: [grep, -qE, '^Include\s+/etc/ssh/sshd_config\.d/\*\.conf', /etc/ssh/sshd_config]

@@ -14,6 +14,8 @@
 #   PEERS="root@dc2-host.example.com"       # each runs a container named samba-dc
 #   PEER_CONTAINER=samba-dc
 #   SSH_KEY=/etc/samba-dc/sysvol_ed25519
+# The peer's root login shell must be bash (the remote command is quoted with
+# printf %q).
 set -euo pipefail
 if [[ ${1:-} == --lab ]]; then
   SOURCE_CONTAINER=dc1 PEERS=local:dc2 PEER_CONTAINER=dc2 SSH_KEY=""
@@ -31,7 +33,14 @@ me=$(podman exec "$SOURCE_CONTAINER" hostname -s | tr a-z A-Z)
 peer_exec() { # peer cmd...
   local peer=$1; shift
   if [[ $peer == local:* ]]; then podman exec -i "${peer#local:}" "$@"
-  else ssh -i "$SSH_KEY" -o BatchMode=yes "$peer" podman exec -i "$PEER_CONTAINER" "$@"; fi
+  else
+    # ssh joins its arguments with spaces and the peer's login shell re-parses
+    # them, so the multi-line `sh -c` script below would fall apart (only
+    # `sh -c set` would run in the container and the rest on the peer HOST).
+    # Re-quote every word for the remote bash with printf %q.
+    local remote; remote=$(printf '%q ' podman exec -i "$PEER_CONTAINER" "$@")
+    ssh -i "$SSH_KEY" -o BatchMode=yes "$peer" "$remote"
+  fi
 }
 
 for peer in $PEERS; do

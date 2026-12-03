@@ -7,3 +7,6 @@ __pycache__/
 target/
 ansible/inventories/*/group_vars/all/vault.yml
 admin/state/
+tests/vm-pilot/images/
+tests/vm-pilot/tmp/
+tests/vm-pilot/shots/*.ppm

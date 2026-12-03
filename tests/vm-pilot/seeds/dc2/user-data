@@ -1,0 +1,18 @@
+#cloud-config
+hostname: adpilot-dc2
+fqdn: adpilot-dc2.adpilot.internal
+prefer_fqdn_over_hostname: true
+manage_etc_hosts: true
+disable_root: false
+ssh_pwauth: false
+ssh_deletekeys: true
+users:
+  - name: root
+    ssh_authorized_keys:
+      - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDLungUJijwIhTseI+H4YUunaLhW+pP4U/7AEnutqAxHPGWXzPNm7PaOLm+HP35dczVKbUJsLl9QT84NXrEiKWsV56CUSm4NcN88fntIQaE6tUVs0k7SZ3G3yg0ZDaQjXD1+zgrzA252POWPo7jW+li/76DLHcViaqqPcrq2NMk5ywwotWvQWodSsGqraRaU3sisVAZbcVm7yuMyCLnLQBfuzTy2mlYCrgbsPJiz2y/R1UIdEvnnDCLlj+bFkC5l5KPRiqqYVToam08pnhEfftI5RtMRnUwaC0a51BGVN0/IqtDezwZQwtMl5zcUra+7xF90fHcAtccPP0aDkvD0/D+pykfAVjbkZAq2dEoKOMe2UcOjvZ4I4UApLEZnN5hayzIcEmgjAXOOll2zV9mCdPBohgSpG3kzPLxcn5/Eg3wJ0tZQbT8p3t0kFk4pqorG500htyRebC5N1vwMne5wK/Pk7Y4CIK+7MGqrExKOLzFBFnrycH9+om1LHU+XrRS6yc= root@localhost.localdomain
+timezone: Asia/Jerusalem
+package_update: true
+packages: [podman, chrony, qemu-guest-agent]
+runcmd:
+  - [ systemctl, enable, --now, chronyd.service ]
+  - [ sh, -c, 'systemctl enable --now chrony.service 2>/dev/null || true' ]

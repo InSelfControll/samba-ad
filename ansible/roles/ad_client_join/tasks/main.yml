@@ -35,6 +35,17 @@
     msg: "{{ inventory_hostname }}: os_family {{ ansible_facts.os_family }} is not supported (RedHat, Debian, Suse are)"
   when: ansible_facts.os_family not in ['RedHat', 'Debian', 'Suse']
 
+- name: Kerberos include directory exists (krb5.conf references it with includedir)
+  # On RHEL this directory ships with krb5-libs, but on Debian/Ubuntu it does
+  # not exist by default. krb5 (and adcli) fail hard on a missing includedir
+  # target: "Included profile directory could not be read".
+  ansible.builtin.file:
+    path: /etc/krb5.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Kerberos client configuration
   ansible.builtin.template:
     src: krb5.conf.j2

@@ -303,8 +303,13 @@ pub fn add_host_with_vars(
     let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
     match hosts {
         Some((hi, hind)) => {
-            // existing entries decide the indentation; otherwise hosts+2
+            // The first child line under `hosts:` is a host *key*; its indent
+            // is the entry indent. Later, more-indented lines are that host's
+            // variables — they must NOT change the entry indent, or a second
+            // host would be written at the variable indent (i.e. as a variable
+            // of the first host) and the re-parse would not find it.
             let mut entry_indent = hind + 2;
+            let mut first_child = true;
             let mut insert_at = hi + 1;
             let mut j = hi + 1;
             while j < lines.len() {
@@ -317,7 +322,10 @@ pub fn add_host_with_vars(
                 if ind <= hind {
                     break;
                 }
-                entry_indent = ind;
+                if first_child {
+                    entry_indent = ind;
+                    first_child = false;
+                }
                 insert_at = j + 1;
                 j += 1;
             }
@@ -560,6 +568,35 @@ mod tests {
         assert!(
             add_host_with_vars(LAB, "staging", "c5", &[("bad-key".into(), "x".into())]).is_err()
         );
+    }
+
+    #[test]
+    fn add_second_host_with_ssh_vars_to_group() {
+        // Regression: adding a SECOND host to a group that already holds a host
+        // with multi-line vars must place it as a sibling host, not as a
+        // variable of the first host (the re-parse/verify would otherwise fail).
+        let vars = vec![
+            ("ansible_host".to_string(), "10.0.11.5".to_string()),
+            ("ansible_port".to_string(), "22".to_string()),
+            ("ansible_user".to_string(), "root".to_string()),
+            (
+                "ansible_ssh_common_args".to_string(),
+                "-o UserKnownHostsFile=/x/known_hosts -o StrictHostKeyChecking=yes".to_string(),
+            ),
+        ];
+        let one = add_host_with_vars(LAB, "production", "adpilot-rocky", &vars).unwrap();
+        let two_vars = vec![
+            ("ansible_host".to_string(), "10.0.11.6".to_string()),
+            ("ansible_port".to_string(), "22".to_string()),
+        ];
+        let two = add_host_with_vars(&one, "production", "adpilot-ubuntu", &two_vars).unwrap();
+        let inv = Inventory::parse(&two).unwrap();
+        assert!(inv.host("adpilot-rocky").unwrap().groups.contains(&"production".to_string()));
+        assert!(inv.host("adpilot-ubuntu").unwrap().groups.contains(&"production".to_string()));
+        // Both must be real hosts of the group, not one nested under the other.
+        let root: serde_yaml::Value = serde_yaml::from_str(&two).unwrap();
+        let hosts = &root["all"]["children"]["linux_clients"]["children"]["production"]["hosts"];
+        assert!(hosts["adpilot-rocky"].is_mapping() && hosts["adpilot-ubuntu"].is_mapping(), "{two}");
     }
 
     #[test]

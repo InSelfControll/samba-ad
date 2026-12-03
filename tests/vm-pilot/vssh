@@ -1,0 +1,4 @@
+#!/bin/sh
+# ssh helper for the pilot VMs: root + controller key, pinned known_hosts for the pilot only
+exec ssh -i /root/.ssh/id_rsa -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 \
+  -o UserKnownHostsFile=/root/claude-remote/samba-ad/tests/vm-pilot/known_hosts -o StrictHostKeyChecking=accept-new "$@"

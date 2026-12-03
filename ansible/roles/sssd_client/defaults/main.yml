@@ -5,10 +5,15 @@ sssd_offline_failed_login_delay: 5
 sssd_dyndns_update: true
 sssd_default_shell: /bin/bash
 sssd_ad_servers: []          # empty = DNS SRV discovery (_srv_)
-# root:root always. Debian's sssd.service runs `chmod -R g+r /etc/sssd` at
-# every start (group root only), so match it instead of flapping.
-sssd_conf_mode: "{{ '0640' if ansible_facts.os_family == 'Debian' else '0600' }}"
-sssd_dir_mode: "{{ '0740' if ansible_facts.os_family == 'Debian' else '0700' }}"
+# root:root always. SSSD requires sssd.conf to be 0600; but Debian 13's
+# sssd.service re-runs `chmod -R g+r /etc/sssd` on every start, which would make
+# a strict 0600 flap back to 0640 on each run. So the real mode is decided at
+# run time by whether *this host's* sssd.service does that g+r chmod (set in
+# tasks/main.yml): 0640/0740 when it does (newer SSSD, e.g. Debian 13), 0600/0700
+# otherwise (older SSSD such as Ubuntu 20.04's 2.2, which rejects 0640). These
+# are only fallbacks for when detection has not run.
+sssd_conf_mode: "0600"
+sssd_dir_mode: "0700"
 
 # ---- login messages (docs/linux-clients.md#login-messages) -----------------
 # Inventory sets `login_messages` (group_vars/all/login_messages.yml); missing
