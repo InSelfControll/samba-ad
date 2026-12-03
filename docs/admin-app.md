@@ -54,14 +54,19 @@ the lab `alice` is an admin and `carol` a viewer (created with
 | Users | POSIX users (uid, gid, home, shell, enabled, groups) | create (password via stdin to `adposix user ensure --password-stdin`), enable/disable, reset password (`samba-tool user setpassword`, password on stdin) |
 | Groups | POSIX groups with gid, description, members | create, add/remove member |
 | Policy | `access_policy.yml` per inventory group + effective policy per host (Rust port of the `effective_access_policy` filter) | edit login groups / sudo rules / directories, add/remove sections, **Preview** (`lab.sh ansible --check --diff` as a job), **Apply + commit** (`lab.sh ansible`, then `git commit -- access_policy.yml`) |
-| Servers | inventory hosts, join state (`adcli testjoin`), effective login/sudo groups, last job | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group |
+| Servers | inventory hosts, join state (`adcli testjoin` over SSH or `podman exec`, DC health for `samba_dcs`; see [Join-state probe](#join-state-probe)), effective login/sudo groups, last job | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group |
 | DCs | `dc-health`, `samba-tool drs showrepl --summary`, FSMO owners, backup bundles (latest + age), `adposix audit` | run `podman/dc-backup.sh --lab` as a job |
 | Jobs | job history with live output (SSE) | |
 | Audit | who did what, when, result | |
 
 Every state-changing form posts a CSRF token; the API expects the same token
-in `X-CSRF-Token`. Jobs run one at a time per lane (Ansible runs share a lane,
-backups have their own); a second request gets `409`.
+in `X-CSRF-Token`. The login form itself carries a **pre-session token**
+(signed `adctl_login` cookie + hidden `login_csrf` field, double submit) so a
+third-party page cannot log a browser into adctl with attacker credentials;
+the JSON API login needs none because it only accepts `application/json`
+(a form body gets `415`), which a cross-site form cannot send. Jobs run one at
+a time per lane (Ansible runs share a lane, backups have their own); a second
+request gets `409`.
 
 ### JSON API (for scripts and the GUI)
 
@@ -87,7 +92,32 @@ GET  /api/v1/jobs | /jobs/{id} | /jobs/{id}/events (SSE: `line` events, final `d
 GET  /api/v1/audit?limit=
 ```
 
-All types live in `adctl-core::types` so the GUI can share them.
+All types live in `adctl-core::types` so the GUI can share them. Each entry of
+`GET /api/v1/hosts` carries `join` (`joined`, `not_joined`, `unreachable`,
+`unknown`, `dc_healthy`, `dc_unhealthy`), `join_detail`, `probe` (how it was
+determined) and `vars` (the host's effective connection variables, nothing else).
+
+### Join-state probe
+
+The Servers page decides per host, from the inventory's effective
+`ansible_*` connection variables (`all.vars` → group `vars` → host vars, as
+Ansible resolves them; `adctl-core::inventory::Connection`):
+
+| Inventory | Probe | Result |
+|---|---|---|
+| member of `samba_dcs` | `podman exec <dc container> dc-health` (container = the host's short name among `--dc`, or the only one) | `dc_healthy` / `dc_unhealthy`; DCs are never probed as clients |
+| `ansible_connection: containers.podman.podman` (the lab's `all.vars`) | `podman exec <ansible_host or name> adcli testjoin --domain=…` | `joined` / `not_joined` / `unreachable` (no such container) |
+| `ansible_connection: ssh` (Ansible's default) and/or `ansible_host`, `ansible_port`, `ansible_user`, `ansible_become` — what SSH onboarding writes | `ssh -i state/ssh/id_ed25519 -o UserKnownHostsFile=state/ssh/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes user@host -p port '/usr/sbin/adcli testjoin --domain=…'`, prefixed with `sudo -n` when `ansible_become: true` and the user is not root | `joined`; ssh exit 255 → `unreachable`; `sudo: a password is required` → `unknown` with a hint; otherwise `not_joined` |
+| `ansible_connection: local` or any other plugin | none | `unknown` with the reason |
+
+The podman path is never an implicit fallback: a host without the explicit
+podman connection is treated as an SSH host (Ansible's own default). Because
+`adcli testjoin` reads `/etc/krb5.keytab`, the `ad_client_join` role now
+installs `/etc/sudoers.d/40-adctl-join-probe` (`visudo`-validated, 0440) with
+exactly one rule, `<ansible_user> ALL=(root) NOPASSWD: /usr/sbin/adcli
+testjoin --domain\=<ad_domain>`, when the management user is not root and
+`ansible_become` is set (`ad_client_probe_sudo: false` removes it). Nothing
+else is granted.
 
 ### Adding a real machine over SSH
 
@@ -229,6 +259,9 @@ mutation. A `401` drops back to the connect dialog.
   greyed out and the read-only notice in the status bar.
 - After the `/users/{n}/posix` endpoint was added, `adctl-server` was
   rebuilt/restarted and `admin/tests/smoke.sh` re-run: 107 passed, 0 failed.
+- 2026-12-03 (login CSRF + join-probe rework): `smoke.sh` 114 passed, 0 failed
+  (twice), `cargo test -p adctl-gui --test live -- --ignored` passed; see
+  [acceptance-results.md](acceptance-results.md#adctl-tooling).
 
 Not exercised through the GUI itself (only through the API in the smoke
 test): the SSH onboarding of a real machine and a policy apply; the GUI
@@ -246,6 +279,15 @@ screens for them call the same endpoints the web UI uses.
   design). CSRF token per session, constant-time compared, required on every
   POST/PUT/DELETE (form field or `X-CSRF-Token`). 5 failed logins per
   user+IP in 5 minutes → `429`.
+- **Login CSRF**: `GET /login` issues `adctl_login=<issued>.<nonce>.<HMAC-SHA256>`
+  (`Path=/login; HttpOnly; Secure; SameSite=Strict`, 15 min) and puts the
+  nonce into the hidden `login_csrf` field; `POST /login` requires a valid,
+  unexpired signature and a matching field (constant-time), then clears the
+  cookie. The HMAC key is random per process (`ring::hmac`). `POST
+  /api/v1/login` is unchanged for `adctl-gui` and scripts: JSON body only.
+- **Join probes over SSH** use the same key, pinned `known_hosts`,
+  `StrictHostKeyChecking=yes`, `BatchMode=yes` and fixed remote strings as the
+  onboarding flow; the domain is validated before it is interpolated.
 - **Secrets**: user passwords, join/sudo passwords and the one-time SSH
   password only ever go to a child's stdin or to a 0600 file on tmpfs read by
   `SSH_ASKPASS`/`--become-password-file` for one run; never in argv, env,
@@ -285,6 +327,8 @@ screens for them call the same endpoints the web UI uses.
 - `admin/tests/smoke.sh` against the installed service (see the final report /
   `tests/results/` for the run log): logins alice (admin) / carol (viewer:
   mutations `403`, write forms hidden) / bob (`403`) / wrong password (`401`),
+  HTML login without / with a wrong pre-session token refused, with the token
+  accepted, API login with a form body `415`,
   missing CSRF (`403`), rate limit (`429`); create group + user, membership,
   verification with `adposix show` and `id` on client1, disable/enable,
   password reset verified with `kinit` (old password rejected), AD password
@@ -293,7 +337,11 @@ screens for them call the same endpoints the web UI uses.
   container `client4` added and joined via the API; SSH onboarding of
   `client4` at `10.0.11.2` as a non-root sudo user (fingerprint check, key
   install, Rocky/dnf detection, 3 preflight checks, join with `become`,
-  `adcli testjoin`); Debian detection on client2 over SSH; backup job
+  `adcli testjoin`), after which the Servers API reports `joined` with
+  `probe: ssh onboard@10.0.11.2:22` (i.e. `sudo -n adcli testjoin` through the
+  role-installed sudo rule, verified by hand with adctl's key and known_hosts),
+  `unreachable` while sshd on client4 is stopped, and the lab containers report
+  `probe: podman exec <name>`; Debian detection on client2 over SSH; backup job
   producing a new encrypted bundle; audit log completeness and absence of
   every password in logs; logout invalidates the session.
 

@@ -48,6 +48,23 @@ unique GIDs; `ansible-lint` clean; Quadlet units accepted by the Podman
 generator; NixOS module evaluates and the system derivation instantiates
 (nixpkgs 25.11); Kubernetes manifests pass strict schema validation (1.33).
 
+## adctl tooling
+
+2026-12-03, after the login-CSRF and join-probe work on the admin app and the
+first end-to-end runs of the installer's Debian and `--join` paths.
+
+| Test | Where | Result |
+|---|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test` (core 13 incl. connection-vars parsing, server incl. login-token sign/verify/expiry and probe-command tests, adctl, gui) | `admin/` | PASS |
+| `admin/tests/smoke.sh` against the live lab (`10.0.11.14:8443`): auth incl. login CSRF (no/wrong/valid token, API form body `415`), users/groups, policy edit→preview→apply→revert, client4 join via podman, client4 SSH onboarding (non-root sudo user) → Servers API `joined` via `ssh onboard@10.0.11.2:22` with the role-installed sudo rule, `unreachable` while sshd is down, DCs/backup, audit hygiene | lab | PASS, 114/114 (two runs) |
+| `cargo test -p adctl-gui --test live -- --ignored` (client library against the live server) | lab | PASS |
+| `adctl install` on a nested **Debian 13** systemd host (apt path, macvlan, first DC + web admin): dc-health, domain info, adposix range, admin group, web login as the created admin, `adctl status`, idempotent re-run (0 changed) | nested | PASS after fixing the missing OpenSSH client |
+| `adctl install --join` on a nested **Rocky 9** host against the Debian DC1 (macvlan across two nested hosts): join replicated, dc-health ready, `showrepl` `[ALL GOOD]` on both DCs, admin replicated, `adctl status` on DC2 shows replication; re-runs idempotent | nested | PASS after fixing binary install and status for DC-only hosts |
+| `samba-dc-sysvol-sync` between the nested DC hosts, backups on nested DCs, uninstall on Debian | nested | not run |
+
+The nested hosts, their volumes, the outer network and the data directories
+were removed afterwards; logs: `tests/results/adctl-*.log`.
+
 ## Open issues before production
 
 1. **SSSD membership propagation timing.** Removal latency varied 0–109 s with

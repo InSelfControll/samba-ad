@@ -48,8 +48,10 @@ live inside a git checkout).
 Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
 
 1. **Preflight (and host packages).** root; RHEL- or Debian-family OS; installs
-   `attr acl git iputils` and a Python ≥ 3.11 (`python3.12` on RHEL,
-   `python3-venv` on Debian) unless `no_package_install`; Podman ≥ 4.6 and
+   `attr acl git iputils`, and for the web admin a Python ≥ 3.11 (`python3.12`
+   on RHEL, `python3-venv` on Debian) plus the OpenSSH client
+   (`openssh-clients` / `openssh-client`: adctl-server needs `ssh`,
+   `ssh-keygen`, `ssh-keyscan`), unless `no_package_install`; Podman ≥ 4.6 and
    rootful; host time synchronised (`timedatectl`/`chronyc`/an active NTP unit;
    `skip_time_check` only for isolated test hosts); `data_root/state` supports
    `user.*` and `security.*` xattrs and POSIX ACLs; the parent interface exists
@@ -137,16 +139,28 @@ host's default route) or fail with `--non-interactive`.
 renders `dc.env` with `JOIN_SERVER`, puts the existing DCs after this one in
 `DC_RESOLVERS`, runs `samba-dc-provision join` (Domain Admin password on stdin)
 and starts the DC. Seeding, the Ansible venv and the web admin are skipped
-(`--dc-only` is implied; the web admin lives on the first DC's host). Then run
-`samba-dc-sysvol-sync` on the PDC emulator host
-([high-availability.md](high-availability.md)). Join mode has not yet been run
-end to end by the installer tests (the lab verified the same `join` container).
+(`--dc-only` is implied; the web admin lives on the first DC's host), but the
+binary is still copied to `/usr/local/sbin/adctl` so `adctl status` and
+`adctl uninstall` work there. Then run `samba-dc-sysvol-sync` on the PDC
+emulator host ([high-availability.md](high-availability.md)).
+
+Join mode was run end to end on 2026-12-03 between two nested Podman hosts
+(Debian 13 = DC1, Rocky 9 = DC2) on one shared network with the **macvlan**
+driver, i.e. the production network layout: `samba-dc-provision join`
+replicated all partitions from `dc1.test.adctl.example`, `dc-health` was
+`ready` after 3 s, `samba-tool drs showrepl --summary` printed `[ALL GOOD]` on
+both DCs, the admin created on DC1 was visible on DC2, and `adctl status` on
+DC2 reports `replication [ALL GOOD]` with the web admin/venv/repo shown as
+*not installed (DC-only host)* instead of failures (that was a bug). A second
+and third run changed nothing. Details in
+[acceptance-results.md](acceptance-results.md#adctl-tooling).
 
 ## `adctl status`, `adctl uninstall`
 
 `status` checks answers, AD data (and its realm), image presence, the four
 units, `dc-health`, `samba-tool domain info`, `adposix range show`,
-replication, the web port, venv and repo; exit 1 if the DC is not healthy.
+replication, the web port, venv and repo (the last three only where the web
+admin is installed); exit 1 if the DC is not healthy.
 
 `uninstall` stops and removes units, the container and network, the scripts,
 the web service, `/opt/adctl`, `/var/lib/adctl/{repo,state}` — and **keeps**
@@ -180,3 +194,40 @@ different realm, and `--purge-data` with wrong and right confirmations.
 Nested-podman note: the nested host's default Podman subnet had to be moved
 away from the outer `10.88.0.0/16` (containers.conf `default_subnet`), or
 `podman build` inside it cannot resolve the Debian mirrors.
+
+**Debian-family host and `--join` (2026-12-03).** Two nested systemd hosts on
+one outer Podman network `10.77.0.0/24` (egress for apt/dnf/pip, isolated from
+the LAN): `localhost/adctl-nested:debian13` (Debian 13, podman 5.4.2) as the
+first DC with the web admin, `localhost/adctl-nested:rocky9` (podman 5.8.2) as
+the second DC, each with its own `/var/lib/containers` volume and an ext4
+bind mount for `/srv/samba-dc`; the pinned DC image was `podman save | podman
+load`ed into both to skip the build. Both used the default **macvlan** driver
+on the nested host's `eth0` (DC IPs `10.77.0.10/.11`, forwarder `10.77.0.1`),
+`skip_time_check`, passwords via `--password-stdin`.
+
+- Debian run: preflight detected `Debian GNU/Linux 13 (trixie) (Debian
+  family, apt)`, installed `git python3-venv iputils-arping openssh-client`,
+  found `python3.13`, provisioned `TEST.ADCTL.EXAMPLE`, seeded the range,
+  groups, join account and `webadmin`, built the venv (ansible-core 2.22.1 +
+  collections), the repo/inventory and the web admin. Verified: `dc-health`
+  ready, `samba-tool domain info`, `adposix range show` (`uid 200000-299999
+  next 200001`), `webadmin` in `linux-identity-admins` with uid 200000, `curl`
+  login as `webadmin` → role `admin`, `/api/v1/dcs` healthy with replication
+  ok and 7 FSMO roles, `/api/v1/hosts` shows the DC row as `dc_healthy`
+  (probe `dc-health samba-dc`), `/login` sets the pre-session token,
+  `adctl status` rc 0, a re-run with 0 `changed` lines.
+- Bugs found and fixed by these runs: (1) the web admin failed to start on a
+  minimal Debian host with a bare `No such file or directory` because the
+  OpenSSH client was not installed — preflight now installs it and
+  `adctl-server` names `ssh-keygen` in the error; (2) `--join`/`--dc-only`
+  did not install `/usr/local/sbin/adctl`, so the advertised `adctl status`
+  was not available on the second DC; (3) `adctl status` on a DC-only host
+  reported `FAIL venv` / `FAIL repo`; (4) the install summary printed an
+  empty "Domain info" heading when `samba-tool domain info` was not yet
+  answering right after the join (now says so).
+- Test-environment notes, not adctl bugs: the nested Debian image needs
+  `dbus` for crun's systemd cgroup manager (`crun: cannot open sd-bus`), and a
+  stale `/usr/local/sbin/adctl` shadows a newer binary copied elsewhere on
+  `PATH` (run the new one by absolute path).
+- Not run: `samba-dc-sysvol-sync` between the two nested hosts (needs SSH
+  between DC hosts), backups on the nested DCs, `uninstall` on the Debian host.
