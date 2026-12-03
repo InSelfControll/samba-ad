@@ -104,7 +104,7 @@ const SYSTEM_PATHS: [&str; 5] = ["/etc", "/usr", "/var", "/home", "/root"];
 const FORBIDDEN_DIR_KEYS: [&str; 2] = ["recurse", "recursive"];
 
 /// Python `str()` of a YAML scalar as PyYAML would have loaded it.
-fn scalar_to_string(v: &Value) -> String {
+pub(crate) fn scalar_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),

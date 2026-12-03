@@ -11,6 +11,7 @@
   {% if let Some(c) = job.summary.exit_code %}<span>exit code <code>{{ c }}</code></span>{% endif %}
 </div>
 {% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#jobs" aria-label="Help: jobs" title="Help: jobs"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}<a class="btn" href="/jobs">All jobs</a>{% endblock %}
 {% block content %}
 <section class="terminal" aria-labelledby="h-log">

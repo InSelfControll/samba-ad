@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Jobs</li>{% endblock %}
 {% block heading %}Jobs <span class="count">{{ jobs.len() }}</span>{% endblock %}
 {% block lede %}<p class="lede">Ansible previews and applies, host joins and DC backups. One job per lane at a time; output is streamed live while it runs.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#jobs" aria-label="Help: jobs" title="Help: jobs"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block content %}
 <div class="table-wrap stackable">
 <table class="data stackable">

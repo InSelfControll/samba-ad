@@ -18,7 +18,7 @@ use adctl_core::*;
 use crate::auth::{self, Admin, Auth, CsrfForm, CurrentUser};
 use crate::errors::{AppError, HtmlResult};
 use crate::state::SharedState;
-use crate::{ad, api, dcs, files, ops};
+use crate::{ad, api, dcs, docs, files, media, ops};
 
 const STYLE: &str = include_str!("../static/style.css");
 const APP_JS: &str = include_str!("../static/app.js");
@@ -53,6 +53,12 @@ pub fn routes() -> Router<SharedState> {
         .route("/groups/{name}/members/add", post(add_member))
         .route("/groups/{name}/members/remove", post(remove_member))
         .route("/policy", get(policy_page))
+        .route("/permissions", get(permissions_page))
+        .route("/permissions/{group}", get(permission_page))
+        .route("/help", get(help_index))
+        .route("/help/{slug}", get(help_page))
+        .route("/static/media/adctl-tour.webm", get(tour_video))
+        .route("/static/media/adctl-tour.png", get(tour_poster))
         .route("/policy/sections", post(add_section))
         .route("/policy/preview", post(policy_preview))
         .route("/policy/apply", post(policy_apply))
@@ -925,6 +931,139 @@ async fn policy_apply(
     )
 }
 
+// -------------------------------------------------------------- permissions --
+
+#[derive(Deserialize, Default)]
+struct PermissionsQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    ok: Option<String>,
+    #[serde(default)]
+    err: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "permissions.html")]
+struct PermissionsTpl {
+    page: Page,
+    rows: Vec<GroupPermissions>,
+    q: String,
+    total: usize,
+    missing: usize,
+    notes: Vec<String>,
+}
+
+/// Overview: one row per group. `?q=` filters by name without JavaScript;
+/// `app.js` adds live filtering on top.
+async fn permissions_page(
+    State(state): State<SharedState>,
+    Auth(user): Auth,
+    Query(qs): Query<PermissionsQuery>,
+) -> HtmlResult<Html<String>> {
+    let dir = ad::list(&state).await?;
+    let report = files::permissions_report(&state, &dir)?;
+    let q = qs.q.unwrap_or_default().trim().to_lowercase();
+    let total = report.groups.len();
+    let missing = report.groups.iter().filter(|g| !g.in_ad).count();
+    let rows = report
+        .groups
+        .into_iter()
+        .filter(|g| {
+            q.is_empty()
+                || g.name.to_lowercase().contains(&q)
+                || g.description.to_lowercase().contains(&q)
+        })
+        .collect();
+    render(PermissionsTpl {
+        page: page(
+            &user,
+            "permissions",
+            Flash {
+                ok: qs.ok,
+                err: qs.err,
+            },
+        ),
+        rows,
+        q,
+        total,
+        missing,
+        notes: report.notes,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "permission.html")]
+struct PermissionTpl {
+    page: Page,
+    g: GroupPermissions,
+    policy_path: String,
+}
+
+async fn permission_page(
+    State(state): State<SharedState>,
+    Auth(user): Auth,
+    Path(name): Path<String>,
+) -> HtmlResult<Html<String>> {
+    let dir = ad::list(&state).await?;
+    let report = files::permissions_report(&state, &dir)?;
+    let policy_path = report.policy_path.clone();
+    let g = api::find_group(report, &name)?;
+    render(PermissionTpl {
+        page: page(&user, "permissions", Flash::default()),
+        g,
+        policy_path,
+    })
+}
+
+// --------------------------------------------------------------------- help --
+
+pub struct HelpNav {
+    pub slug: &'static str,
+    pub title: String,
+}
+
+#[derive(Template)]
+#[template(path = "help.html")]
+struct HelpTpl {
+    page: Page,
+    doc: &'static docs::Rendered,
+    pages: Vec<HelpNav>,
+    video_size: String,
+}
+
+fn help_tpl(user: &CurrentUser, slug: &str) -> HtmlResult<Html<String>> {
+    let doc = docs::page(slug).ok_or_else(|| AppError::NotFound("no such help page".into()))?;
+    render(HelpTpl {
+        page: page(user, "help", Flash::default()),
+        doc,
+        pages: docs::all()
+            .iter()
+            .map(|p| HelpNav {
+                slug: p.slug,
+                title: p.title.clone(),
+            })
+            .collect(),
+        video_size: media::human_size(media::TOUR_WEBM.len()),
+    })
+}
+
+async fn help_index(Auth(user): Auth) -> HtmlResult<Html<String>> {
+    help_tpl(&user, "getting-started")
+}
+
+async fn help_page(Auth(user): Auth, Path(slug): Path<String>) -> HtmlResult<Html<String>> {
+    help_tpl(&user, &slug)
+}
+
+async fn tour_video(Auth(_): Auth, headers: axum::http::HeaderMap) -> Response {
+    media::serve(&headers, media::TOUR_WEBM, "video/webm")
+}
+
+async fn tour_poster(Auth(_): Auth, headers: axum::http::HeaderMap) -> Response {
+    media::serve(&headers, media::TOUR_POSTER, "image/png")
+}
+
 // ------------------------------------------------------------------ servers --
 
 pub struct ServerView {
@@ -1092,47 +1231,47 @@ async fn onboard_form(
     })
 }
 
-#[derive(Deserialize)]
-struct OnboardForm {
-    name: String,
-    address: String,
-    #[serde(default)]
-    port: String,
-    user: String,
-    auth: String,
-    #[serde(default)]
-    password: String,
-    #[serde(default)]
-    groups: Vec<String>,
-    #[serde(default)]
-    group: String,
-}
-
+/// The onboarding form is read as raw `(key, value)` pairs: the inventory
+/// groups are check boxes that repeat the `groups` key, which
+/// `serde_urlencoded` cannot map onto a `Vec` field of a struct.
 async fn onboard_start(
     State(state): State<SharedState>,
     Admin(user): Admin,
-    CsrfForm(f): CsrfForm<OnboardForm>,
+    CsrfForm(pairs): CsrfForm<Vec<(String, String)>>,
 ) -> Response {
-    let port = if f.port.trim().is_empty() {
+    let field = |k: &str| -> String {
+        pairs
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let port_s = field("port");
+    let port = if port_s.is_empty() {
         22
     } else {
-        f.port.trim().parse().unwrap_or(0)
+        port_s.parse().unwrap_or(0)
     };
-    let mut groups = f.groups;
-    if groups.is_empty() && !f.group.is_empty() {
-        groups.push(f.group);
+    let mut groups: Vec<String> = pairs
+        .iter()
+        .filter(|(k, v)| k == "groups" && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_string())
+        .collect();
+    let single = field("group");
+    if groups.is_empty() && !single.is_empty() {
+        groups.push(single);
     }
     let req = OnboardRequest {
-        name: f.name,
-        address: f.address,
+        name: field("name"),
+        address: field("address"),
         port,
-        user: f.user,
-        auth: if f.auth == "key" {
+        user: field("user"),
+        auth: if field("auth") == "key" {
             SshAuth::Key
         } else {
             SshAuth::Password
         },
-        password: Some(f.password).filter(|p| !p.is_empty()),
+        password: Some(field("password")).filter(|p| !p.is_empty()),
         groups,
     };
     match crate::onboard::start(&state, &user, &req).await {

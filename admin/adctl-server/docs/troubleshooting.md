@@ -1,0 +1,125 @@
+# Troubleshooting
+
+Start with the symptom. Every job keeps its full output on the **Jobs** page;
+read it before you change anything.
+
+## A preflight check failed
+
+The onboarding wizard runs three checks **on the target machine** after you
+confirm the host key. Each row names the check and the reason it failed.
+
+### DNS SRV lookup of `_ldap._tcp.<domain>`
+
+The machine asked its own DNS for the domain's LDAP SRV records and got no
+answer. The host must use a resolver that knows the AD zone: either the domain
+controllers themselves or a LAN resolver that delegates the zone to them. Check
+on the machine with `dig _ldap._tcp.<domain> SRV` (adctl installs `dig` if
+needed). In the lab this check fails for any machine that is not on the
+internal DC network, by design ([Limits](/help/limits#the-lab-domain-limitation)).
+
+### Time
+
+The clock offset against the DC host must be under 300 seconds; Kerberos
+refuses larger skews. Fix time synchronisation on the machine (`chronyc
+sources`, `timedatectl`) or on the DC host, then re-run the onboarding.
+
+### Ports
+
+Each DC from the SRV answer must be reachable on TCP 88 (Kerberos), 389 (LDAP),
+445 (SMB) and 464 (password changes). A failed port means a firewall or routing
+problem between the machine and that DC. Test with `nc -vz <dc> 88` from the
+machine. All DCs are checked; one unreachable DC fails the check.
+
+## Join failed
+
+The join is the streamed playbook job started in step 3. Common causes, in the
+order they appear in the output:
+
+- **Package installation fails** (`dnf`/`apt`/`zypper`): the machine has no
+  route to its package mirrors. Fix the mirrors or pre-install the packages;
+  the lab sets `ad_client_packages_offline: true` because its network has no
+  egress.
+- **`adcli join` is refused**: the delegated join account's password is wrong
+  or expired (`ad_join_password`), or the account lacks rights on the
+  computers container. Check the join account on a DC with `kinit svc-linux-join`.
+- **"keytab exists but testjoin fails" and the role stops**: the machine was
+  joined before. The role never re-joins on its own, so a transient DC outage
+  cannot rotate the machine password. See [Re-joining a host](#re-joining-a-host).
+- **`sssctl config-check` fails**: the generated `sssd.conf` is invalid for
+  this SSSD version; the role does not install it. Read the message in the
+  job output.
+- **The job ends with `unreachable`**: SSH to the machine broke mid-run
+  (address changed, sshd restarted). The Servers page shows the host as
+  *unreachable*; fix connectivity and press **Join** on the host's row to run
+  the playbook again.
+
+A failed job leaves the inventory entry in place; **Remove** on the Servers page
+takes it out again if you want to start over.
+
+### Re-joining a host
+
+1. Make sure the DCs are reachable from the machine.
+2. On a DC: `samba-tool computer delete <HOST>`.
+3. Remove the host's DNS node (see the next section); it is owned by the old
+   computer account.
+4. On the machine: `rm /etc/krb5.keytab`.
+5. Press **Join** on the Servers page.
+
+## DNS REFUSED after re-creating a computer
+
+Symptom: a re-joined machine logs `REFUSED` for its dynamic DNS update, or the
+join job shows `nsupdate`/`sssd` DNS errors although the join itself worked.
+
+Cause: the A record for the host still exists and is owned by the **previous**
+computer account's SID. The new account may not overwrite it, so the secure
+update is refused.
+
+Fix on a DC:
+
+```
+samba-tool dns delete <dc> <domain> <host> A <old-ip> -P
+```
+
+For a tombstoned (deleted but not yet expired) node:
+
+```
+ldbdel -H /var/lib/samba/private/sam.ldb --show-deleted \
+  'DC=<host>,DC=<domain>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain components>'
+```
+
+Then re-run the join (or wait for SSSD's next dynamic update).
+
+## A group is not resolving on a host
+
+`id user` does not show a group, or `getent group <group>` is empty, although
+the Groups page shows the membership.
+
+1. **Does the group have POSIX attributes?** Only groups with a `gidNumber`
+   exist for Linux. The Groups page lists exactly those; **Domain controllers →
+   POSIX audit** flags members without attributes. Create the group through
+   adctl (it allocates the gid) or fix it with `adposix group ensure <name>`.
+2. **Cache.** The host may still hold the old answer for up to
+   `entry_cache_timeout` (300 s in production). Force a refresh with
+   `sss_cache -E` (everything) or `sss_cache -u <user>` and look again.
+3. **Which DC is the host talking to?** A host bound to the second DC sees a
+   change only after replication; check **Domain controllers** for replication
+   problems and compare `samba-tool group listmembers <group>` on both DCs.
+4. **Open sessions.** A user who was already logged in keeps the groups of
+   that session until logout; `loginctl terminate-user <user>` ends it.
+5. **Nested groups.** SSSD resolves nesting, but every level needs a
+   `gidNumber`. The Group permissions page marks nested groups.
+6. **Not a login group after all?** Resolving a group and being allowed to log
+   in are different things. **Group permissions →** the group shows on which
+   hosts it grants login; `simple_allow_groups` in `/etc/sssd/sssd.conf` on the
+   host must contain it.
+
+## The service does not start, or every page errors
+
+- `adctl-server` refuses to start when `hosts.yml` or `access_policy.yml` is
+  missing at the configured inventory path (`--repo-root`, `--inventory`); the
+  journal names the file.
+- Pages that need the directory (Users, Groups, Group permissions, Dashboard)
+  show an error when the primary DC container is not running: `podman ps` on
+  the DC host, then **Domain controllers** once it is back.
+- `adctl status` on the DC host summarises container, DC health and the web
+  service in one screen.

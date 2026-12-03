@@ -7,6 +7,7 @@
 pub mod inventory;
 pub mod login_messages;
 pub mod osinfo;
+pub mod permissions;
 pub mod policy;
 pub mod types;
 pub mod validate;

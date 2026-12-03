@@ -63,6 +63,8 @@ the lab `alice` is an admin and `carol` a viewer (created with
 | Users | POSIX users (uid, gid, home, shell, enabled, groups) | create (password via stdin to `adposix user ensure --password-stdin`), enable/disable, reset password (`samba-tool user setpassword`, password on stdin) |
 | Groups | POSIX groups with gid, description, members | create, add/remove member |
 | Policy | `access_policy.yml` per inventory group + effective policy per host (Rust port of the `effective_access_policy` filter) | edit login groups / sudo rules / directories, add/remove sections, **Preview** (`lab.sh ansible --check --diff` as a job), **Apply + commit** (`lab.sh ansible`, then `git commit -- access_policy.yml`) |
+| Group permissions | per AD group (every group named in the policy, every `linux-*` group, the two adctl role groups): members with nested groups, login access per inventory group resolved to hosts (direct vs via `linux_clients`), sudo rules with hosts, directories with owner/group/mode, ACL perms, access vs default ACL and hosts, adctl role, the exact `access_policy.yml` keys; **missing in AD** badge for groups the policy names but AD lacks; `?q=` filter (JS live filter on top). `/permissions`, `/permissions/{group}`; computed by `adctl_core::permissions::compute`, cross-checked against `policy::effective` in the test suite | read-only for everyone |
+| Help | in-app documentation (`/help`, `/help/{page}`): getting started with the tour video, concepts, how-to guides, security model, limits and known issues, troubleshooting, glossary; sidebar with pages + in-page TOC; every page header has a **?** link to its topic | — |
 | Servers | inventory hosts, join state (`adcli testjoin` over SSH or `podman exec`, DC health for `samba_dcs`; see [Join-state probe](#join-state-probe)), effective login/sudo groups, last job | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group |
 | DCs | `dc-health`, `samba-tool drs showrepl --summary`, FSMO owners, backup bundles (latest + age), `adposix audit` | run `podman/dc-backup.sh --lab` as a job |
 | Jobs | job history with live output (SSE) | |
@@ -90,6 +92,7 @@ POST /api/v1/groups {name,description}
 POST /api/v1/groups/{g}/members {member}      DELETE /api/v1/groups/{g}/members/{m}
 GET  /api/v1/policy            PUT /api/v1/policy {access_policy:{…}}  (validated, header kept)
 GET  /api/v1/policy/effective/{host}
+GET  /api/v1/permissions | /permissions/{group}   (404 for a group neither in the policy nor linux-*/role in AD)
 POST /api/v1/policy/preview | /apply          → 202 {job}
 GET  /api/v1/hosts             POST /api/v1/hosts {name,group,join}      DELETE /api/v1/hosts/{n}?group=
 POST /api/v1/hosts/{n}/join
@@ -105,6 +108,41 @@ All types live in `adctl-core::types` so the GUI can share them. Each entry of
 `GET /api/v1/hosts` carries `join` (`joined`, `not_joined`, `unreachable`,
 `unknown`, `dc_healthy`, `dc_unhealthy`), `join_detail`, `probe` (how it was
 determined) and `vars` (the host's effective connection variables, nothing else).
+
+### In-app help and the tour video
+
+The Help pages are Markdown files in `admin/adctl-server/docs/*.md`, compiled
+into the binary with `include_str!` and rendered once at start-up with
+`pulldown-cmark` (`adctl-server/src/docs.rs`). Only our own Markdown is
+rendered and raw HTML in it is downgraded to text, so the output needs no
+sanitiser and stays inside the strict CSP (no inline scripts or styles).
+Headings get slug ids (`/help/how-to#create-a-user`) that the page headers'
+**?** links and the sidebar TOC use; a unit test checks that every `/help/…`
+link in the pages points at an existing page and anchor.
+
+**Tour video.** `admin/tests/tour-video.js` records the walkthrough with
+Playwright's `recordVideo` (1280×720, light theme, alice; captions and a
+cursor highlight are injected into the recording context only, with
+`bypassCSP`, never into the product), then the demo user, the membership and
+the SSH key it installed on client2 are removed. The raw VP8 recording was
+re-encoded with `ffmpeg-free` to VP9 (`-crf 34`, 1.15× speed) and the poster is
+a Playwright screenshot of the Group permissions page:
+
+| File | Size | Served at |
+|---|---|---|
+| `admin/adctl-server/static/media/adctl-tour.webm` | 3.6 MB, 120 s, 1280×720, VP9/WebM | `/static/media/adctl-tour.webm` (session required, `Range` supported, `media-src 'self'`) |
+| `admin/adctl-server/static/media/adctl-tour.png` | 1280×720 poster | `/static/media/adctl-tour.png` |
+
+Both are compiled into `adctl-server` (and therefore into the single `adctl`
+binary) with `include_bytes!` (`adctl-server/src/media.rs`). That was the
+cheaper option: 3.6 MB on a 14 MB installer is acceptable and keeps the
+promise that `adctl` ships everything it serves; a 15 MB raw recording would
+not have been, which is why the file is re-encoded and a unit test fails the
+build above 15 MB. No MP4 is shipped (it would double the embedded size;
+WebM plays in every current browser, and the page offers a download link).
+The Help "Getting started" page embeds it with `<video controls
+preload="metadata" poster=…>`, a transcript of the captions and the download
+link.
 
 ### Join-state probe
 
@@ -230,6 +268,7 @@ a deliberate re-pin after a legitimate certificate change.
 |---|---|---|
 | Users | name, uid/gid, home, shell, enabled, groups; filter | create (password typed twice), enable/disable, reset password (+ must change), edit home/shell |
 | Groups | name, gid, members, description; member list of the selected group | create, add member (pick a user or type a name), remove member |
+| Permissions | permissions by group (`GET /api/v1/permissions`): overview table with filter (gid, members, login hosts, sudo level, directories, role; groups missing in AD highlighted) and a detail pane with members, login/sudo/filesystem grants with hosts and the policy keys | (read-only) |
 | Policy | sections per inventory group as a form (login groups, sudo rules, directories/ACLs) or raw YAML; effective policy per host | Save (`PUT /policy`, validated server-side), Preview (`--check --diff`), Apply + commit; job output streams into the screen |
 | Servers | inventory hosts, join state, effective login groups, last job | add a lab container (+ join), join/configure, remove from group; **onboard a real machine over SSH**: scan, host-key fingerprint confirmation, OS detection, python3/preflight results, join job |
 | DCs | per DC health and replication, FSMO owners, backup bundles with age/checksum | run backup; run `adposix audit` |
@@ -353,6 +392,13 @@ screens for them call the same endpoints the web UI uses.
   `probe: podman exec <name>`; Debian detection on client2 over SSH; backup job
   producing a new encrypted bundle; audit log completeness and absence of
   every password in logs; logout invalidates the session.
+
+- 2026-12-03 (group permissions, in-app help, tour video): `smoke.sh` 155
+  passed, 0 failed; `cargo test` (core 24, server 11, gui 14, adctl 25) and the
+  GUI live test pass; `ui-shots.js` sweep of 15 admin + 7 viewer pages
+  (desktop + phone, light + dark) reports no overflow, no console errors, no
+  failed requests, all phone targets ≥ 44 px; see
+  [acceptance-results.md](acceptance-results.md#adctl-group-permissions-in-app-help-tour-video-2026-12-03).
 
 Not done: SUSE end-to-end test, a real external machine joining the lab
 domain (see the lab limitation above).

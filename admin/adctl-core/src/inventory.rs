@@ -18,6 +18,10 @@ fn fail<T>(msg: impl Into<String>) -> Result<T> {
 /// clients; the DC's own health is shown instead).
 pub const DC_GROUP: &str = "samba_dcs";
 
+/// Inventory group that holds every managed Linux client (the policy key that
+/// means "all hosts").
+pub const CLIENTS_GROUP: &str = "linux_clients";
+
 /// The connection variables adctl reads from the inventory (host vars override
 /// group vars override `all.vars`, as in Ansible). Nothing else is exposed, so
 /// a variable such as `ansible_become_password` can never reach the API.

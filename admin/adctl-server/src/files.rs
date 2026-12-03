@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use adctl_core::inventory::{self, Inventory};
 use adctl_core::login_messages::LoginMessages;
+use adctl_core::permissions::{self, RoleGroups};
 use adctl_core::policy::{self, PolicyDocument, PolicyFile};
-use adctl_core::{HostPolicy, JobKind, PolicyView};
+use adctl_core::{Directory, HostPolicy, JobKind, PermissionsReport, PolicyView};
 
 use crate::errors::AppError;
 use crate::jobs::Step;
@@ -95,6 +96,26 @@ pub fn policy_view(state: &SharedState) -> Result<PolicyView, AppError> {
         login_messages_path: lm_path.to_string_lossy().into_owned(),
         login_messages_problem,
     })
+}
+
+/// Permissions by AD group (`adctl_core::permissions::compute`) for the current
+/// policy, inventory and directory listing.
+pub fn permissions_report(
+    state: &SharedState,
+    dir: &Directory,
+) -> Result<PermissionsReport, AppError> {
+    let doc = load_policy(state)?;
+    let (_, inv) = load_inventory(state)?;
+    Ok(permissions::compute(
+        &doc.policy,
+        &inv,
+        dir,
+        RoleGroups {
+            admin: &state.config.admin_group,
+            viewer: &state.config.viewer_group,
+        },
+        &state.config.policy_file().to_string_lossy(),
+    ))
 }
 
 pub fn host_policies(policy: &PolicyFile, inv: &Inventory) -> Vec<HostPolicy> {

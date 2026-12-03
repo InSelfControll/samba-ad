@@ -3,6 +3,7 @@
 {% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">Add machine</li>{% endblock %}
 {% block heading %}Add a machine over SSH{% endblock %}
 {% block lede %}<p class="lede">adctl connects over SSH, shows the host key for you to confirm, installs its own key, detects the distribution, runs preflight checks and then joins the machine with the client playbook. Nothing is changed before you confirm the fingerprint.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#add-a-linux-server-over-ssh" aria-label="Help: adding a server over SSH" title="Help: adding a server over SSH"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}<a class="btn" href="/servers">Cancel</a>{% endblock %}
 {% block content %}
 

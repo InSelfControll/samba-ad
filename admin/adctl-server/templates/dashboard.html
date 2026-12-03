@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Dashboard</li>{% endblock %}
 {% block heading %}Dashboard{% endblock %}
 {% block lede %}<p class="lede">Health of the domain and the Linux estate at a glance. Data is read live from the DCs and the inventory.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/getting-started" aria-label="Help: getting started" title="Help: getting started"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <a class="btn" href="/servers/onboard"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add server</a>

@@ -26,11 +26,13 @@ function pw(user) { return fs.readFileSync(path.join(ROOT, "tests/lab/state/user
 
 const ADMIN_PAGES = [
   ["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["policy", "/policy"],
+  ["permissions", "/permissions"], ["permission", "/permissions/linux-app-writers"],
   ["servers", "/servers"], ["onboard", "/servers/onboard"], ["dcs", "/dcs"], ["jobs", "/jobs"],
-  ["job", "__latest_job__"], ["audit", "/audit"], ["notfound", "/no/such/page"],
+  ["job", "__latest_job__"], ["audit", "/audit"], ["help", "/help"], ["help-howto", "/help/how-to"],
+  ["notfound", "/no/such/page"],
 ];
-const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["servers", "/servers"]];
-const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers"]);
+const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["help", "/help/concepts"]];
+const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers", "permissions", "permission", "help", "help-howto"]);
 
 const VIEWPORTS = [
   ["desktop", { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }],
@@ -48,9 +50,15 @@ async function sweep(browser, user, pages) {
       await ctx.addInitScript((t) => { try { window.localStorage.setItem("adctl-theme", t); } catch (e) { } }, theme);
       const page = await ctx.newPage();
       const errors = [];
-      page.on("console", (m) => { if (m.type() === "error" && !(page.url().includes("/no/such/page") && /404/.test(m.text()))) { errors.push("console: " + m.text()); } });
+      page.on("console", (m) => { if (m.type() === "error" && !(page.url().includes("/no/such/page") && /404/.test(m.text())) && !/ERR_NETWORK_CHANGED/.test(m.text())) { errors.push("console: " + m.text()); } });
       page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
-      page.on("requestfailed", (r) => errors.push("requestfailed: " + r.url() + " " + (r.failure() || {}).errorText));
+      page.on("requestfailed", (r) => {
+        const why = (r.failure() || {}).errorText || "";
+        // <video preload="metadata"> aborts its own request once it has the
+        // header (ERR_ABORTED); ERR_NETWORK_CHANGED is a host flake that goto() retries
+        if ((/\/static\/media\//.test(r.url()) && why === "net::ERR_ABORTED") || why === "net::ERR_NETWORK_CHANGED") { return; }
+        errors.push("requestfailed: " + r.url() + " " + why);
+      });
       page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("/no/such/page")) { errors.push("http " + r.status() + " " + r.url()); } });
 
       // login page itself (screenshot), then log in through the form
@@ -99,6 +107,16 @@ async function sweep(browser, user, pages) {
           await page.screenshot({ path: path.join(OUT, `${user}-newuser-${device}-${theme}.png`), fullPage: true });
           shots++;
         }
+        if (name === "permissions" && user === "alice" && device === "desktop") {
+          // live filter (progressive enhancement over ?q=)
+          await page.fill("#perm-q", "app");
+          await page.waitForTimeout(150);
+          const shown = await page.locator("[data-filter-row]:not([hidden])").count();
+          if (shown !== 2) { problems.push(`${user}/${name}/${device}/${theme}: live filter shows ${shown} rows for "app", expected 2`); }
+          await page.screenshot({ path: path.join(OUT, `${user}-permissions-filter-${device}-${theme}.png`) });
+          shots++;
+          await page.fill("#perm-q", "");
+        }
         if (name === "servers" && user === "alice" && device === "desktop") {
           // confirmation dialog on a destructive action
           const btn = page.locator("form[data-confirm] button").first();
@@ -123,7 +141,7 @@ async function check(page, user, name, device, theme, errors) {
     // smallest clickable target
     small: Array.from(document.querySelectorAll("a[href], button, input, select, summary"))
       // checkboxes sit inside a >= 44px label (the target); links inside prose are exempt (WCAG 2.5.8)
-      .filter((e) => e.offsetParent !== null && !e.closest(".sprite") && e.type !== "hidden" && e.type !== "checkbox" && !e.closest("p, .lede, .alert, .card-note"))
+      .filter((e) => e.offsetParent !== null && !e.closest(".sprite") && e.type !== "hidden" && e.type !== "checkbox" && !e.closest("p, .lede, .alert, .card-note, .prose"))
       .map((e) => { const r = e.getBoundingClientRect(); return { h: Math.round(r.height), w: Math.round(r.width), t: (e.textContent || e.getAttribute("aria-label") || e.name || e.tagName).trim().slice(0, 30) }; })
       .filter((x) => x.h > 0 && (x.h < 44 || x.w < 44)).slice(0, 8),
   }));

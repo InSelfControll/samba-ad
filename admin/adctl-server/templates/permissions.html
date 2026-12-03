@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Group permissions{% endblock %}
+{% block crumbs %}<li aria-current="page">Group permissions</li>{% endblock %}
+{% block heading %}Group permissions <span class="count">{{ total }}</span>{% if missing > 0 %} <span class="badge badge-warn">{{ missing }} missing in AD</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede">What each AD group grants on Linux hosts, in one place: every group named in the <a href="/policy">access policy</a>, every <code>linux-*</code> group and the adctl role groups. Read-only; edit membership on <a href="/groups">Groups</a> and rules on <a href="/policy">Policy</a>.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#permissions-by-group" aria-label="Help: permissions by group" title="Help: permissions by group"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}
+  <form method="get" action="/permissions" class="search-form" role="search">
+    <label class="visually-hidden" for="perm-q">Filter groups by name</label>
+    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+    <input id="perm-q" type="search" name="q" value="{{ q }}" placeholder="Filter groups…" autocapitalize="none" spellcheck="false" data-filter="[data-filter-row]" data-filter-count="#perm-count" data-filter-empty="#perm-empty">
+    <button class="btn">Filter</button>
+  </form>
+{% endblock %}
+{% block content %}
+
+<p class="muted small" id="perm-count" aria-live="polite">{{ rows.len() }} of {{ total }} groups{% if !q.is_empty() %} match <code>{{ q }}</code> · <a href="/permissions">clear</a>{% endif %}</p>
+
+<div class="table-wrap stackable">
+<table class="data stackable" id="perm-table">
+  <thead><tr><th scope="col">Group</th><th scope="col" class="num">GID</th><th scope="col" class="num">Members</th><th scope="col">Login</th><th scope="col">Sudo</th><th scope="col">Directories</th><th scope="col">adctl role</th></tr></thead>
+  <tbody>
+  {% for g in rows %}
+  <tr data-filter-row data-name="{{ g.name }} {{ g.description }}"{% if !g.in_ad %} class="is-missing"{% endif %}>
+    <td class="row-title" data-label="Group"><div class="cell"><a href="/permissions/{{ g.name }}">{{ g.name }}</a>{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if !g.description.is_empty() %}<div class="sub">{{ g.description }}</div>{% endif %}</div></td>
+    <td class="num" data-label="GID">{% if let Some(gid) = g.gid %}{{ gid }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td class="num" data-label="Members">{{ g.members.len() }}</td>
+    <td data-label="Login"><div class="cell">{% if g.login.is_empty() %}<span class="muted">none</span>{% else %}{{ g.login_hosts.len() }} host{% if g.login_hosts.len() != 1 %}s{% endif %} via {{ g.login.len() }} group{% if g.login.len() != 1 %}s{% endif %}<div class="sub">{% for l in g.login %}<code>{{ l.inventory_group }}</code> {% endfor %}</div>{% endif %}</div></td>
+    <td data-label="Sudo"><div class="cell">{% if g.sudo_level == SudoLevel::Full %}<span class="badge badge-danger">full</span>{% else if g.sudo_level == SudoLevel::Limited %}<span class="badge badge-warn">limited</span>{% else %}<span class="muted">no</span>{% endif %}{% if !g.sudo.is_empty() %}<div class="sub">{% for s in g.sudo %}<code>{{ s.inventory_group }}</code> {% endfor %}</div>{% endif %}</div></td>
+    <td data-label="Directories">{% if g.directories.is_empty() %}<span class="muted">none</span>{% else %}<div class="cmd-list">{% for d in g.directories %}<span><code>{{ d.path }}</code> <span class="badge badge-plain {% if d.access == "rw" %}badge-info{% else %}badge-neutral{% endif %}">{{ d.access }}</span></span>{% endfor %}</div>{% endif %}</td>
+    <td data-label="adctl role">{% if let Some(r) = g.role %}<span class="badge badge-info">{{ r.as_str() }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  <tr id="perm-empty" {% if !rows.is_empty() %}hidden{% endif %}><td class="empty" colspan="7"><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg><strong>No group matches</strong>{% if !q.is_empty() %}<a href="/permissions">Show all groups</a>{% endif %}</td></tr>
+  </tbody>
+</table>
+</div>
+
+<section class="card" aria-labelledby="h-perm-notes">
+  <div class="card-head"><h2 id="h-perm-notes"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>How to read this</h2></div>
+  <ul class="notes">{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>
+</section>
+{% endblock %}

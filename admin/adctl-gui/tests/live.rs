@@ -328,6 +328,30 @@ async fn live_server_round_trip() {
         );
         let key = alice.ssh_public_key().await?;
         assert!(key.public_key.starts_with("ssh-ed25519 "));
+
+        // ---- permissions by group ---------------------------------------------
+        let report = alice.permissions().await?;
+        assert_eq!(report.admin_group, "linux-identity-admins");
+        assert!(report
+            .groups
+            .iter()
+            .any(|g| g.name == "linux-identity-admins" && g.role == Some(Role::Admin)));
+        let admins = report
+            .groups
+            .iter()
+            .find(|g| g.name == "linux-admins-production")
+            .expect("linux-admins-production in report");
+        assert_eq!(admins.sudo_level, SudoLevel::Full);
+        assert_eq!(admins.sudo[0].hosts, vec!["client1", "client2"]);
+        assert!(!admins.sudo[0].hosts.iter().any(|h| h == "client3"));
+        assert!(admins.in_ad && admins.gid.is_some());
+        // the live-test group exists in AD, is linux-* and grants nothing
+        let mine = alice.group_permissions(&group).await?;
+        assert!(mine.in_ad && !mine.referenced_in_policy && mine.sudo_level == SudoLevel::None);
+        assert!(mine.notes.iter().any(|n| n.starts_with("Grants nothing")));
+        let e = alice.group_permissions("nosuchgroup-zz").await.unwrap_err();
+        assert_eq!(e.status(), Some(404), "{e}");
+        eprintln!("permissions: {} groups", report.groups.len());
         let _ = alice.onboardings().await?;
 
         // ---- jobs and SSE replay --------------------------------------------------

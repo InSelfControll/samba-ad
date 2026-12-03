@@ -77,6 +77,10 @@ controls follow.
 - Content width is capped at 1280 px; vertical rhythm between top-level
   blocks is `--s-4` (margin-bottom on `main > .card / .grid-2 / .table-wrap /
   details.disclosure / …`).
+- A stacked table cell (`td[data-label]`) is a 2-column grid on phones, so
+  cells with several inline children (badge + code + text) wrap their content
+  in one element (`div.cell`, `.tags`, `.cmd-list`); otherwise each child
+  becomes its own grid row.
 - Breakpoints: **≤ 767 px** phone (tables stack, stepper 2×2, actions
   full-width), **≤ 1023 px** tablet/drawer, **≥ 1024 px** desktop sidebar.
   Nothing may scroll the page horizontally; wide content scrolls inside
@@ -101,6 +105,10 @@ controls follow.
 | Terminal | `.terminal > .terminal-bar + pre.output` | Job log: dark in both themes, line count, auto-scroll toggle (`aria-pressed`), live status badge (`role=status aria-live=polite`), duration ticking while running. |
 | Key/value | `dl.kv` | Facts (OS details, FSMO roles). |
 | Icons | `<svg class="icon" aria-hidden="true"><use href="#i-name"></use></svg>` | Hand-written 24-px stroke symbols in `partials/icons.html`; always decorative with a text label next to them, except `.btn-icon` which carries `aria-label`. |
+| Help link | `a.btn.btn-ghost.btn-icon.help-link` with `#i-help`, in `{% block help %}` (rendered first in `.page-actions`) | Every main page header links to its Help topic (`/help/<page>#<anchor>`); `aria-label="Help: …"`. |
+| Search / filter | `form.search-form[role=search]` (GET, `?q=`) with `input[type=search][data-filter="[row selector]"]`, `data-filter-count`, `data-filter-empty` | Works without JS (server filters by `q`); `app.js` filters rows live by `data-name`, updates the count and hides the submit button. |
+| Docs layout | `.docs-layout` = `aside.docs-nav.card` (`.docs-pages`, `.docs-toc`) + `article.card.prose` | Rendered Markdown (`.prose`): tables scroll inside themselves, `pre` scrolls, headings carry ids; sidebar collapses above the article below 1024 px. |
+| Video | `.video-card > video[controls][preload=metadata][poster]` + transcript `details` | Help "Getting started" only; media from `'self'`. |
 
 ## Accessibility
 

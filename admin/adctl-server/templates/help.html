@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.title }} · Help{% endblock %}
+{% block crumbs %}<li><a href="/help">Help</a></li><li aria-current="page">{{ doc.title }}</li>{% endblock %}
+{% block heading %}{{ doc.title }}{% endblock %}
+{% block lede %}<p class="lede">Documentation for administrators, built into adctl. {% if doc.slug == "getting-started" %}Start with the two-minute tour below, then read the concepts.{% else %}Pages: {% for p in pages %}{% if !loop.first %} · {% endif %}{% if p.slug == doc.slug %}<strong>{{ p.title }}</strong>{% else %}<a href="/help/{{ p.slug }}">{{ p.title }}</a>{% endif %}{% endfor %}.{% endif %}</p>{% endblock %}
+{% block actions %}<a class="btn" href="/help/troubleshooting"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>Troubleshooting</a>{% endblock %}
+{% block content %}
+<div class="docs-layout">
+  <aside class="docs-nav card" aria-label="Help contents">
+    <h2 class="eyebrow">Help pages</h2>
+    <ul class="docs-pages">
+      {% for p in pages %}
+      <li><a href="/help/{{ p.slug }}" {% if p.slug == doc.slug %}aria-current="page"{% endif %}><svg class="icon icon-sm" aria-hidden="true"><use href="#i-book"></use></svg>{{ p.title }}</a></li>
+      {% endfor %}
+    </ul>
+    <h2 class="eyebrow">On this page</h2>
+    <ul class="docs-toc">
+      {% for h in doc.toc() %}
+      <li class="toc-l{{ h.level }}"><a href="#{{ h.id }}">{{ h.text }}</a></li>
+      {% endfor %}
+    </ul>
+  </aside>
+
+  <article class="card prose" id="doc">
+    {% if doc.slug == "getting-started" %}
+    <section class="video-card" aria-labelledby="h-tour">
+      <h2 id="h-tour" class="eyebrow">Two-minute tour</h2>
+      <video controls preload="metadata" poster="/static/media/adctl-tour.png" width="1280" height="720" aria-describedby="tour-transcript-summary">
+        <source src="/static/media/adctl-tour.webm" type="video/webm">
+        Your browser cannot play WebM video. <a href="/static/media/adctl-tour.webm" download>Download the tour</a> instead.
+      </video>
+      <p class="muted small" id="tour-transcript-summary">Silent screen recording with captions (1280×720, WebM, {{ video_size }}). <a href="/static/media/adctl-tour.webm" download="adctl-tour.webm">Download the video</a>.</p>
+      <details class="inline-details">
+        <summary>Transcript of the captions</summary>
+        <div class="body">
+        <ol class="transcript">
+          <li>Log in with your AD account. adctl accepts members of the admin and viewer groups only.</li>
+          <li>The dashboard: DC health, replication, last backup, counts of users, groups and servers, recent jobs and audit events.</li>
+          <li>Users: POSIX-enabled AD accounts. Create one; the password goes to the DC on stdin only.</li>
+          <li>Groups: add the user to an AD group. Membership is the "who"; it reaches the hosts without an Ansible run.</li>
+          <li>Group permissions: what every group grants, in one place: login, sudo, directories, adctl role.</li>
+          <li>The detail page resolves inventory groups to hosts and names the exact policy keys to edit.</li>
+          <li>Policy: the single source of Linux access rules. Preview runs the playbook in check mode with a live log.</li>
+          <li>Servers: inventory hosts with their live join state. Add a real machine over SSH.</li>
+          <li>The wizard scans the host key: confirm the fingerprint, then adctl installs its key, detects the OS and runs preflight checks.</li>
+          <li>Domain controllers: health, replication, FSMO roles and backup bundles; run a backup as a job.</li>
+          <li>Help: documentation built into the app. Every page header has a "?" that opens the relevant topic.</li>
+        </ol>
+        </div>
+      </details>
+    </section>
+    {% endif %}
+    {{ doc.html|safe }}
+  </article>
+</div>
+{% endblock %}

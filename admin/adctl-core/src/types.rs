@@ -409,3 +409,129 @@ pub struct AuditEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
+
+// ------------------------------------------------------------- permissions --
+
+/// How much sudo a group gets on at least one host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SudoLevel {
+    /// No sudo rule names the group.
+    None,
+    /// Only specific commands.
+    Limited,
+    /// A rule with `commands: [ALL]`.
+    Full,
+}
+
+impl SudoLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            SudoLevel::None => "no",
+            SudoLevel::Limited => "limited",
+            SudoLevel::Full => "full",
+        }
+    }
+}
+
+/// What a group is to the directory: a known user, another POSIX group, or
+/// something adctl cannot resolve (an object without POSIX attributes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberKind {
+    User,
+    Group,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRef {
+    pub name: String,
+    pub kind: MemberKind,
+}
+
+/// One `login_groups` entry naming the group: the inventory group it is
+/// attached to and the hosts that resolves to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginGrant {
+    pub inventory_group: String,
+    /// `linux_clients` (or `all`): every managed host, not one host group.
+    pub all_clients: bool,
+    pub hosts: Vec<String>,
+    /// `access_policy.<inventory_group>.login_groups`
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoGrant {
+    pub inventory_group: String,
+    pub runas: String,
+    pub nopasswd: bool,
+    pub commands: Vec<String>,
+    /// `commands` contains `ALL`.
+    pub full: bool,
+    pub hosts: Vec<String>,
+    /// `access_policy.<inventory_group>.sudo[<index>]`
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryGrant {
+    pub inventory_group: String,
+    pub path: String,
+    pub owner: String,
+    /// Owning group of the directory (may be this group or another).
+    pub group: String,
+    pub mode: String,
+    /// This group is the owning group (rights come from `mode`).
+    pub owning_group: bool,
+    /// ACL permissions granted to this group, if an ACL entry names it.
+    pub acl_perms: Option<String>,
+    /// The ACL entries are also applied as default ACL (inherited by new files).
+    pub default_acl: bool,
+    /// `rw` / `ro` / `none`, derived from the ACL entry or the owning mode.
+    pub access: String,
+    pub hosts: Vec<String>,
+    /// `access_policy.<inventory_group>.directories[<index>]` (plus `.acl[<i>]`)
+    pub source: String,
+}
+
+/// Everything one AD group grants on Linux hosts, computed from the policy
+/// and the inventory (`adctl_core::permissions::compute`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPermissions {
+    pub name: String,
+    /// `None` when the group is referenced by the policy but missing in AD.
+    pub gid: Option<u64>,
+    pub in_ad: bool,
+    pub description: String,
+    pub members: Vec<MemberRef>,
+    /// Members that are themselves POSIX groups.
+    pub nested_groups: Vec<String>,
+    /// Groups this group is a member of.
+    pub member_of: Vec<String>,
+    /// Named anywhere in `access_policy.yml`.
+    pub referenced_in_policy: bool,
+    pub login: Vec<LoginGrant>,
+    pub sudo: Vec<SudoGrant>,
+    pub directories: Vec<DirectoryGrant>,
+    /// adctl role when this is the admin or viewer group.
+    pub role: Option<Role>,
+    /// Union of every host the group may log in to.
+    pub login_hosts: Vec<String>,
+    pub sudo_level: SudoLevel,
+    /// Exact `access_policy.yml` keys to edit, deduplicated, in file order.
+    pub sources: Vec<String>,
+    /// Per-group remarks (missing in AD, grants nothing, …).
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionsReport {
+    pub policy_path: String,
+    pub admin_group: String,
+    pub viewer_group: String,
+    pub groups: Vec<GroupPermissions>,
+    /// Remarks that apply to the whole report.
+    pub notes: Vec<String>,
+}

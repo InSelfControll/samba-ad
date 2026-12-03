@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ g.name }} · Group permissions{% endblock %}
+{% block crumbs %}<li><a href="/permissions">Group permissions</a></li><li aria-current="page">{{ g.name }}</li>{% endblock %}
+{% block heading %}{{ g.name }}{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if let Some(r) = g.role %} <span class="badge badge-info">adctl {{ r.as_str() }}</span>{% endif %}{% if g.sudo_level == SudoLevel::Full %} <span class="badge badge-danger">full sudo</span>{% else if g.sudo_level == SudoLevel::Limited %} <span class="badge badge-warn">limited sudo</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede">{% if let Some(gid) = g.gid %}POSIX group, gid <code>{{ gid }}</code>{% else %}Referenced by the policy; no POSIX group with this name exists in AD{% endif %}{% if !g.description.is_empty() %} · {{ g.description }}{% endif %}. Everything below is read-only; edit membership on <a href="/groups">Groups</a>, rules on <a href="/policy">Policy</a>.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#permissions-by-group" aria-label="Help: permissions by group" title="Help: permissions by group"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}<a class="btn" href="/permissions"><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg>All groups</a>{% endblock %}
+{% block content %}
+{% for n in g.notes %}<div class="alert {% if n.contains("no POSIX group") %}alert-warn{% else %}alert-info{% endif %}" role="status"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="alert-body">{{ n }}</div></div>{% endfor %}
+
+<div class="grid-2">
+<section class="card" aria-labelledby="h-members">
+  <div class="card-head"><h2 id="h-members"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg>Members <span class="count">{{ g.members.len() }}</span></h2>{% if page.can_write && g.in_ad %}<a class="btn btn-sm" href="/groups#add-{{ g.name }}">Edit on Groups</a>{% endif %}</div>
+  {% if g.members.is_empty() %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><strong>No members</strong>{% if g.in_ad %}<span>Nobody gets these rights yet.</span>{% endif %}</div>
+  {% else %}
+  <div class="tags">
+  {% for m in g.members %}
+    {% if m.kind == MemberKind::User %}<a class="tag tag-link" href="/users#user-{{ m.name }}">{{ m.name }}</a>
+    {% else if m.kind == MemberKind::Group %}<a class="tag tag-link tag-group" href="/permissions/{{ m.name }}" title="nested group">{{ m.name }} <span class="xs">group</span></a>
+    {% else %}<span class="tag" title="not a POSIX user or group">{{ m.name }} <span class="xs">?</span></span>{% endif %}
+  {% endfor %}
+  </div>
+  {% if !g.nested_groups.is_empty() %}<p class="muted small">Nested groups are shown with the <em>group</em> label; their members inherit these rights through SSSD.</p>{% endif %}
+  {% endif %}
+  {% if !g.member_of.is_empty() %}<p class="small">Member of: {% for p in g.member_of %}<a href="/permissions/{{ p }}"><code>{{ p }}</code></a> {% endfor %}</p>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="h-summary">
+  <div class="card-head"><h2 id="h-summary"><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg>Summary</h2></div>
+  <dl class="kv">
+    <dt>Login</dt><dd>{% if g.login_hosts.is_empty() %}no host{% else %}{{ g.login_hosts.len() }} host{% if g.login_hosts.len() != 1 %}s{% endif %}: {% for h in g.login_hosts %}<code>{{ h }}</code> {% endfor %}{% endif %}</dd>
+    <dt>Sudo</dt><dd>{{ g.sudo_level.label() }}{% if !g.sudo.is_empty() %} ({{ g.sudo.len() }} rule{% if g.sudo.len() != 1 %}s{% endif %}){% endif %}</dd>
+    <dt>Directories</dt><dd>{% if g.directories.is_empty() %}none{% else %}{% for d in g.directories %}<code>{{ d.path }}</code> {{ d.access }}{% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+    <dt>adctl role</dt><dd>{% if let Some(r) = g.role %}{{ r.as_str() }}{% if r.can_write() %} (read-write){% else %} (read-only){% endif %}{% else %}none{% endif %}</dd>
+    <dt>In AD</dt><dd>{% if g.in_ad %}yes{% else %}<span class="text-warn">no</span>{% endif %}</dd>
+  </dl>
+</section>
+</div>
+
+<section class="card card-flush" aria-labelledby="h-login">
+  <div class="card-head"><h2 id="h-login"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Login access</h2><span class="muted small"><code>login_groups</code> → <code>simple_allow_groups</code> in sssd.conf</span></div>
+  <div class="table-wrap plain stackable">
+  <table class="data stackable">
+    <thead><tr><th scope="col">Inventory group</th><th scope="col">Scope</th><th scope="col">Hosts</th><th scope="col">Where this comes from</th></tr></thead>
+    <tbody>
+    {% for l in g.login %}
+    <tr>
+      <td class="row-title" data-label="Inventory group"><code>{{ l.inventory_group }}</code></td>
+      <td data-label="Scope">{% if l.all_clients %}<span class="badge badge-info">every managed host</span>{% else %}direct: hosts of this group{% endif %}</td>
+      <td data-label="Hosts"><div class="tags">{% for h in l.hosts %}<a class="tag tag-link" href="/servers">{{ h }}</a>{% endfor %}{% if l.hosts.is_empty() %}<span class="muted">no hosts in this inventory group</span>{% endif %}</div></td>
+      <td data-label="Where this comes from"><code>{{ l.source }}</code></td>
+    </tr>
+    {% endfor %}
+    {% if g.login.is_empty() %}<tr><td class="empty" colspan="4"><strong>Not a login group</strong><span>Members cannot log in anywhere because of this group.</span></td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card card-flush" aria-labelledby="h-sudo">
+  <div class="card-head"><h2 id="h-sudo"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg>Sudo</h2><span class="muted small">rendered into <code>/etc/sudoers.d/50-ad-access-policy</code> on the hosts</span></div>
+  <div class="table-wrap plain stackable">
+  <table class="data stackable">
+    <thead><tr><th scope="col">Inventory group</th><th scope="col">Run as</th><th scope="col">Password</th><th scope="col">Commands</th><th scope="col">Hosts</th><th scope="col">Where this comes from</th></tr></thead>
+    <tbody>
+    {% for s in g.sudo %}
+    <tr>
+      <td class="row-title" data-label="Inventory group"><code>{{ s.inventory_group }}</code></td>
+      <td data-label="Run as">{{ s.runas }}</td>
+      <td data-label="Password">{% if s.nopasswd %}<span class="badge badge-warn">NOPASSWD</span>{% else %}required{% endif %}</td>
+      <td data-label="Commands"><div class="cmd-list">{% for c in s.commands %}{% if c == "ALL" %}<span class="badge badge-danger">ALL</span>{% else %}<code>{{ c }}</code>{% endif %}{% endfor %}</div></td>
+      <td data-label="Hosts"><div class="tags">{% for h in s.hosts %}<a class="tag tag-link" href="/servers">{{ h }}</a>{% endfor %}{% if s.hosts.is_empty() %}<span class="muted">no hosts</span>{% endif %}</div></td>
+      <td data-label="Where this comes from"><code>{{ s.source }}</code></td>
+    </tr>
+    {% endfor %}
+    {% if g.sudo.is_empty() %}<tr><td class="empty" colspan="6"><strong>No sudo</strong><span>No sudo rule names this group.</span></td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card card-flush" aria-labelledby="h-fs">
+  <div class="card-head"><h2 id="h-fs"><svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg>Filesystem</h2><span class="muted small">owner, group and mode plus access ACLs; default ACLs are inherited by new files</span></div>
+  <div class="table-wrap plain stackable">
+  <table class="data stackable">
+    <thead><tr><th scope="col">Path</th><th scope="col">Owner · group · mode</th><th scope="col">This group gets</th><th scope="col">ACL</th><th scope="col">Hosts</th><th scope="col">Where this comes from</th></tr></thead>
+    <tbody>
+    {% for d in g.directories %}
+    <tr>
+      <td class="row-title" data-label="Path"><code>{{ d.path }}</code></td>
+      <td data-label="Owner · group · mode"><span class="cell">{{ d.owner }} · {{ d.group }}{% if d.owning_group %} <span class="badge badge-plain badge-info">owning group</span>{% endif %} · <code>{{ d.mode }}</code></span></td>
+      <td data-label="This group gets"><span class="badge {% if d.access == "rw" %}badge-info{% else if d.access == "ro" %}badge-neutral{% else %}badge-warn{% endif %}">{{ d.access }}</span></td>
+      <td data-label="ACL"><span class="cell">{% if let Some(p) = d.acl_perms %}access <code>{{ p }}</code>{% if d.default_acl %} + default (inherited){% else %}, no default ACL{% endif %}{% else %}<span class="muted">none (rights from the mode)</span>{% endif %}</span></td>
+      <td data-label="Hosts"><div class="tags">{% for h in d.hosts %}<a class="tag tag-link" href="/servers">{{ h }}</a>{% endfor %}{% if d.hosts.is_empty() %}<span class="muted">no hosts</span>{% endif %}</div></td>
+      <td data-label="Where this comes from"><code>{{ d.source }}</code></td>
+    </tr>
+    {% endfor %}
+    {% if g.directories.is_empty() %}<tr><td class="empty" colspan="6"><strong>No directory rules</strong><span>No managed directory names this group.</span></td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="h-source">
+  <div class="card-head"><h2 id="h-source"><svg class="icon" aria-hidden="true"><use href="#i-policy"></use></svg>Where this comes from</h2><span class="muted small"><code>{{ policy_path }}</code></span></div>
+  {% if g.sources.is_empty() %}
+  <p class="muted">This group is not mentioned in <code>access_policy.yml</code>.{% if g.role.is_some() %} Its adctl role is server configuration (<code>ADCTL_ADMIN_GROUP</code> / <code>ADCTL_VIEWER_GROUP</code>), not policy.{% endif %}</p>
+  {% else %}
+  <p>Keys to edit:</p>
+  <ul class="notes">
+    {% for s in g.sources %}<li><code>{{ s }}</code></li>{% endfor %}
+  </ul>
+  {% if page.can_write %}<p><a class="btn btn-sm" href="/policy"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-policy"></use></svg>Open the Policy page</a> <span class="muted small">then Preview and Apply + commit.</span></p>{% else %}<p class="muted small">Only administrators can edit the policy.</p>{% endif %}
+  {% endif %}
+  <p class="muted small">Domain Admins have no Linux rights unless listed here. A host receives the union of the rules of every inventory group it belongs to.</p>
+</section>
+{% endblock %}

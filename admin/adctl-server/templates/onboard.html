@@ -10,6 +10,7 @@
   <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"></use></svg>started {{ o.created_at.format("%H:%M:%S") }} UTC by {{ o.started_by }}</span>
 </div>
 {% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#add-a-linux-server-over-ssh" aria-label="Help: adding a server over SSH" title="Help: adding a server over SSH"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}<a class="btn" href="/servers">Back to servers</a>{% endblock %}
 {% block content %}
 {% if let Some(e) = o.error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}

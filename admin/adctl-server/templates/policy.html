@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Policy</li>{% endblock %}
 {% block heading %}Access policy{% endblock %}
 {% block lede %}<p class="lede">The single source of Linux access rules: <code>{{ path }}</code>. Keys are inventory groups; a host receives the union of its groups' rules. AD stores <em>who</em>, this file stores <em>what</em>.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#policy" aria-label="Help: the access policy" title="Help: the access policy"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <form method="post" action="/policy/preview"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Preview (check + diff)</button></form>

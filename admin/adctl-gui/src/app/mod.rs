@@ -9,6 +9,7 @@ pub mod autopilot;
 pub mod dcs;
 pub mod groups;
 pub mod jobs;
+pub mod permissions;
 pub mod policy;
 pub mod servers;
 pub mod users;
@@ -48,6 +49,7 @@ pub enum Msg {
     Users(Result<Vec<User>, Error>),
     Groups(Result<Vec<Group>, Error>),
     Policy(Result<PolicyView, Error>),
+    Permissions(Result<PermissionsReport, Error>),
     PolicySaved(Result<PolicyView, Error>),
     Hosts(Result<Vec<HostStatus>, Error>),
     Onboardings(Result<Vec<Onboarding>, Error>),
@@ -94,6 +96,7 @@ impl Msg {
 pub enum Tab {
     Users,
     Groups,
+    Permissions,
     Policy,
     Servers,
     Dcs,
@@ -102,9 +105,10 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Users,
         Tab::Groups,
+        Tab::Permissions,
         Tab::Policy,
         Tab::Servers,
         Tab::Dcs,
@@ -115,6 +119,7 @@ impl Tab {
         match self {
             Tab::Users => "Users",
             Tab::Groups => "Groups",
+            Tab::Permissions => "Permissions",
             Tab::Policy => "Policy",
             Tab::Servers => "Servers",
             Tab::Dcs => "DCs",
@@ -155,6 +160,7 @@ pub struct App {
     pub status: Status,
     pub users: users::UsersState,
     pub groups: groups::GroupsState,
+    pub permissions: permissions::PermissionsState,
     pub policy: policy::PolicyState,
     pub servers: servers::ServersState,
     pub dcs: dcs::DcsState,
@@ -195,6 +201,7 @@ impl App {
             status: Status::default(),
             users: Default::default(),
             groups: Default::default(),
+            permissions: Default::default(),
             policy: Default::default(),
             servers: Default::default(),
             dcs: Default::default(),
@@ -292,6 +299,7 @@ impl App {
             Msg::Users(res) => self.on_users(res),
             Msg::Groups(res) => self.on_groups(res),
             Msg::Policy(res) => self.on_policy(res),
+            Msg::Permissions(res) => self.on_permissions(res),
             Msg::PolicySaved(res) => self.on_policy_saved(res),
             Msg::Hosts(res) => self.on_hosts(res),
             Msg::Onboardings(res) => self.on_onboardings(res),
@@ -359,6 +367,7 @@ impl App {
     fn reset_screens(&mut self) {
         self.users = Default::default();
         self.groups = Default::default();
+        self.permissions = Default::default();
         self.policy = Default::default();
         self.servers = Default::default();
         self.dcs = Default::default();
@@ -383,6 +392,11 @@ impl App {
                 }
                 if self.users.list.is_none() && !self.users.loading {
                     self.load_users();
+                }
+            }
+            Tab::Permissions => {
+                if self.permissions.report.is_none() && !self.permissions.loading {
+                    self.load_permissions();
                 }
             }
             Tab::Policy => {
@@ -727,6 +741,7 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Users => self.ui_users(ui),
             Tab::Groups => self.ui_groups(ui),
+            Tab::Permissions => self.ui_permissions(ui),
             Tab::Policy => self.ui_policy(ui),
             Tab::Servers => self.ui_servers(ui),
             Tab::Dcs => self.ui_dcs(ui),

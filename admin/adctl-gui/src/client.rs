@@ -391,6 +391,13 @@ impl Client {
         self.get(&format!("api/v1/policy/effective/{}", enc(host)))
             .await
     }
+    pub async fn permissions(&self) -> Result<PermissionsReport> {
+        self.get("api/v1/permissions").await
+    }
+    pub async fn group_permissions(&self, group: &str) -> Result<GroupPermissions> {
+        self.get(&format!("api/v1/permissions/{}", enc(group)))
+            .await
+    }
     pub async fn policy_preview(&self) -> Result<JobSummary> {
         let j: JobStarted = self
             .post::<JobStarted, ()>("api/v1/policy/preview", None)

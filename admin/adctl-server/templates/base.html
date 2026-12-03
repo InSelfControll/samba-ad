@@ -45,6 +45,7 @@
       <div class="nav-label">Access</div>
       <ul class="nav-list">
         <li><a class="nav-link" href="/policy" {% if page.active == "policy" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-policy"></use></svg>Policy</a></li>
+        <li><a class="nav-link" href="/permissions" {% if page.active == "permissions" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg>Group permissions</a></li>
         <li><a class="nav-link" href="/servers" {% if page.active == "servers" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>Servers</a></li>
       </ul>
       <div class="nav-label">Operations</div>
@@ -52,6 +53,10 @@
         <li><a class="nav-link" href="/dcs" {% if page.active == "dcs" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-dc"></use></svg>Domain controllers</a></li>
         <li><a class="nav-link" href="/jobs" {% if page.active == "jobs" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-jobs"></use></svg>Jobs</a></li>
         <li><a class="nav-link" href="/audit" {% if page.active == "audit" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-audit"></use></svg>Audit log</a></li>
+      </ul>
+      <div class="nav-label">Help</div>
+      <ul class="nav-list">
+        <li><a class="nav-link" href="/help" {% if page.active == "help" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>Help</a></li>
       </ul>
     </nav>
     <div class="sidebar-foot">
@@ -87,7 +92,7 @@
           <h1>{% block heading %}{% endblock %}</h1>
           {% block lede %}{% endblock %}
         </div>
-        <div class="page-actions">{% block actions %}{% endblock %}</div>
+        <div class="page-actions">{% block help %}{% endblock %}{% block actions %}{% endblock %}</div>
       </div>
       <div id="flash">
         {% if let Some(ok) = page.ok %}<div class="alert alert-ok" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><div class="alert-body">{{ ok }}</div></div>{% endif %}

@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Audit log</li>{% endblock %}
 {% block heading %}Audit log <span class="count">{{ entries.len() }}</span>{% endblock %}
 {% block lede %}<p class="lede">Who did what, newest first (last 500 entries). Append-only JSON lines in the state directory, mirrored to journald. Passwords are never recorded.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#read-the-audit-log" aria-label="Help: the audit log" title="Help: the audit log"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block content %}
 <div class="table-wrap stackable">
 <table class="data compact stackable">

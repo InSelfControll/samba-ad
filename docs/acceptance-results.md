@@ -102,3 +102,25 @@ were removed afterwards; logs: `tests/results/adctl-*.log`.
   primary DC is down, a login can fail. Later logins succeed. Consider
   listing both DCs explicitly in `ad_server` (`sssd_ad_servers`) and testing
   `dns_resolver_timeout`/`ldap_network_timeout` on the pilot.
+
+## adctl: group permissions, in-app help, tour video (2026-12-03)
+
+Binaries rebuilt from the working tree (`cargo build --release -p adctl-server
+-p adctl -p adctl-gui`; `adctl` 18.7 MB incl. the 3.6 MB tour video,
+`adctl-server` 15.4 MB), service restarted.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | clean |
+| `cargo test` (core 24 incl. 7 permissions tests and the per-group vs per-host cross-check; server 11 incl. docs rendering/anchors and media range tests; gui 14; adctl 25) | PASS |
+| `admin/tests/smoke.sh` (now 155 checks: + permissions pages/API for admin and viewer, content of `linux-admins-production` (sudo ALL on client1/client2, nothing on client3, policy key), live cross-check against `/api/v1/policy`, `?q=` filter, 404s, help pages/anchors, contextual help links, video embed, `video/webm` + `Range` + session requirement, CSP `media-src`) | 155 passed, 0 failed (`tests/results/adctl-smoke-permissions-help.log`) |
+| `cargo test -p adctl-gui --test live -- --ignored` (+ `/api/v1/permissions`, `/permissions/{group}`, 404) | PASS |
+| `admin/tests/ui-shots.js` (15 admin + 7 viewer pages incl. `/permissions`, `/permissions/{group}`, `/help`, `/help/how-to`; desktop + phone, light + dark; live-filter check) | 104 screenshots, no overflow, no console errors, no failed requests, all phone targets ≥ 44 px; new renders in `admin/adctl-server/screenshots/` |
+| GUI autopilot under Xvfb: new `09-permissions.png` | saved |
+| Tour video: `admin/tests/tour-video.js` → `static/media/adctl-tour.webm` (VP9, 1280×720, 120 s, 3.6 MB), key frames checked at 4/20/36/52/62/78/92/104/112/120 s, captions readable | done; demo user, membership, client2 key and pinned host key removed |
+
+Found and fixed on the way: the HTML onboarding form returned `400 form:
+invalid type: string "staging", expected a sequence` when an inventory group
+was ticked (repeated `groups` keys do not fit a `Vec` field under
+`serde_urlencoded`; the handler now reads the form as pairs). Only the JSON
+API path had been exercised before.

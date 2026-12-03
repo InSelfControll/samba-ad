@@ -44,6 +44,8 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/policy/effective/{host}", get(effective))
         .route("/api/v1/policy/preview", post(policy_preview))
         .route("/api/v1/policy/apply", post(policy_apply))
+        .route("/api/v1/permissions", get(permissions))
+        .route("/api/v1/permissions/{group}", get(group_permissions))
         .route("/api/v1/hosts", get(hosts).post(add_host))
         .route("/api/v1/hosts/{name}", axum::routing::delete(remove_host))
         .route("/api/v1/hosts/{name}/join", post(join_host))
@@ -254,6 +256,43 @@ async fn policy_apply(
         JobKind::PolicyApply,
         "access_policy.yml",
     )?))
+}
+
+// -------------------------------------------------------------- permissions --
+
+async fn permissions(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> ApiResult<Json<PermissionsReport>> {
+    let dir = ad::list(&state).await?;
+    Ok(Json(files::permissions_report(&state, &dir)?))
+}
+
+/// One group of the report; `404` for a name the report does not contain
+/// (neither in the policy nor a `linux-*`/role group in AD).
+pub fn find_group(report: PermissionsReport, name: &str) -> Result<GroupPermissions, AppError> {
+    if !adctl_core::validate::is_posix_name(name) {
+        return Err(AppError::NotFound(format!("no such group {name:?}")));
+    }
+    report
+        .groups
+        .into_iter()
+        .find(|g| g.name == name)
+        .ok_or_else(|| {
+            AppError::NotFound(format!(
+                "group {name} is neither referenced by the access policy nor a linux-* group in AD"
+            ))
+        })
+}
+
+async fn group_permissions(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(name): Path<String>,
+) -> ApiResult<Json<GroupPermissions>> {
+    let dir = ad::list(&state).await?;
+    let report = files::permissions_report(&state, &dir)?;
+    Ok(Json(find_group(report, &name)?))
 }
 
 // ------------------------------------------------------------------ servers --

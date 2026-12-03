@@ -98,9 +98,65 @@ api carol GET /api/v1/users >/dev/null; [[ $CODE == 200 ]] && ok "viewer can rea
 api carol POST /api/v1/groups '{"name":"linux-viewer-try"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer mutation (API) -> 403" || fail "viewer mutation -> $CODE"
 code=$(curl -sk -b "$TMP/cj-carol" -o /dev/null -w '%{http_code}' --data-urlencode "csrf=$(cat "$TMP/csrf-carol")" --data-urlencode "name=linux-viewer-try" "$BASE/groups"); [[ $code == 403 ]] && ok "viewer mutation (form) -> 403" || fail "viewer form mutation -> $code"
 n=$(curl -sk -b "$TMP/cj-carol" "$BASE/users" | grep -c 'Create user'); [[ $n == 0 ]] && ok "viewer page hides write forms" || fail "viewer page shows write forms"
-for p in users groups policy servers dcs jobs audit; do
+for p in users groups policy permissions servers dcs jobs audit help; do
   code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/$p"); [[ $code == 200 ]] && ok "page /$p renders" || fail "page /$p -> $code"
 done
+
+# ---- 1b. permissions by group + in-app help -------------------------------------
+section "group permissions & help"
+for who in alice carol; do
+  for p in /permissions /permissions/linux-admins-production '/permissions?q=admins' /help /help/getting-started /help/how-to /help/troubleshooting /api/v1/permissions /api/v1/permissions/linux-admins-production; do
+    code=$(curl -sk -b "$TMP/cj-$who" -o "$TMP/out" -w '%{http_code}' "$BASE$p"); [[ $code == 200 ]] && ok "$who: $p -> 200" || fail "$who: $p -> $code"
+  done
+done
+curl -sk -b "$TMP/cj-alice" "$BASE/permissions/linux-admins-production" > "$TMP/perm.html"
+grep -q 'full sudo' "$TMP/perm.html" && grep -q 'access_policy.production.sudo\[0\]' "$TMP/perm.html" && grep -q '>client1<' "$TMP/perm.html" && grep -q '>client2<' "$TMP/perm.html" && ! grep -q '>client3<' "$TMP/perm.html" \
+  && ok "HTML: linux-admins-production shows full sudo on client1/client2 with the policy key, not client3" || fail "HTML permissions detail content"
+grep -q 'Not a login group' "$TMP/perm.html" && ok "HTML: detail says the admins group is not a login group by itself" || fail "HTML: login note missing"
+api alice GET /api/v1/permissions/linux-admins-production > "$TMP/perm.json"
+python3 -c "import json; g=json.load(open('$TMP/perm.json')); assert g['sudo_level']=='full' and g['in_ad'] and g['gid']>=200000, g; s=g['sudo'][0]; assert s['runas']=='ALL' and s['commands']==['ALL'] and s['hosts']==['client1','client2'] and s['source']=='access_policy.production.sudo[0]', s; assert 'client3' not in g['login_hosts'] and all('client3' not in r['hosts'] for r in g['sudo']); assert any(m['name']=='alice' for m in g['members'])" \
+  && ok "API: sudo ALL as ALL on client1/client2, no rights on client3, alice is a member" || fail "API permissions content: $(cut -c1-300 "$TMP/perm.json")"
+api alice GET /api/v1/permissions > "$TMP/perms.json"
+python3 -c "import json; r=json.load(open('$TMP/perms.json')); names={g['name'] for g in r['groups']}; assert {'linux-login-all','linux-login-production','linux-admins-production','linux-app-readers','linux-app-writers','linux-identity-admins','linux-identity-viewers','linux-users'} <= names, names; assert r['admin_group']=='linux-identity-admins'; la=[g for g in r['groups'] if g['name']=='linux-login-all'][0]; assert la['login_hosts']==['client1','client2','client3'] and la['login'][0]['all_clients'], la; rd=[g for g in r['groups'] if g['name']=='linux-app-readers'][0]; assert rd['directories'][0]['access']=='ro' and rd['directories'][0]['acl_perms']=='rx', rd; ia=[g for g in r['groups'] if g['name']=='linux-identity-admins'][0]; assert ia['role']=='admin'" \
+  && ok "API overview: login-all on every host via linux_clients, app-readers ro on /srv/app, identity-admins role admin" || fail "API permissions overview"
+python3 -c "import json; r=json.load(open('$TMP/perms.json')); hs={g['name']: g['login_hosts'] for g in r['groups']}; assert hs['linux-login-production']==['client1','client2'] and hs['linux-admins-production']==[]" && ok "API overview: login-production on production hosts only; admins group grants no login" || fail "API login hosts"
+# the per-group view agrees with the per-host effective policy on the live data
+api alice GET /api/v1/policy > "$TMP/pol.json"
+python3 -c "
+import json
+r=json.load(open('$TMP/perms.json')); p=json.load(open('$TMP/pol.json'))
+for h in p['hosts']:
+    eff=h['effective']['Ok']
+    for g in r['groups']:
+        assert (g['name'] in eff['login_groups']) == (h['host'] in g['login_hosts']), (h['host'], g['name'])
+        assert sorted((s['runas'],tuple(s['commands'])) for s in eff['sudo'] if s['group']==g['name']) == sorted((s['runas'],tuple(s['commands'])) for s in g['sudo'] if h['host'] in s['hosts']), (h['host'], g['name'])
+" && ok "cross-check: per-group login/sudo agree with the effective policy of every host" || fail "cross-check per-group vs per-host"
+api alice GET /api/v1/permissions/nosuchgroup >/dev/null; [[ $CODE == 404 ]] && ok "unknown group (API) -> 404" || fail "unknown group API -> $CODE"
+code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/permissions/nosuchgroup"); [[ $code == 404 ]] && ok "unknown group (HTML) -> 404" || fail "unknown group HTML -> $code"
+code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/permissions/Bad%20Name"); [[ $code == 404 ]] && ok "invalid group name -> 404" || fail "invalid group name -> $code"
+curl -sk -b "$TMP/cj-alice" "$BASE/permissions?q=admins-production" | grep -o 'data-name="[^"]*"' > "$TMP/rows"
+python3 -c "
+rows=[l.split('\"')[1] for l in open('$TMP/rows')]
+assert rows, 'no rows'
+assert all('admins-production' in r for r in rows), rows
+assert any(r.startswith('linux-admins-production ') for r in rows), rows
+assert not any(r.startswith('linux-users ') for r in rows), rows
+" && ok "?q=admins-production filters the overview server-side ($(wc -l < "$TMP/rows") row(s), all matching)" || fail "?q filter rows: $(tr '\n' ' ' < "$TMP/rows")"
+n=$(curl -sk -b "$TMP/cj-alice" "$BASE/permissions" | grep -c 'data-filter-row'); [[ $n -ge 8 ]] && ok "overview lists $n groups" || fail "overview rows: $n"
+curl -sk -b "$TMP/cj-carol" "$BASE/permissions/linux-admins-production" > "$TMP/permv.html"
+grep -q 'Only administrators can edit the policy' "$TMP/permv.html" && ! grep -q 'Open the Policy page' "$TMP/permv.html" && ok "viewer sees the policy keys without the edit link" || fail "viewer permissions page"
+code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/help/nosuch"); [[ $code == 404 ]] && ok "unknown help page -> 404" || fail "unknown help page -> $code"
+curl -sk -b "$TMP/cj-carol" "$BASE/help/how-to" > "$TMP/help.html"
+grep -q 'id="create-a-user"' "$TMP/help.html" && grep -q 'id="disable-a-user-and-what-they-see"' "$TMP/help.html" && grep -q 'reveal_before_password' "$TMP/help.html" && ok "help: how-to page has the expected anchors and content" || fail "help content"
+grep -q 'href="/help/how-to#create-a-user"' <(curl -sk -b "$TMP/cj-alice" "$BASE/users") && ok "Users page header links to its help topic" || fail "contextual help link missing on /users"
+curl -sk -b "$TMP/cj-alice" "$BASE/help" > "$TMP/gs.html"
+grep -q '<video controls preload="metadata" poster="/static/media/adctl-tour.png"' "$TMP/gs.html" && grep -q 'Transcript of the captions' "$TMP/gs.html" && ok "getting-started embeds the tour video with poster and transcript" || fail "video embed"
+ct=$(curl -sk -b "$TMP/cj-alice" -o "$TMP/tour.webm" -w '%{content_type} %{http_code}' "$BASE/static/media/adctl-tour.webm"); sz=$(stat -c %s "$TMP/tour.webm")
+[[ $ct == "video/webm 200" && $sz -gt 100000 && $sz -lt 15000000 ]] && ok "tour video served as video/webm ($((sz/1000)) kB)" || fail "tour video: $ct $sz bytes"
+code=$(curl -sk -b "$TMP/cj-alice" -H 'Range: bytes=0-99' -o /dev/null -w '%{http_code}' "$BASE/static/media/adctl-tour.webm"); [[ $code == 206 ]] && ok "video supports Range requests (206)" || fail "range -> $code"
+code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/static/media/adctl-tour.webm"); [[ $code == 303 ]] && ok "video needs a session (unauthenticated -> login redirect)" || fail "unauthenticated video -> $code"
+curl -skI -b "$TMP/cj-alice" "$BASE/help" | grep -qi "content-security-policy:.*media-src 'self'" && ok "CSP allows media from self only" || fail "CSP media-src"
+grep -q '<script' <(curl -sk -b "$TMP/cj-alice" "$BASE/help/security" | sed 's#<script src="/static/[a-z]*\.js"[^>]*></script>##g') && fail "help page contains an inline script" || ok "help pages contain no inline scripts"
 
 # ---- 2. users and groups -------------------------------------------------------
 section "users & groups"

@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Users</li>{% endblock %}
 {% block heading %}Users <span class="count">{{ users.len() }}</span>{% endblock %}
 {% block lede %}<p class="lede">POSIX-enabled AD accounts (<code>uidNumber</code> present). Group membership is managed on the <a href="/groups">Groups</a> page.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#create-a-user" aria-label="Help: users" title="Help: users"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <a class="btn btn-primary" href="#new-user"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user</a>
@@ -17,7 +18,7 @@
   <thead><tr><th scope="col">User</th><th scope="col" class="num">UID</th><th scope="col" class="num">GID</th><th scope="col">Home</th><th scope="col">Shell</th><th scope="col">State</th><th scope="col">Groups</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for u in users %}
-  <tr{% if !u.enabled %} class="is-disabled"{% endif %}>
+  <tr id="user-{{ u.name }}"{% if !u.enabled %} class="is-disabled"{% endif %}>
     <td class="row-title" data-label="User"><strong>{{ u.name }}</strong>{% if !u.display_name.is_empty() %}<span class="sub">{{ u.display_name }}</span>{% endif %}</td>
     <td class="num" data-label="UID">{{ u.uid }}</td>
     <td class="num" data-label="GID">{{ u.gid }}</td>

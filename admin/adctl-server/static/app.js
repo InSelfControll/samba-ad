@@ -213,4 +213,30 @@
       };
     }
   }
+
+  // ------------------------------------------------------------ live filter
+  // <input data-filter="[row selector]"> narrows rows by their data-name as
+  // the user types. The surrounding GET form still works without JavaScript;
+  // with it, the submit button is hidden and Enter just re-applies the filter.
+  $$("input[data-filter]").forEach(function (inp) {
+    var rows = $$(inp.getAttribute("data-filter"));
+    var countEl = $(inp.getAttribute("data-filter-count") || "#__none");
+    var emptyEl = $(inp.getAttribute("data-filter-empty") || "#__none");
+    var total = rows.length;
+    var btn = inp.form ? $("button", inp.form) : null;
+    function apply() {
+      var q = inp.value.trim().toLowerCase();
+      var shown = 0;
+      rows.forEach(function (r) {
+        var hit = !q || (r.getAttribute("data-name") || r.textContent).toLowerCase().indexOf(q) !== -1;
+        r.hidden = !hit;
+        if (hit) { shown++; }
+      });
+      if (countEl) { countEl.textContent = shown + " of " + total + " groups" + (q ? " match “" + inp.value.trim() + "”" : ""); }
+      if (emptyEl) { emptyEl.hidden = shown !== 0; }
+    }
+    inp.addEventListener("input", apply);
+    if (btn) { btn.classList.add("hide"); }
+    if (inp.form) { inp.form.addEventListener("submit", function (ev) { ev.preventDefault(); apply(); }); }
+  });
 })();

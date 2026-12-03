@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Groups</li>{% endblock %}
 {% block heading %}Groups <span class="count">{{ groups.len() }}</span>{% endblock %}
 {% block lede %}<p class="lede">POSIX-enabled AD groups (<code>gidNumber</code> present). <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the <a href="/policy">access policy</a>.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#groups" aria-label="Help: groups" title="Help: groups"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <a class="btn btn-primary" href="#new-group"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New group</a>

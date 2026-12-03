@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Servers</li>{% endblock %}
 {% block heading %}Servers <span class="count">{{ hosts.len() }}</span>{% endblock %}
 {% block lede %}<p class="lede">Managed Linux hosts from the Ansible inventory with their live join state and the access policy that applies to each.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#add-a-linux-server-over-ssh" aria-label="Help: servers" title="Help: servers"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <a class="btn" href="#add-lab"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add lab container</a>

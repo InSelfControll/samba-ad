@@ -50,6 +50,9 @@ const STEPS: &[Step] = &[
     Step::Tab(Tab::Audit),
     Step::WaitTab(Tab::Audit),
     Step::Shot("08-audit"),
+    Step::Tab(Tab::Permissions),
+    Step::WaitTab(Tab::Permissions),
+    Step::Shot("09-permissions"),
     Step::Quit,
 ];
 
@@ -98,6 +101,9 @@ impl App {
             Tab::Groups => {
                 (self.groups.list.is_some() || self.groups.error.is_some())
                     && (self.users.list.is_some() || self.users.error.is_some())
+            }
+            Tab::Permissions => {
+                self.permissions.report.is_some() || self.permissions.error.is_some()
             }
             Tab::Policy => self.policy.view.is_some() || self.policy.error.is_some(),
             Tab::Servers => {

@@ -3,6 +3,7 @@
 {% block crumbs %}<li aria-current="page">Domain controllers</li>{% endblock %}
 {% block heading %}Domain controllers{% endblock %}
 {% block lede %}<p class="lede">Health, replication, FSMO roles and backup bundles of every configured DC, read live with <code>dc-health</code> and <code>samba-tool</code>.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#check-dc-health-and-run-a-backup" aria-label="Help: domain controllers" title="Help: domain controllers"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
   <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button></form>

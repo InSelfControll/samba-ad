@@ -8,9 +8,11 @@ pub mod auth;
 pub mod cmd;
 pub mod config;
 pub mod dcs;
+pub mod docs;
 pub mod errors;
 pub mod files;
 pub mod jobs;
+pub mod media;
 pub mod onboard;
 pub mod ops;
 pub mod ssh;
@@ -69,7 +71,7 @@ async fn security_headers(
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
     h.insert(
         "content-security-policy",
-        HeaderValue::from_static("default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; frame-ancestors 'none'"),
+        HeaderValue::from_static("default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'"),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
@@ -119,6 +121,8 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         config.dcs.join(","),
         config.inventory_dir().display()
     );
+    // render the in-app documentation once, so a broken page fails at start-up
+    tracing::info!("help: {} pages rendered", docs::all().len());
     let state: SharedState = Arc::new(AppState::new(config)?);
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
     axum_server::bind_rustls(bind, tls)
