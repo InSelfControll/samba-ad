@@ -103,6 +103,11 @@ pub struct Config {
     /// Git author for policy/inventory commits.
     #[arg(long, env = "ADCTL_GIT_EMAIL", default_value = "adctl@localhost")]
     pub git_email: String,
+
+    /// SSH_ASKPASS helper used for one-time password logins when onboarding
+    /// a machine. Default: <repo_root>/admin/deploy/askpass-file
+    #[arg(long, env = "ADCTL_ASKPASS")]
+    pub askpass: Option<PathBuf>,
 }
 
 impl Config {
@@ -111,11 +116,18 @@ impl Config {
         if self.state_dir.is_none() {
             self.state_dir = Some(self.repo_root.join("admin/state"));
         }
+        if self.askpass.is_none() {
+            self.askpass = Some(self.repo_root.join("admin/deploy/askpass-file"));
+        }
         Ok(self)
     }
 
     pub fn state_dir(&self) -> &Path {
         self.state_dir.as_deref().expect("normalized")
+    }
+
+    pub fn askpass(&self) -> &Path {
+        self.askpass.as_deref().expect("normalized")
     }
 
     pub fn inventory_dir(&self) -> PathBuf {

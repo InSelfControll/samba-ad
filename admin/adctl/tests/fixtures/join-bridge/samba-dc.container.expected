@@ -1,0 +1,53 @@
+# Managed by adctl install; re-run `adctl install` instead of editing
+# Normal START of an already provisioned/joined DC. This unit never provisions:
+# first-time creation is podman/dc-provision.sh (explicit, one-shot).
+[Unit]
+Description=Samba AD DC dc2.corp.example.org
+Documentation=file:///usr/share/doc/samba-dc
+Wants=network-online.target
+After=network-online.target
+# Refuse to start on empty volumes (defence in depth; the entrypoint also refuses).
+ConditionPathExists=/data/dc/state/private/sam.ldb
+ConditionPathExists=/data/dc/etc/smb.conf
+# Intentionally NO dependency on anything that authenticates against AD.
+
+[Container]
+ContainerName=samba-dc
+Image=registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r1@sha256:feedface
+Pull=never
+Exec=run
+HostName=dc2.corp.example.org
+Network=samba-dc.network
+IP=10.1.0.11
+DNS=10.1.0.11
+DNS=10.1.0.10
+DNSSearch=corp.example.org
+# Minimum privileges (docs/privileges.md): default set minus SETFCAP/MKNOD/
+# NET_RAW, plus SYS_ADMIN for security.NTACL xattrs on SYSVOL. No SYS_TIME.
+DropCapability=ALL
+AddCapability=CHOWN DAC_OVERRIDE FOWNER FSETID KILL SETGID SETUID SETPCAP NET_BIND_SERVICE SYS_CHROOT SYS_ADMIN
+NoNewPrivileges=true
+Volume=/data/dc/state:/var/lib/samba:Z
+Volume=/data/dc/etc:/etc/samba:Z
+Volume=/data/dc/backup:/backup:Z
+Environment=NTP_ENABLE=1
+Environment="NTP_ALLOW=10.1.0.0/16"
+Environment="NTP_SERVERS=10.1.0.1 time.example.org"
+# Readiness only: failures are reported, never acted on (no restart loops
+# while the DC recovers, replicates or rebuilds indexes).
+HealthCmd=/usr/local/sbin/dc-health
+HealthInterval=30s
+HealthTimeout=15s
+HealthStartPeriod=180s
+HealthRetries=3
+HealthOnFailure=none
+StopTimeout=60
+LogDriver=journald
+
+[Service]
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

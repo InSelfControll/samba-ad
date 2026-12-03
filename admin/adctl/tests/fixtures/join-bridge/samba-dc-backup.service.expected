@@ -1,0 +1,12 @@
+# Managed by adctl install; re-run `adctl install` instead of editing
+[Unit]
+Description=Samba AD domain backup (offline-consistent), encrypt, copy off-host
+Requires=samba-dc.service
+After=samba-dc.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/samba-dc/backup.env
+ExecStart=/usr/local/sbin/samba-dc-backup
+Nice=10
+IOSchedulingClass=idle

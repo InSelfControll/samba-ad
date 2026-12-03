@@ -1,0 +1,15 @@
+# Managed by adctl install; re-run `adctl install` instead of editing
+# Dedicated LAN address for the DC via macvlan: clients reach the DC directly
+# by its own IP (no NAT, no port publishing, no load balancer).
+# NOTE: macvlan isolates the Podman host itself from the DC IP. The host does
+# not need to reach it (backups use `podman exec`); see docs/deployment-podman.md
+# for an optional macvlan shim. dc_network_driver=bridge exists for isolated
+# test hosts only (adctl install --network-driver bridge).
+[Network]
+NetworkName=samba-dc-lan
+Driver=macvlan
+Options=parent=eth0
+Subnet=192.0.2.0/24
+Gateway=192.0.2.1
+IPRange=192.0.2.10/32
+DisableDNS=true

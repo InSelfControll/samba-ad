@@ -94,7 +94,8 @@ pub struct Ssh {
 
 impl Ssh {
     /// Generate adctl's key on first start; create the known_hosts file.
-    pub fn ensure(state_dir: &Path, repo_root: &Path) -> std::io::Result<Self> {
+    /// `askpass` is the SSH_ASKPASS helper (see `Config::askpass`).
+    pub fn ensure(state_dir: &Path, askpass: &Path) -> std::io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         let dir = state_dir.join("ssh");
         std::fs::create_dir_all(&dir)?;
@@ -123,7 +124,7 @@ impl Ssh {
             std::fs::write(&known_hosts, "")?;
         }
         std::fs::set_permissions(&known_hosts, std::fs::Permissions::from_mode(0o600))?;
-        let askpass = repo_root.join("admin/deploy/askpass-file");
+        let askpass = askpass.to_path_buf();
         if !askpass.exists() {
             return Err(std::io::Error::other(format!(
                 "{} missing",

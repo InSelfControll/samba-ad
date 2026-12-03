@@ -1,0 +1,31 @@
+[package]
+name = "adctl"
+description = "One-command installer and operator CLI for the Samba AD stack (DC Quadlets + adctl web admin)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "adctl"
+path = "src/main.rs"
+
+[dependencies]
+adctl-core = { path = "../adctl-core" }
+adctl-server = { path = "../adctl-server" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+minijinja = { version = "2", features = ["loader"] }
+rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+rpassword = "7"
+anyhow = "1"
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+hex = "0.4"
+getrandom = "0.3"
+tempfile = "3"
+
+[dev-dependencies]
+serde_yaml = { workspace = true }

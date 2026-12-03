@@ -33,7 +33,7 @@ impl AppState {
             rate: RateLimiter::new(config.login_max_failures, Duration::from_secs(300)),
             audit: AuditLog::new(state_dir.join("audit.jsonl")),
             jobs: Arc::new(JobRunner::new(state_dir.join("jobs"))?),
-            ssh: Ssh::ensure(&state_dir, &config.repo_root)?,
+            ssh: Ssh::ensure(&state_dir, config.askpass())?,
             onboard: OnboardStore::default(),
             files_lock: tokio::sync::Mutex::new(()),
             config,

@@ -3,11 +3,14 @@
 # by its own IP (no NAT, no port publishing, no load balancer).
 # NOTE: macvlan isolates the Podman host itself from the DC IP. The host does
 # not need to reach it (backups use `podman exec`); see docs/deployment-podman.md
-# for an optional macvlan shim.
+# for an optional macvlan shim. dc_network_driver=bridge exists for isolated
+# test hosts only (adctl install --network-driver bridge).
 [Network]
 NetworkName=samba-dc-lan
-Driver=macvlan
+Driver={{ dc_network_driver | default('macvlan') }}
+{% if dc_network_driver | default('macvlan') == 'macvlan' %}
 Options=parent={{ dc_parent_iface }}
+{% endif %}
 Subnet={{ dc_lan_subnet }}
 Gateway={{ dc_lan_gateway }}
 IPRange={{ dc_host_ip }}/32

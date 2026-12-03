@@ -24,6 +24,7 @@ get which sudo commands, and which groups own or can access which directories.
 | `ansible/` | roles `samba_dc_podman`, `ad_client_join`, `sssd_client`, `access_policy`, `local_breakglass`; example + lab inventories; the access-policy data model |
 | `nixos/` | native NixOS client module + evaluation test |
 | `k8s/` | Kustomize base + one overlay per DC identity + provisioning Jobs |
+| `admin/` | `adctl` installer/operator CLI, `adctl-server` web admin + API, `adctl-core` shared logic |
 | `tests/` | Podman lab, acceptance suite, isolated restore test, results |
 | `docs/` | architecture, runbooks, procedures |
 
@@ -44,6 +45,30 @@ get which sudo commands, and which groups own or can access which directories.
 13. [Kubernetes](docs/kubernetes.md)
 14. [Migration runbook](docs/migration-runbook.md) and [rollback runbook](docs/rollback-runbook.md)
 15. [Acceptance test results](docs/acceptance-results.md)
+16. [Installer: `adctl install`](docs/installer.md) and [web admin](docs/admin-app.md)
+
+## Quick start (one host, one command)
+
+`adctl` is a single binary that embeds the image recipe, the Quadlet templates,
+the admin scripts and the Ansible tree, and installs the whole stack on a fresh
+rootful Podman host (RHEL or Debian family). Details: [docs/installer.md](docs/installer.md).
+
+```bash
+cd admin && cargo build --release && cd ..
+sudo admin/target/release/adctl install          # asks realm, NetBIOS, DC IP, interface, ... and the passwords (no echo)
+# or unattended:
+admin/target/release/adctl answers-example > dc1.toml   # edit it
+sudo admin/target/release/adctl install --answers-file dc1.toml --admin-password-file /root/admin.pw --user-password-file /root/alice.pw
+sudo adctl status
+sudo adctl install --join --join-server dc1.ad.example.com ...   # additional DC on another host
+sudo adctl uninstall             # removes units/web admin/venv, KEEPS /srv/samba-dc
+```
+
+The result: `samba-dc.service` (Quadlet, image pinned by digest), a provisioned
+domain under `/srv/samba-dc`, the identity model seeded (`adposix` range,
+`linux-users`, `linux-identity-admins/viewers`, delegated join account), an
+Ansible venv + inventory under `/opt/adctl` and `/var/lib/adctl`, and the web
+admin (`adctl serve`) at `https://<web_bind>/`.
 
 ## Quick start (lab)
 
