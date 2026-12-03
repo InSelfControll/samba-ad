@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block crumbs %}<li aria-current="page">Dashboard</li>{% endblock %}
+{% block heading %}Dashboard{% endblock %}
+{% block lede %}<p class="lede">Health of the domain and the Linux estate at a glance. Data is read live from the DCs and the inventory.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn" href="/servers/onboard"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add server</a>
+  <a class="btn btn-primary" href="/users#new-user"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user</a>
+  {% else %}
+  <button type="button" class="btn" disabled title="Read-only: viewers cannot add servers"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add server</button>
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot create users"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user</button>
+  {% endif %}
+{% endblock %}
+{% block content %}
+
+<section aria-labelledby="h-status" class="stack">
+  <h2 id="h-status" class="visually-hidden">Status</h2>
+  <div class="stats">
+    <a class="stat {% if dcs_healthy == dcs_total %}stat-ok{% else %}stat-danger{% endif %}" href="/dcs">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-dc"></use></svg>Domain controllers</span>
+      <span class="stat-value">{{ dcs_healthy }}<small>of {{ dcs_total }} healthy</small></span>
+      <span class="stat-foot">{% for dc in dcs %}{% if dc.healthy %}<span class="badge badge-ok">{{ dc.name }}</span>{% else %}<span class="badge badge-danger">{{ dc.name }}</span>{% endif %}{% endfor %}</span>
+    </a>
+    <a class="stat {% if let Some(ok) = repl_ok %}{% if ok %}stat-ok{% else %}stat-danger{% endif %}{% else %}stat-warn{% endif %}" href="/dcs">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Replication</span>
+      <span class="stat-value">{% if let Some(ok) = repl_ok %}{% if ok %}OK{% else %}Problems{% endif %}{% else %}Unknown{% endif %}</span>
+      <span class="stat-foot">{% if dcs_total > 1 %}{{ dcs_total }} DCs, <code>drs showrepl</code>{% else %}single DC{% endif %}</span>
+    </a>
+    <a class="stat {% if backup_stale %}stat-warn{% else %}stat-ok{% endif %}" href="/dcs">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-backup"></use></svg>Last backup</span>
+      <span class="stat-value">{{ backup_age }}</span>
+      <span class="stat-foot">{% if let Some(b) = backup %}<code>{{ b.file }}</code>{% else %}no bundle found{% endif %}</span>
+    </a>
+    <a class="stat stat-info" href="/users">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-users"></use></svg>Users</span>
+      <span class="stat-value">{{ users_total }}{% if users_disabled > 0 %}<small>{{ users_disabled }} disabled</small>{% endif %}</span>
+      <span class="stat-foot">POSIX-enabled accounts</span>
+    </a>
+    <a class="stat stat-info" href="/groups">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-group"></use></svg>Groups</span>
+      <span class="stat-value">{{ groups_total }}</span>
+      <span class="stat-foot">POSIX-enabled groups</span>
+    </a>
+    <a class="stat {% if hosts_unreachable > 0 %}stat-danger{% else if hosts_other > 0 %}stat-warn{% else %}stat-ok{% endif %}" href="/servers">
+      <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-server"></use></svg>Servers</span>
+      <span class="stat-value">{{ hosts_joined }}<small>of {{ hosts_total }} joined</small></span>
+      <span class="stat-foot">{% if hosts_unreachable > 0 %}<span class="badge badge-danger">{{ hosts_unreachable }} unreachable</span>{% endif %}{% if hosts_other > 0 %}<span class="badge badge-warn">{{ hosts_other }} not joined / unknown</span>{% endif %}{% if hosts_unreachable == 0 && hosts_other == 0 %}all managed hosts joined{% endif %}</span>
+    </a>
+  </div>
+</section>
+
+<div class="dash-grid">
+  <section class="card card-flush" aria-labelledby="h-jobs">
+    <div class="card-head"><h2 id="h-jobs"><svg class="icon" aria-hidden="true"><use href="#i-jobs"></use></svg>Recent jobs</h2><a class="btn btn-ghost btn-sm" href="/jobs">All jobs<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+    {% if recent_jobs.is_empty() %}
+    <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg><strong>No jobs yet</strong>Policy previews, applies, joins and backups show up here.</div>
+    {% else %}
+    <ul class="list">
+      {% for j in recent_jobs %}
+      <li>
+        <div class="grow">
+          <a href="/jobs/{{ j.id }}"><strong>{{ j.title }}</strong></a>
+          <div class="muted small">{{ j.started_by }} · {{ j.target }} · {{ j.duration }}</div>
+        </div>
+        <span class="badge {{ j.status_class }}">{{ j.status_label }}</span>
+        <span class="when">{{ j.started_short }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <section class="card card-flush" aria-labelledby="h-audit">
+    <div class="card-head"><h2 id="h-audit"><svg class="icon" aria-hidden="true"><use href="#i-audit"></use></svg>Recent activity</h2><a class="btn btn-ghost btn-sm" href="/audit">Audit log<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+    {% if recent_audit.is_empty() %}
+    <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg><strong>Nothing recorded yet</strong></div>
+    {% else %}
+    <ul class="list">
+      {% for e in recent_audit %}
+      <li>
+        <div class="grow">
+          <strong>{{ e.user }}</strong> <code>{{ e.action }}</code>{% if !e.target.is_empty() %} <span class="muted">{{ e.target }}</span>{% endif %}
+          {% if e.result != "ok" %}<span class="badge badge-danger">{{ e.result }}</span>{% endif %}
+        </div>
+        <span class="when">{{ e.ts.format("%H:%M:%S") }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</div>
+
+{% if !fsmo.is_empty() %}
+<section class="card" aria-labelledby="h-fsmo">
+  <div class="card-head"><h2 id="h-fsmo">FSMO roles</h2><span class="muted small">read from the PDC emulator</span></div>
+  <dl class="kv">
+    {% for (role, dc) in fsmo %}<dt>{{ role }}</dt><dd><strong>{{ dc }}</strong></dd>{% endfor %}
+  </dl>
+</section>
+{% endif %}
+{% endblock %}

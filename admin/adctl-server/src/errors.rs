@@ -54,6 +54,7 @@ impl AppError {
     }
 
     pub fn into_html_response(self) -> Response {
+        use askama::Template;
         let status = self.status();
         if status.is_server_error() {
             tracing::error!("{self}");
@@ -61,17 +62,13 @@ impl AppError {
         if matches!(self, AppError::Unauthorized) {
             return Redirect::to("/login").into_response();
         }
-        let body = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>adctl: {}</title>\
-             <link rel=\"stylesheet\" href=\"/static/style.css\"></head><body class=\"error\">\
-             <main class=\"card\"><h1>{}</h1><p>{}</p><p><a href=\"javascript:history.back()\">Back</a> \
-             &middot; <a href=\"/\">Home</a></p></main></body></html>",
-            status.as_u16(),
-            status.canonical_reason().unwrap_or("Error"),
-            askama::filters::escape(self.to_string(), askama::filters::Html)
-                .map(|e| e.to_string())
-                .unwrap_or_default()
-        );
+        let body = ErrorTpl {
+            status: status.as_u16(),
+            reason: status.canonical_reason().unwrap_or("Error"),
+            message: self.to_string(),
+        }
+        .render()
+        .unwrap_or_else(|_| format!("{} {}", status.as_u16(), self));
         (
             status,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -129,3 +126,11 @@ impl IntoResponse for ApiErr {
 
 pub type HtmlResult<T> = Result<T, AppError>;
 pub type ApiResult<T> = Result<T, ApiErr>;
+
+#[derive(askama::Template)]
+#[template(path = "error.html")]
+struct ErrorTpl<'a> {
+    status: u16,
+    reason: &'a str,
+    message: String,
+}

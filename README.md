@@ -95,3 +95,30 @@ for o in base dc1 dc2; do .venv/bin/python k8s/render.py k8s/$o; done > /tmp/k8s
 podman run --rm -v $PWD/nixos:/src:ro,Z docker.io/nixos/nix nix-instantiate -E \
   '(import /src/test/eval.nix { nixpkgs = builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/nixos-25.11.tar.gz"; }).system'
 ```
+
+## Roadmap
+
+Planned, **not started** (nothing in this repository targets these platforms yet):
+
+- **macOS clients** (Ansible role `macos_client`, same `access_policy` data model):
+  - Bind with `dsconfigad` using the AD POSIX attributes instead of generated
+    IDs: `-uid uidNumber -gid gidNumber -ggid gidNumber`, so UID/GID values match
+    Linux (`ldap_id_mapping = false` equivalent).
+  - Login policy: populate the SACL groups `com.apple.access_ssh` and
+    `com.apple.access_loginwindow` from `access_policy.login_groups` (nested AD
+    groups, `dseditgroup`), the macOS counterpart of `simple_allow_groups`.
+  - Sudo: `/etc/sudoers.d/50-ad-access-policy` rendered from the same sudo rules
+    (validated with `visudo -cf`; command paths differ from Linux).
+  - Directories: `chmod +a` inheritable ACL entries (`file_inherit,directory_inherit`)
+    instead of POSIX default ACLs; owner/group/mode as on Linux, never recursive.
+  - Mobile accounts (`-mobile enable -mobileconfirm disable`) for cached offline
+    logins, with the same disabled-account-while-offline caveat as SSSD.
+  - Onboarding: OS detection in `adctl` (Darwin vs Linux) chooses the role and
+    skips Podman/SSSD probes.
+  - Caveat: the Ansible target needs Python; on macOS that means the Xcode
+    Command Line Tools (or a Homebrew/MacPorts Python) on every Mac before the
+    first run.
+  - Login messages: macOS has no SSSD; the SSH text would come from a PAM
+    `pam_echo`-style step or `sshd` configuration and needs its own measurement.
+- **FreeBSD clients**: possible later (`sssd` from ports, `pam_sss`, `nsswitch.conf`,
+  ZFS/UFS NFSv4 ACLs instead of POSIX ACLs); not evaluated.

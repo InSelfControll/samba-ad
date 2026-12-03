@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+# PAM messages (disabled/expired AD account, docs/linux-clients.md#login-messages)
+# reach the SSH client only over keyboard-interactive authentication. sshd keeps
+# the FIRST value of an option, and this directory is included before the main
+# file, so this drop-in must sort before 50-redhat.conf (which sets
+# ChallengeResponseAuthentication no). Password and public-key authentication
+# are untouched.
+KbdInteractiveAuthentication yes
+UsePAM yes

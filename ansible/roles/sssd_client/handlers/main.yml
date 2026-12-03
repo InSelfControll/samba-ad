@@ -2,3 +2,8 @@
   ansible.builtin.service:
     name: sssd
     state: restarted
+
+- name: Reload sshd
+  ansible.builtin.service:
+    name: "{{ sshd_service_name }}"
+    state: reloaded

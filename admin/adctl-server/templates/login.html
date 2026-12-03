@@ -1,22 +1,47 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="no-js">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Log in · adctl</title>
+<meta name="color-scheme" content="light dark">
+<title>Sign in · adctl</title>
+<script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body class="login">
-<main class="card">
-  <h1>adctl</h1>
-  <p class="muted">Sign in with your AD account. Only members of the identity admin or viewer groups may continue.</p>
-  {% if let Some(e) = error %}<div class="flash err">{{ e }}</div>{% endif %}
+<body class="standalone">
+{% include "partials/icons.html" %}
+<button type="button" class="btn btn-ghost btn-icon theme-toggle" aria-label="Switch theme" aria-pressed="false">
+  <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+  <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+</button>
+<main class="card auth-card" id="main">
+  <div class="auth-head">
+    <span class="brand-mark"><svg aria-hidden="true" class="icon"><use href="#i-logo"></use></svg></span>
+    <div>
+      <h1>Sign in to adctl</h1>
+      <p>Identity &amp; Access for Samba AD</p>
+    </div>
+  </div>
+  {% if let Some(e) = error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}
   <form method="post" action="/login" autocomplete="off">
     <input type="hidden" name="login_csrf" value="{{ login_csrf }}">
-    <label>Username <input name="username" required autofocus pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32"></label>
-    <label>Password <input name="password" type="password" required></label>
-    <button type="submit">Log in</button>
+    <div class="field">
+      <label for="username">Username</label>
+      <input id="username" name="username" required autofocus autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text" pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="alice" aria-describedby="username-help username-error">
+      <span class="help" id="username-help">Your AD account name, lower case.</span>
+      <span class="error" id="username-error">Letters, digits, <code>_ . -</code>; up to 32 characters.</span>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password">
+    </div>
+    <button type="submit" class="btn btn-primary btn-block"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>Sign in</button>
   </form>
+  <div class="auth-foot">
+    <span>Only members of the identity admin or viewer groups can sign in.</span>
+    <span>Sessions expire after 30 minutes of inactivity.</span>
+  </div>
 </main>
+<script src="/static/app.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,32 @@
+# {{ ansible_managed }}
+# Copy of the stock "sss" profile (sssd-common) with one addition: when
+# pam_sss denies with PAM_PERM_DENIED -- an AD account that is disabled or
+# locked out (KDC: CLIENT_REVOKED) -- pam_echo prints {{ sssd_login_message_file }}.
+# Every other result jumps over pam_echo (default=1) to pam_deny as before, so
+# the authentication decision is unchanged. Enabled instead of "sss"
+# (Conflicts), both via pam-auth-update. docs/linux-clients.md#login-messages
+Name: SSS authentication with AD login messages
+Default: yes
+Priority: 128
+Conflicts: sss
+
+Auth-Type: Primary
+Auth:
+	[success=end perm_denied=ok default=1]	pam_sss.so use_first_pass
+	[default=ignore]	pam_echo.so file={{ sssd_login_message_file }}
+Auth-Initial:
+	[success=end perm_denied=ok default=1]	pam_sss.so forward_pass
+	[default=ignore]	pam_echo.so file={{ sssd_login_message_file }}
+Account-Type: Additional
+Account:
+	sufficient			pam_localuser.so
+	[default=bad success=ok user_unknown=ignore]	pam_sss.so
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional			pam_sss.so
+Password-Type: Primary
+Password:
+	sufficient			pam_sss.so use_authtok
+Password-Initial:
+	sufficient			pam_sss.so

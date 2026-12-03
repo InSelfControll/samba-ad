@@ -53,3 +53,11 @@ filter_groups = root, wheel, sudo, adm, {{ breakglass_user | default('breakglass
 offline_credentials_expiration = {{ sssd_offline_credentials_days }}
 offline_failed_login_attempts = {{ sssd_offline_failed_login_attempts }}
 offline_failed_login_delay = {{ sssd_offline_failed_login_delay }}
+# Account-state messages (docs/linux-clients.md#login-messages), from the
+# inventory's login_messages. SSSD prints pam_account_expired_message for an
+# AD account past accountExpires (KDC: NAME_EXP) to the sshd service.
+# pam_account_locked_message is only emitted by the LDAP *auth* provider's
+# ppolicy lockout; an AD account that is disabled (KDC: CLIENT_REVOKED) gets a
+# bare PAM_PERM_DENIED, so the PAM stack prints the disabled text with pam_echo.
+pam_account_expired_message = {{ login_messages_effective.expired | trim }}
+pam_account_locked_message = {{ login_message_disabled_effective | trim }}

@@ -49,6 +49,32 @@ ssh_as() {
       $user@$host '$*' < /root/pw/$user" 2>&1
 }
 
+# ssh_kbd ORIGIN USER TARGET CMD... — like ssh_as but keyboard-interactive only,
+# the one SSH method that carries PAM text (disabled/expired messages) to the
+# client, and NOT quiet: the OpenSSH client prints keyboard-interactive
+# instructions only at LogLevel INFO or above. stderr is captured with stdout.
+ssh_kbd() {
+  local origin=$1 user=$2 target=$3; shift 3
+  local host=$target; [[ $target == *.* ]] || host=$target.$DOMAIN
+  podman exec -e PWFILE=/root/pw/$user -e SSH_ASKPASS=/usr/local/bin/askpass-file \
+    -e SSH_ASKPASS_REQUIRE=force -e DISPLAY=none "$origin" \
+    sh -c "setsid -w ssh -o LogLevel=INFO -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o PubkeyAuthentication=no -o GSSAPIAuthentication=no -o NumberOfPasswordPrompts=1 \
+      -o ConnectTimeout=10 -o PreferredAuthentications=keyboard-interactive \
+      $user@$host '$*' < /root/pw/$user" 2>&1 | grep -v '^Warning: Permanently added'
+}
+
+# wait_uac USER VALUE — adposix writes on dc1; a client bound to dc2 sees the
+# change only after DRS replication (seconds). Poll dc2's directory.
+wait_uac() {
+  podman container exists dc2 || return 0
+  for _ in $(seq 1 30); do
+    [[ $(DC=dc2 dc_exec sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=$1)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'") == "$2" ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+
 dc_stop() { if systemctl cat "adlab-$1.service" >/dev/null 2>&1; then systemctl stop "adlab-$1.service"; else podman stop -t 20 "$1" >/dev/null; fi; }
 dc_start() { if systemctl cat "adlab-$1.service" >/dev/null 2>&1; then systemctl start "adlab-$1.service"; else podman start "$1" >/dev/null; fi; }
 dc_exec() { podman exec "${DC:-dc1}" "$@"; }
@@ -264,7 +290,10 @@ t_revocation() {
 
 t_disabled_online() {
   begin B07 "Disabled account is denied while DCs are reachable"
+  local uac0; uac0=$(dc_exec sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=dave)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'")
   adposix user disable dave >/dev/null
+  # the client's KDC may be dc2: wait for DRS replication of the change (lab race, see docs/linux-clients.md#login-messages)
+  local t0=$SECONDS; wait_uac dave $((uac0 | 2)) && ev "dc2 replicated the disable after $((SECONDS - t0))s" || ev "warning: dc2 did not replicate the disable within 60s"
   local r; r=$(ssh_as client1 dave client3 'echo LOGIN-OK'); ev "dave after disable: ${r:-<no output>}"
   [[ $r != *LOGIN-OK* ]] && pass || fail
   adposix user enable dave >/dev/null
@@ -323,6 +352,35 @@ t_audit() {
     | podman exec -i dc1 ldbmodify -H /var/lib/samba/private/sam.ldb >/dev/null
   ev "restored: $(podman exec client1 sh -c 'sss_cache -u erin; id -u erin')"
   (( ok )) && pass || fail
+}
+
+t_login_messages() {
+  begin B11 "Disabled account: configured message on the terminal (keyboard-interactive), on both distros"
+  local ok=1 r msg
+  # the configured text, from the single data model (lab inventory -> example file)
+  msg=$("$ROOT/.venv/bin/python" -I -c 'import sys, yaml; m = yaml.safe_load(open(sys.argv[1]))["login_messages"]; print(m["disabled"] if m.get("reveal_before_password", True) else m["refused"])' \
+        "$ROOT/ansible/inventories/lab/group_vars/all/login_messages.yml")
+  ev "configured text: $msg"
+  for c in client1 client2 client3; do ev "$c sshd: $(podman exec $c sh -c 'sshd -T | grep -E "^(kbdinteractiveauthentication|passwordauthentication) "' | tr '\n' ' ')"; done
+  local uac0; uac0=$(dc_exec sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=dave)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'")
+  adposix user disable dave >/dev/null
+  wait_uac dave $((uac0 | 2)) || ev "warning: dc2 has not replicated the disable yet"
+  # dave is in linux-login-all: allowed on client3 (Rocky 9, staging) and client2 (Debian 13)
+  r=$(ssh_kbd client1 dave client3 'echo LOGIN-OK'); ev "Rocky 9  disabled dave: $(echo "$r" | grep -v '^$' | tr '\n' '|')"
+  [[ $r == *"$msg"* && $r != *LOGIN-OK* ]] || ok=0
+  r=$(ssh_kbd client3 dave client2 'echo LOGIN-OK'); ev "Debian 13 disabled dave: $(echo "$r" | grep -v '^$' | tr '\n' '|')"
+  [[ $r == *"$msg"* && $r != *LOGIN-OK* ]] || ok=0
+  adposix user enable dave >/dev/null
+  wait_uac dave "$uac0" || ev "warning: dc2 has not replicated the enable yet"
+  # no message for an enabled user outside the login groups, nor for an unknown user
+  r=$(ssh_kbd client3 erin client2 'echo LOGIN-OK'); ev "Debian 13 erin (no login group): $(echo "$r" | grep -v '^$' | tr '\n' '|')"
+  [[ $r != *"$msg"* && $r != *LOGIN-OK* ]] || ok=0
+  r=$(ssh_kbd client1 erin client3 'echo LOGIN-OK'); ev "Rocky 9  erin (no login group): $(echo "$r" | grep -v '^$' | tr '\n' '|')"
+  [[ $r != *"$msg"* && $r != *LOGIN-OK* ]] || ok=0
+  r=$(ssh_kbd client1 dave client3 'echo LOGIN-OK'); ev "Rocky 9  dave re-enabled: $(echo "$r" | tail -1)"
+  [[ $r == *LOGIN-OK* ]] || ok=0
+  ev "password auth path unchanged: $(ssh_as client1 dave client3 'echo LOGIN-OK' | tail -1)"
+  (( ok )) && pass "configured text shown on Rocky 9 and Debian 13; absent for erin; dave re-enabled" || fail
 }
 
 t_windows() {
@@ -429,7 +487,7 @@ report "Scope: ${1:-all}"
 
 PHASE=${1:-all}; shift || true
 A=(t_image_pinned t_privileges t_dns_srv t_password_hygiene t_linux_join t_dyndns t_no_reprovision t_container_recreate t_windows)
-B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent)
+B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages)
 C=(t_replication t_sysvol t_dc_failover t_backup_restore)
 case $PHASE in
   phaseA) T=("${A[@]}") ;; phaseB) T=("${B[@]}") ;; phaseC) T=("${C[@]}") ;;

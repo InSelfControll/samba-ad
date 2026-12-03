@@ -88,7 +88,7 @@ grep -q 'adctl_login' "$TMP/cj-form" && [[ -n $LOGIN_TOKEN ]] && ok "login page 
 tr -d '\r\n' < "$STATE/user_alice" | curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode "username=alice" --data-urlencode "password@-" --data-urlencode "login_csrf=deadbeef" "$BASE/login" > "$TMP/form"
 grep -q '^303 .*/login?err=' "$TMP/form" && ok "HTML form login with a wrong login token -> refused" || fail "form login wrong token: $(cat "$TMP/form")"
 tr -d '\r\n' < "$STATE/user_alice" | curl -sk -b "$TMP/cj-form" -c "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}\n' --data-urlencode "username=alice" --data-urlencode "password@-" --data-urlencode "login_csrf=$LOGIN_TOKEN" "$BASE/login" > "$TMP/form"
-grep -q '^303 .*/users$' "$TMP/form" && ok "HTML form login with the token redirects to /users" || fail "HTML form login: $(cat "$TMP/form")"
+grep -q '^303 .*:8443/$' "$TMP/form" && ok "HTML form login with the token redirects to the dashboard (/)" || fail "HTML form login: $(cat "$TMP/form")"
 # the JSON API login is CSRF-safe by content type: a form body is not accepted
 code=$(tr -d '\r\n' < "$STATE/user_alice" | curl -sk -o /dev/null -w '%{http_code}' --data-urlencode "username=alice" --data-urlencode "password@-" "$BASE/api/v1/login"); [[ $code == 415 ]] && ok "API login with a form body -> 415 (JSON only)" || fail "API login form body -> $code"
 FORM_CSRF=$(curl -sk -b "$TMP/cj-form" "$BASE/api/v1/me" | jq_ 'd["csrf_token"]')

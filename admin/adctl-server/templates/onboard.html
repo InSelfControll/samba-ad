@@ -1,60 +1,85 @@
 {% extends "base.html" %}
 {% block title %}Onboard {{ o.name }}{% endblock %}
+{% block crumbs %}<li><a href="/servers">Servers</a></li><li><a href="/servers/onboard">Add machine</a></li><li aria-current="page">{{ o.name }}</li>{% endblock %}
+{% block heading %}{{ o.name }} <span class="badge {{ state_class }}">{{ state_label }}</span>{% endblock %}
+{% block lede %}
+<div class="meta lede">
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-server"></use></svg><code>{{ o.user }}@{{ o.address }}:{{ o.port }}</code></span>
+  <span>auth: {% match o.auth %}{% when SshAuth::Key %}SSH key{% when SshAuth::Password %}one-time password{% endmatch %}</span>
+  <span>groups: {{ o.groups.join(", ") }}</span>
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"></use></svg>started {{ o.created_at.format("%H:%M:%S") }} UTC by {{ o.started_by }}</span>
+</div>
+{% endblock %}
+{% block actions %}<a class="btn" href="/servers">Back to servers</a>{% endblock %}
 {% block content %}
-<h1>Onboard {{ o.name }} <span class="badge {% match o.state %}{% when OnboardState::Ready %}ok{% when OnboardState::Failed %}err{% when OnboardState::Joining %}ok{% else %}warn{% endmatch %}">{{ o.state|fmt("{:?}") }}</span></h1>
-<p class="muted">{{ o.user }}@{{ o.address }}:{{ o.port }} · auth {{ o.auth|fmt("{:?}") }} · groups {{ o.groups.join(", ") }} · started {{ o.created_at.format("%H:%M:%S UTC") }} by {{ o.started_by }}</p>
-{% if let Some(e) = o.error %}<div class="flash err">{{ e }}</div>{% endif %}
+{% if let Some(e) = o.error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}
 
-<section class="panel">
-<h2>1. SSH host key {% if o.host_key_pinned %}<span class="badge ok">pinned</span>{% else %}<span class="badge warn">not yet trusted</span>{% endif %}</h2>
-<p class="muted">Compare with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on the machine before continuing (trust on first use).</p>
-<pre class="small">{% for f in o.fingerprints %}{{ f }}
+<ol class="stepper" aria-label="Onboarding steps">
+  <li class="step step-done"><span class="step-num" aria-hidden="true">1</span><span class="step-name">Scan</span><span>Host key read</span></li>
+  <li class="step {{ step2 }}"><span class="step-num" aria-hidden="true">2</span><span class="step-name">Confirm key</span><span>{% if o.host_key_pinned %}Fingerprint pinned{% else %}Compare the fingerprint{% endif %}</span></li>
+  <li class="step {{ step3 }}"><span class="step-num" aria-hidden="true">3</span><span class="step-name">Prepare</span><span>OS detection and preflight</span></li>
+  <li class="step {{ step4 }}"><span class="step-num" aria-hidden="true">4</span><span class="step-name">Join</span><span>Inventory and playbook</span></li>
+</ol>
+
+<section class="card" aria-labelledby="h-key">
+  <div class="card-head"><h2 id="h-key">Step 2 · SSH host key</h2>{% if o.host_key_pinned %}<span class="badge badge-ok">pinned</span>{% else %}<span class="badge badge-warn">not yet trusted</span>{% endif %}</div>
+  <p class="muted small">Trust on first use: compare with <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> on the machine before continuing.</p>
+  <pre class="fp">{% for f in o.fingerprints %}{{ f }}
 {% endfor %}</pre>
-{% if page.can_write && o.state == OnboardState::AwaitingConfirm %}
-<form method="post" action="/servers/onboard/{{ o.id }}/confirm">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}">
-  <button class="primary">Fingerprint is correct: pin it and prepare the machine</button>
-  <span class="muted small">(installs the key, detects the OS, installs python3/dig if missing, runs preflight; may take a minute)</span>
-</form>
-{% endif %}
+  {% if page.can_write && o.state == OnboardState::AwaitingConfirm %}
+  <form method="post" action="/servers/onboard/{{ o.id }}/confirm" class="form-actions">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Fingerprint is correct: pin it and prepare the machine</button>
+    <span class="muted small">Installs adctl's key, detects the OS, installs python3/dig if missing and runs preflight. May take a minute.</span>
+  </form>
+  {% endif %}
 </section>
 
 {% if let Some(os) = o.os %}
-<section class="panel">
-<h2>2. Operating system</h2>
-<table class="compact"><tbody>
-<tr><td>Distribution</td><td><strong>{{ os.pretty_name }}</strong> (ID {{ os.id }}, version {{ os.version }})</td></tr>
-<tr><td>Family / package manager</td><td>{{ os.family|fmt("{:?}") }} / {{ os.package_manager }}</td></tr>
-<tr><td>Hostname</td><td>{{ o.remote_hostname }}</td></tr>
-<tr><td>python3</td><td>{% if let Some(p) = o.python3 %}{% if p %}present{% else %}missing{% endif %}{% endif %}</td></tr>
-<tr><td>Privileges</td><td>{% if o.uses_sudo %}{{ o.user }} is not root: Ansible uses sudo (become) with the one-time password{% else %}root{% endif %}</td></tr>
-</tbody></table>
+<section class="card" aria-labelledby="h-os">
+  <div class="card-head"><h2 id="h-os">Step 3 · Operating system</h2></div>
+  <dl class="kv">
+    <dt>Distribution</dt><dd><strong>{{ os.pretty_name }}</strong> <span class="muted">(ID {{ os.id }}, version {{ os.version }})</span></dd>
+    <dt>Family / package manager</dt><dd>{{ os.family|fmt("{:?}") }} / <code>{{ os.package_manager }}</code></dd>
+    <dt>Hostname</dt><dd>{{ o.remote_hostname }}</dd>
+    <dt>python3</dt><dd>{% if let Some(p) = o.python3 %}{% if p %}<span class="badge badge-ok">present</span>{% else %}<span class="badge badge-warn">missing</span>{% endif %}{% endif %}</dd>
+    <dt>Privileges</dt><dd>{% if o.uses_sudo %}{{ o.user }} is not root: Ansible uses sudo (become) with the one-time password{% else %}root{% endif %}</dd>
+  </dl>
 </section>
 {% endif %}
 
 {% if !o.preflight.is_empty() %}
-<section class="panel">
-<h2>3. Preflight</h2>
-<table class="compact"><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
-{% for c in o.preflight %}<tr><td>{{ c.name }}</td><td>{% if c.ok %}<span class="badge ok">ok</span>{% else %}<span class="badge err">failed</span>{% endif %}</td><td>{{ c.detail }}</td></tr>{% endfor %}
-</tbody></table>
+<section class="card card-flush" aria-labelledby="h-pre">
+  <div class="card-head"><h2 id="h-pre">Preflight checks</h2></div>
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Detail</th></tr></thead>
+    <tbody>
+    {% for c in o.preflight %}<tr><td class="row-title" data-label="Check">{{ c.name }}</td><td data-label="Result">{% if c.ok %}<span class="badge badge-ok">ok</span>{% else %}<span class="badge badge-danger">failed</span>{% endif %}</td><td data-label="Detail" class="muted small">{{ c.detail }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
 </section>
 {% endif %}
 
 {% if page.can_write && o.state == OnboardState::Ready %}
-<section class="panel">
-<h2>4. Join</h2>
-<p>Adds <strong>{{ o.name }}</strong> to <code>hosts.yml</code> ({{ o.groups.join(", ") }}) with its SSH connection variables, runs the client playbook <code>--limit {{ o.name }}</code> (join, SSSD, access policy) and commits the inventory.</p>
-<form method="post" action="/servers/onboard/{{ o.id }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="primary">Add to inventory and join</button></form>
+<section class="card" aria-labelledby="h-join">
+  <div class="card-head"><h2 id="h-join">Step 4 · Join</h2></div>
+  <p>Adds <strong>{{ o.name }}</strong> to <code>hosts.yml</code> ({{ o.groups.join(", ") }}) with its SSH connection variables, runs the client playbook <code>--limit {{ o.name }}</code> (join, SSSD, access policy) and commits the inventory.</p>
+  <form method="post" action="/servers/onboard/{{ o.id }}/join" class="form-actions"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Add to inventory and join</button></form>
 </section>
-{% endif %}
-{% if let Some(j) = o.job %}
-<section class="panel"><h2>Job</h2><p><a href="/jobs/{{ j.id }}">{{ j.title }}</a> — {{ j.status|fmt("{:?}") }}. The <a href="/servers">Servers</a> page shows the join state and effective policy once it finishes.</p></section>
 {% endif %}
 
-<section class="panel">
-<h2>Log</h2>
-<pre class="small">{% for l in o.log %}{{ l }}
-{% endfor %}</pre>
+{% if let Some(j) = o.job %}
+<section class="card" aria-labelledby="h-job">
+  <div class="card-head"><h2 id="h-job">Join job</h2></div>
+  <p><a href="/jobs/{{ j.id }}"><strong>{{ j.title }}</strong></a> — {{ j.status|fmt("{:?}") }}. The <a href="/servers">Servers</a> page shows the join state and effective policy once it finishes.</p>
 </section>
+{% endif %}
+
+<details class="disclosure" {% if o.state == OnboardState::Failed %}open{% endif %}>
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg>Onboarding log <span class="count">{{ o.log.len() }}</span><svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body"><pre class="log">{% for l in o.log %}{{ l }}
+{% endfor %}</pre></div>
+</details>
 {% endblock %}

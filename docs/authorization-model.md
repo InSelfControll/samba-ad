@@ -40,6 +40,35 @@ access_policy:
   - NixOS: `nixos/policy/<group>.json` via `playbooks/export-nixos-policy.yml`
     (same filter, so the same result)
 
+## Login messages (what a refused user sees)
+
+`ansible/inventories/<env>/group_vars/all/login_messages.yml` holds the text
+shown on the terminal when SSH refuses an AD account because of its **state**
+(disabled, expired). It is deliberately **not** part of `access_policy`:
+
+- It is not an access rule. Who may log in is still decided only by
+  `login_groups`; the message never changes a decision.
+- SSSD's `[pam]` section and the PAM stack are per host, not per group, so the
+  text is **global**. It is a plain Ansible variable, so ordinary inventory
+  precedence (`group_vars/<group>/login_messages.yml`) can still give a host
+  group its own text without touching the `effective_access_policy` filter,
+  whose Python and Rust ports therefore stay unchanged.
+- Derived artifacts (`sssd_client` role): `sssd.conf` `pam_account_expired_message`
+  / `pam_account_locked_message`, `/etc/security/ad-account-disabled.txt` printed
+  by `pam_echo`, and `/etc/ssh/sshd_config.d/40-ad-login-messages.conf`
+  (keyboard-interactive on). adctl shows the file read-only on the policy page.
+
+```yaml
+login_messages:
+  disabled: "Your account is disabled. Contact IT."
+  expired: "Your account has expired. Contact IT."
+  reveal_before_password: true     # false: show `refused` for disabled accounts
+  refused: "Login refused. Contact IT."
+```
+
+Measured behaviour and the enumeration trade-off:
+[linux-clients.md#login-messages](linux-clients.md#login-messages).
+
 ## Groups
 
 | AD group | Purpose |

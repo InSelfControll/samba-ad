@@ -11,6 +11,7 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
 
+use adctl_core::login_messages::LoginMessages;
 use adctl_core::policy::{DirectoryRule, EffectivePolicy, SudoRule};
 use adctl_core::*;
 
@@ -21,6 +22,7 @@ use crate::{ad, api, dcs, files, ops};
 
 const STYLE: &str = include_str!("../static/style.css");
 const APP_JS: &str = include_str!("../static/app.js");
+const THEME_JS: &str = include_str!("../static/theme.js");
 
 pub fn public_routes() -> Router<SharedState> {
     Router::new()
@@ -33,11 +35,15 @@ pub fn public_routes() -> Router<SharedState> {
             "/static/app.js",
             get(|| async { static_file("application/javascript; charset=utf-8", APP_JS) }),
         )
+        .route(
+            "/static/theme.js",
+            get(|| async { static_file("application/javascript; charset=utf-8", THEME_JS) }),
+        )
 }
 
 pub fn routes() -> Router<SharedState> {
     Router::new()
-        .route("/", get(|| async { Redirect::to("/users") }))
+        .route("/", get(dashboard_page))
         .route("/logout", post(logout))
         .route("/users", get(users_page).post(create_user))
         .route("/users/{name}/enable", post(enable_user))
@@ -92,6 +98,8 @@ fn static_file(ct: &'static str, body: &'static str) -> Response {
 #[derive(Debug, Clone, Default)]
 pub struct Page {
     pub username: String,
+    /// First character of the user name, for the avatar.
+    pub initial: String,
     pub role: String,
     pub can_write: bool,
     pub csrf: String,
@@ -111,6 +119,12 @@ pub struct Flash {
 fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Page {
     Page {
         username: user.username.clone(),
+        initial: user
+            .username
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default(),
         role: user.role.as_str().to_string(),
         can_write: user.role.can_write(),
         csrf: user.csrf.clone(),
@@ -158,6 +172,89 @@ fn job_redirect(r: Result<JobSummary, AppError>, back: &str) -> Response {
     match r {
         Ok(j) => Redirect::to(&format!("/jobs/{}", j.id)).into_response(),
         Err(e) => flash_redirect(back, Err(e)),
+    }
+}
+
+// ------------------------------------------------------------ display helpers --
+
+/// Badge label and class for a job status.
+fn job_status_view(status: JobStatus, exit_code: Option<i32>) -> (String, &'static str) {
+    match status {
+        JobStatus::Running => ("running".into(), "badge-warn"),
+        JobStatus::Succeeded => ("succeeded".into(), "badge-ok"),
+        JobStatus::Failed => (
+            match exit_code {
+                Some(c) => format!("failed ({c})"),
+                None => "failed".into(),
+            },
+            "badge-danger",
+        ),
+    }
+}
+
+/// Human duration between two instants (`3s`, `2m 05s`, `1h 12m`).
+fn duration_str(
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let secs = (end - start).num_seconds().max(0);
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Human age (`just now`, `12 min ago`, `3 h ago`, `2 days ago`).
+fn age_str(secs: i64) -> String {
+    match secs {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 172_800 => format!("{} h ago", s / 3600),
+        s => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// Row of the job list and the dashboard: a `JobSummary` with its display strings.
+pub struct JobRow {
+    pub id: String,
+    pub title: String,
+    pub target: String,
+    pub started_by: String,
+    pub started: String,
+    pub started_short: String,
+    pub duration: String,
+    pub status_label: String,
+    pub status_class: &'static str,
+}
+
+fn job_row(j: &JobSummary) -> JobRow {
+    let (status_label, status_class) = job_status_view(j.status, j.exit_code);
+    let end = j.finished_at.unwrap_or_else(chrono::Utc::now);
+    JobRow {
+        id: j.id.clone(),
+        title: j.title.clone(),
+        target: j.target.clone(),
+        started_by: j.started_by.clone(),
+        started: j.started_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        started_short: j.started_at.format("%m-%d %H:%M").to_string(),
+        duration: if j.status == JobStatus::Running {
+            format!("{} so far", duration_str(j.started_at, end))
+        } else {
+            duration_str(j.started_at, end)
+        },
+        status_label,
+        status_class,
+    }
+}
+
+fn join_class(join: &JoinState) -> &'static str {
+    match join {
+        JoinState::Joined | JoinState::DcHealthy => "badge-ok",
+        JoinState::NotJoined | JoinState::Unknown => "badge-warn",
+        JoinState::Unreachable | JoinState::DcUnhealthy => "badge-danger",
     }
 }
 
@@ -215,7 +312,7 @@ async fn login_submit(
     }
     match auth::login(&state, &form.username, &form.password, &ip).await {
         Ok(session) => {
-            let mut resp = Redirect::to("/users").into_response();
+            let mut resp = Redirect::to("/").into_response();
             resp.headers_mut().insert(
                 header::SET_COOKIE,
                 auth::set_cookie(&session.id, state.sessions.idle()),
@@ -249,6 +346,93 @@ async fn logout(
     resp.headers_mut()
         .insert(header::SET_COOKIE, auth::clear_cookie());
     resp
+}
+
+// ---------------------------------------------------------------- dashboard --
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardTpl {
+    page: Page,
+    users_total: usize,
+    users_disabled: usize,
+    groups_total: usize,
+    hosts_total: usize,
+    hosts_joined: usize,
+    hosts_unreachable: usize,
+    hosts_other: usize,
+    dcs: Vec<DcStatus>,
+    dcs_total: usize,
+    dcs_healthy: usize,
+    repl_ok: Option<bool>,
+    fsmo: Vec<(String, String)>,
+    backup: Option<BackupInfo>,
+    backup_age: String,
+    backup_stale: bool,
+    recent_jobs: Vec<JobRow>,
+    recent_audit: Vec<AuditEntry>,
+}
+
+async fn dashboard_page(
+    State(state): State<SharedState>,
+    Auth(user): Auth,
+    Query(f): Query<Flash>,
+) -> HtmlResult<Html<String>> {
+    let (_, inv) = files::load_inventory(&state)?;
+    let doc = files::load_policy(&state)?;
+    let policies = files::host_policies(&doc.policy, &inv);
+    let (dir, statuses, overview) = futures::join!(
+        ad::list(&state),
+        dcs::host_statuses(&state, &inv.hosts, &policies),
+        dcs::overview(&state)
+    );
+    let dir = dir?;
+    let clients: Vec<_> = statuses
+        .iter()
+        .filter(|s| !matches!(s.join, JoinState::DcHealthy | JoinState::DcUnhealthy))
+        .collect();
+    let hosts_joined = clients
+        .iter()
+        .filter(|s| s.join == JoinState::Joined)
+        .count();
+    let hosts_unreachable = clients
+        .iter()
+        .filter(|s| s.join == JoinState::Unreachable)
+        .count();
+    let dcs_healthy = overview.dcs.iter().filter(|d| d.healthy).count();
+    let repl_ok = overview
+        .dcs
+        .iter()
+        .map(|d| d.replication_ok)
+        .reduce(|a, b| match (a, b) {
+            (Some(x), Some(y)) => Some(x && y),
+            _ => None,
+        })
+        .flatten();
+    let (backup_age, backup_stale) = match &overview.latest_backup {
+        Some(b) => (age_str(b.age_seconds), b.age_seconds > 172_800),
+        None => ("never".to_string(), true),
+    };
+    render(DashboardTpl {
+        page: page(&user, "dashboard", f),
+        users_total: dir.users.len(),
+        users_disabled: dir.users.iter().filter(|u| !u.enabled).count(),
+        groups_total: dir.groups.len(),
+        hosts_total: clients.len(),
+        hosts_joined,
+        hosts_unreachable,
+        hosts_other: clients.len() - hosts_joined - hosts_unreachable,
+        dcs_total: overview.dcs.len(),
+        dcs_healthy,
+        dcs: overview.dcs,
+        repl_ok,
+        fsmo: overview.fsmo,
+        backup: overview.latest_backup,
+        backup_age,
+        backup_stale,
+        recent_jobs: state.jobs.list().iter().take(6).map(job_row).collect(),
+        recent_audit: state.audit.tail(8),
+    })
 }
 
 // -------------------------------------------------------------------- users --
@@ -468,6 +652,9 @@ struct PolicyTpl {
     sections: Vec<SectionView>,
     unused_groups: Vec<String>,
     hosts: Vec<HostView>,
+    login_messages: Option<LoginMessages>,
+    login_messages_path: String,
+    login_messages_problem: Option<String>,
 }
 
 fn section_views(p: &PolicyFile) -> Vec<SectionView> {
@@ -550,6 +737,9 @@ async fn policy_page(
         sections: section_views(&view.policy),
         unused_groups,
         hosts: host_views(&view.hosts),
+        login_messages: view.login_messages,
+        login_messages_path: view.login_messages_path,
+        login_messages_problem: view.login_messages_problem,
     })
 }
 
@@ -741,12 +931,15 @@ pub struct ServerView {
     pub name: String,
     pub groups: Vec<String>,
     pub join: String,
+    pub join_class: &'static str,
     pub join_detail: String,
     pub probe: String,
     pub login_groups: String,
     pub sudo_groups: String,
     pub policy_error: Option<String>,
     pub last_job: Option<JobSummary>,
+    pub last_job_label: String,
+    pub last_job_class: &'static str,
 }
 
 #[derive(Template)]
@@ -768,30 +961,40 @@ async fn servers_page(
     let statuses = dcs::host_statuses(&state, &inv.hosts, &policies).await;
     let hosts = statuses
         .into_iter()
-        .map(|s| ServerView {
-            name: s.host.name,
-            groups: s.host.groups,
-            join: s.join.label().to_string(),
-            join_detail: s.join_detail,
-            probe: s.probe,
-            login_groups: s
-                .effective
+        .map(|s| {
+            let (last_job_label, last_job_class) = s
+                .last_job
                 .as_ref()
-                .map(|e| e.login_groups.join(", "))
-                .unwrap_or_default(),
-            sudo_groups: s
-                .effective
-                .as_ref()
-                .map(|e| {
-                    e.sudo
-                        .iter()
-                        .map(|r| r.group.clone())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default(),
-            policy_error: s.effective.err(),
-            last_job: s.last_job,
+                .map(|j| job_status_view(j.status, j.exit_code))
+                .unwrap_or_default();
+            ServerView {
+                name: s.host.name,
+                groups: s.host.groups,
+                join_class: join_class(&s.join),
+                join: s.join.label().to_string(),
+                join_detail: s.join_detail,
+                probe: s.probe,
+                login_groups: s
+                    .effective
+                    .as_ref()
+                    .map(|e| e.login_groups.join(", "))
+                    .unwrap_or_default(),
+                sudo_groups: s
+                    .effective
+                    .as_ref()
+                    .map(|e| {
+                        e.sudo
+                            .iter()
+                            .map(|r| r.group.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default(),
+                policy_error: s.effective.err(),
+                last_job: s.last_job,
+                last_job_label,
+                last_job_class,
+            }
         })
         .collect();
     render(ServersTpl {
@@ -943,6 +1146,39 @@ async fn onboard_start(
 struct OnboardTpl {
     page: Page,
     o: Onboarding,
+    state_label: String,
+    state_class: &'static str,
+    step2: &'static str,
+    step3: &'static str,
+    step4: &'static str,
+}
+
+/// Stepper classes for steps 2–4 plus the state badge of an onboarding.
+fn onboard_view(o: &Onboarding) -> (String, &'static str, [&'static str; 3]) {
+    const DONE: &str = "step-done";
+    const CUR: &str = "step-current";
+    const TODO: &str = "";
+    const FAIL: &str = "step-failed";
+    match o.state {
+        OnboardState::AwaitingConfirm => (
+            "awaiting confirmation".into(),
+            "badge-warn",
+            [CUR, TODO, TODO],
+        ),
+        OnboardState::Preparing => ("preparing".into(), "badge-info", [DONE, CUR, TODO]),
+        OnboardState::Ready => ("ready to join".into(), "badge-ok", [DONE, DONE, CUR]),
+        OnboardState::Joining => ("joining".into(), "badge-info", [DONE, DONE, DONE]),
+        OnboardState::Failed => {
+            let steps = if !o.host_key_pinned {
+                [FAIL, TODO, TODO]
+            } else if o.preflight.iter().any(|c| !c.ok) || o.job.is_none() {
+                [DONE, FAIL, TODO]
+            } else {
+                [DONE, DONE, FAIL]
+            };
+            ("failed".into(), "badge-danger", steps)
+        }
+    }
 }
 
 fn onboard_id_ok(id: &str) -> bool {
@@ -959,9 +1195,15 @@ async fn onboard_page(
         return Err(AppError::NotFound("no such onboarding".into()));
     }
     let o = state.onboard.get(&id)?;
+    let (state_label, state_class, [step2, step3, step4]) = onboard_view(&o);
     render(OnboardTpl {
         page: page(&user, "servers", f),
         o,
+        state_label,
+        state_class,
+        step2,
+        step3,
+        step4,
     })
 }
 
@@ -1059,7 +1301,7 @@ async fn backup(
 #[template(path = "jobs.html")]
 struct JobsTpl {
     page: Page,
-    jobs: Vec<JobSummary>,
+    jobs: Vec<JobRow>,
 }
 
 async fn jobs_page(
@@ -1069,7 +1311,7 @@ async fn jobs_page(
 ) -> HtmlResult<Html<String>> {
     render(JobsTpl {
         page: page(&user, "jobs", f),
-        jobs: state.jobs.list(),
+        jobs: state.jobs.list().iter().map(job_row).collect(),
     })
 }
 
@@ -1079,6 +1321,10 @@ struct JobTpl {
     page: Page,
     job: JobDetail,
     running: bool,
+    status_label: String,
+    status_class: &'static str,
+    started: String,
+    duration: String,
 }
 
 async fn job_page(
@@ -1091,10 +1337,16 @@ async fn job_page(
     }
     let job = api::job_detail(&state, &id)?;
     let running = job.summary.status == JobStatus::Running;
+    let (status_label, status_class) = job_status_view(job.summary.status, job.summary.exit_code);
+    let row = job_row(&job.summary);
     render(JobTpl {
         page: page(&user, "jobs", Flash::default()),
+        started: row.started,
+        duration: row.duration,
         job,
         running,
+        status_label,
+        status_class,
     })
 }
 

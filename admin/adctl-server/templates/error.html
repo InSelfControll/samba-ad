@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>adctl: {{ status }} {{ reason }}</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="standalone">
+{% include "partials/icons.html" %}
+<main class="card auth-card" id="main">
+  <div class="auth-head">
+    <span class="error-code" aria-hidden="true">{{ status }}</span>
+    <div>
+      <h1>{{ reason }}</h1>
+      <p>{{ message }}</p>
+    </div>
+  </div>
+  <div class="cluster" role="group" aria-label="Where next">
+    <a class="btn btn-primary" href="/">Go to the dashboard</a>
+    <a class="btn" href="/login">Sign in</a>
+  </div>
+</main>
+</body>
+</html>

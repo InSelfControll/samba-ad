@@ -1,0 +1,19 @@
+# Text shown on the user's terminal when an SSH login is refused because of the
+# AD account state. ONE place for the whole fleet; the sssd_client role derives
+# the SSSD [pam] options, the pam_echo message file and the sshd drop-in that
+# enables keyboard-interactive authentication (the only SSH method that carries
+# PAM messages to the client). Details and measured behaviour:
+# docs/linux-clients.md#login-messages
+#
+# This is a plain Ansible variable, not part of access_policy: it is global by
+# design (SSSD's [pam] section is per host, not per group), but ordinary
+# inventory precedence still applies if a host group ever needs its own text
+# (group_vars/<group>/login_messages.yml replaces the whole mapping).
+login_messages:
+  disabled: "Your account is disabled. Contact IT."
+  expired: "Your account has expired. Contact IT."
+  # The KDC reports a disabled account BEFORE the password is checked, so the
+  # `disabled` text is also shown to someone who does not know the password
+  # (measured on Rocky 9 and Debian 13). Set to false to show `refused` instead.
+  reveal_before_password: true
+  refused: "Login refused. Contact IT."

@@ -1,51 +1,78 @@
 {% extends "base.html" %}
 {% block title %}Groups{% endblock %}
+{% block crumbs %}<li aria-current="page">Groups</li>{% endblock %}
+{% block heading %}Groups <span class="count">{{ groups.len() }}</span>{% endblock %}
+{% block lede %}<p class="lede">POSIX-enabled AD groups (<code>gidNumber</code> present). <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the <a href="/policy">access policy</a>.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn btn-primary" href="#new-group"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New group</a>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot create groups"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New group</button>
+  {% endif %}
+{% endblock %}
 {% block content %}
-<h1>Groups <span class="count">{{ groups.len() }}</span></h1>
-<p class="muted">POSIX-enabled AD groups (gidNumber present). <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the access policy.</p>
-<table>
-  <thead><tr><th>Name</th><th>GID</th><th>Description</th><th>Members</th>{% if page.can_write %}<th>Add member</th>{% endif %}</tr></thead>
+
+<div class="table-wrap stackable">
+<table class="data stackable">
+  <thead><tr><th scope="col">Group</th><th scope="col" class="num">GID</th><th scope="col">Description</th><th scope="col">Members</th>{% if page.can_write %}<th scope="col">Add member</th>{% endif %}</tr></thead>
   <tbody>
   {% for g in groups %}
   <tr>
-    <td><strong>{{ g.name }}</strong></td>
-    <td class="num">{{ g.gid }}</td>
-    <td class="muted">{{ g.description }}</td>
-    <td class="groups">
+    <td class="row-title" data-label="Group"><strong>{{ g.name }}</strong></td>
+    <td class="num" data-label="GID">{{ g.gid }}</td>
+    <td data-label="Description" class="muted">{% if g.description.is_empty() %}—{% else %}{{ g.description }}{% endif %}</td>
+    <td data-label="Members" class="cell-wide">
+      <div class="tags">
       {% for m in g.members %}
         {% if page.can_write %}
-        <form method="post" action="/groups/{{ g.name }}/members/remove" class="tagform">
-          <input type="hidden" name="csrf" value="{{ page.csrf }}">
-          <input type="hidden" name="member" value="{{ m }}">
-          <span class="tag">{{ m }} <button class="x" title="remove {{ m }} from {{ g.name }}">&times;</button></span>
-        </form>
+        <span class="tag">{{ m }}
+          <form method="post" action="/groups/{{ g.name }}/members/remove" data-confirm="Remove {{ m }} from {{ g.name }}?" data-confirm-action="Remove">
+            <input type="hidden" name="csrf" value="{{ page.csrf }}">
+            <input type="hidden" name="member" value="{{ m }}">
+            <button class="icon-x" aria-label="Remove {{ m }} from {{ g.name }}" title="Remove {{ m }} from {{ g.name }}"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+          </form>
+        </span>
         {% else %}<span class="tag">{{ m }}</span>{% endif %}
       {% endfor %}
+      {% if g.members.is_empty() %}<span class="muted">no members</span>{% endif %}
+      </div>
     </td>
     {% if page.can_write %}
-    <td>
-      <form method="post" action="/groups/{{ g.name }}/members/add" class="inline">
+    <td class="actions">
+      <form method="post" action="/groups/{{ g.name }}/members/add" class="input-row">
         <input type="hidden" name="csrf" value="{{ page.csrf }}">
-        <input name="member" list="users" placeholder="user or group" required pattern="[a-z_][a-z0-9_.\-]{0,31}">
-        <button class="small">Add</button>
+        <label class="visually-hidden" for="add-{{ g.name }}">Add a member to {{ g.name }}</label>
+        <input id="add-{{ g.name }}" name="member" list="members" placeholder="user or group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false">
+        <button class="btn btn-sm">Add</button>
       </form>
     </td>
     {% endif %}
   </tr>
   {% endfor %}
+  {% if groups.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}5{% else %}4{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-group"></use></svg><strong>No POSIX groups yet</strong></td></tr>{% endif %}
   </tbody>
 </table>
-<datalist id="users">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}</datalist>
+</div>
+<datalist id="members">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}</datalist>
 
 {% if page.can_write %}
-<section class="panel">
-<h2>Create group</h2>
-<form method="post" action="/groups" class="grid">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}">
-  <label>Group name <input name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="linux-app-deployers"></label>
-  <label>Description <input name="description" maxlength="128"></label>
-  <div class="actions"><button type="submit">Create</button></div>
-</form>
-</section>
+<details class="disclosure" id="new-group">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New group<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/groups" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="ng-name">Group name <span class="req" aria-hidden="true">*</span></label>
+      <input id="ng-name" name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="linux-app-deployers" autocapitalize="none" spellcheck="false" aria-describedby="ng-name-err">
+      <span class="error" id="ng-name-err">Lower-case letters, digits, <code>_ . -</code>; up to 32 characters.</span>
+    </div>
+    <div class="field"><label for="ng-desc">Description</label><input id="ng-desc" name="description" maxlength="128"></div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Create group</button>
+      <span class="muted small">The GID is allocated by <code>adposix</code>.</span>
+    </div>
+  </form>
+  </div>
+</details>
 {% endif %}
 {% endblock %}

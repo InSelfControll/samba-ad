@@ -138,6 +138,14 @@ pub struct PolicyView {
     pub hosts: Vec<HostPolicy>,
     /// Problems the file currently has (empty when valid).
     pub problems: Vec<String>,
+    /// `login_messages.yml` next to the policy (read-only in the UI); `None`
+    /// when the file is missing, with the reason in `login_messages_problem`.
+    #[serde(default)]
+    pub login_messages: Option<crate::login_messages::LoginMessages>,
+    #[serde(default)]
+    pub login_messages_path: String,
+    #[serde(default)]
+    pub login_messages_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

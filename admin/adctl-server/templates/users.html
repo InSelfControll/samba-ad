@@ -1,62 +1,92 @@
 {% extends "base.html" %}
 {% block title %}Users{% endblock %}
+{% block crumbs %}<li aria-current="page">Users</li>{% endblock %}
+{% block heading %}Users <span class="count">{{ users.len() }}</span>{% endblock %}
+{% block lede %}<p class="lede">POSIX-enabled AD accounts (<code>uidNumber</code> present). Group membership is managed on the <a href="/groups">Groups</a> page.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn btn-primary" href="#new-user"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user</a>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot create users"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user</button>
+  {% endif %}
+{% endblock %}
 {% block content %}
-<h1>Users <span class="count">{{ users.len() }}</span></h1>
-<p class="muted">POSIX-enabled AD accounts (uidNumber present). Membership changes are made on the Groups page.</p>
-<table>
-  <thead><tr><th>Name</th><th>UID</th><th>GID</th><th>Home</th><th>Shell</th><th>State</th><th>Groups</th>{% if page.can_write %}<th>Actions</th>{% endif %}</tr></thead>
+
+<div class="table-wrap stackable">
+<table class="data stackable">
+  <thead><tr><th scope="col">User</th><th scope="col" class="num">UID</th><th scope="col" class="num">GID</th><th scope="col">Home</th><th scope="col">Shell</th><th scope="col">State</th><th scope="col">Groups</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for u in users %}
-  <tr{% if !u.enabled %} class="disabled"{% endif %}>
-    <td><strong>{{ u.name }}</strong>{% if !u.display_name.is_empty() %}<br><span class="muted">{{ u.display_name }}</span>{% endif %}</td>
-    <td class="num">{{ u.uid }}</td>
-    <td class="num">{{ u.gid }}</td>
-    <td><code>{{ u.home }}</code></td>
-    <td><code>{{ u.shell }}</code></td>
-    <td>{% if u.enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge warn">disabled</span>{% endif %}</td>
-    <td class="groups">{% for g in u.groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
+  <tr{% if !u.enabled %} class="is-disabled"{% endif %}>
+    <td class="row-title" data-label="User"><strong>{{ u.name }}</strong>{% if !u.display_name.is_empty() %}<span class="sub">{{ u.display_name }}</span>{% endif %}</td>
+    <td class="num" data-label="UID">{{ u.uid }}</td>
+    <td class="num" data-label="GID">{{ u.gid }}</td>
+    <td data-label="Home"><code>{{ u.home }}</code></td>
+    <td data-label="Shell"><code>{{ u.shell }}</code></td>
+    <td data-label="State">{% if u.enabled %}<span class="badge badge-ok">enabled</span>{% else %}<span class="badge badge-warn">disabled</span>{% endif %}</td>
+    <td data-label="Groups" class="cell-wide"><div class="tags">{% for g in u.groups %}<span class="tag">{{ g }}</span>{% endfor %}{% if u.groups.is_empty() %}<span class="muted">—</span>{% endif %}</div></td>
     {% if page.can_write %}
     <td class="actions">
+      <div class="cluster">
       {% if u.enabled %}
-      <form method="post" action="/users/{{ u.name }}/disable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small warn">Disable</button></form>
+      <form method="post" action="/users/{{ u.name }}/disable" data-confirm="Disable the account {{ u.name }}? The user can no longer log in anywhere until it is enabled again." data-confirm-action="Disable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm btn-danger">Disable</button></form>
       {% else %}
-      <form method="post" action="/users/{{ u.name }}/enable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small">Enable</button></form>
+      <form method="post" action="/users/{{ u.name }}/enable"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm">Enable</button></form>
       {% endif %}
-      <details><summary class="small">Reset password</summary>
-        <form method="post" action="/users/{{ u.name }}/password" class="inline" autocomplete="off">
+      <details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"></use></svg>Reset password</summary>
+        <div class="body">
+        <form method="post" action="/users/{{ u.name }}/password" class="inline-form" autocomplete="off">
           <input type="hidden" name="csrf" value="{{ page.csrf }}">
-          <input type="password" name="password" placeholder="new password" required>
-          <label class="check"><input type="checkbox" name="must_change" value="1"> must change at next login</label>
-          <button class="small">Set</button>
+          <label class="visually-hidden" for="pw-{{ u.name }}">New password for {{ u.name }}</label>
+          <input id="pw-{{ u.name }}" type="password" name="password" placeholder="New password" required autocomplete="new-password">
+          <label class="check"><input type="checkbox" name="must_change" value="1"> Must change at next login</label>
+          <button class="btn btn-sm btn-primary">Set password</button>
         </form>
+        </div>
       </details>
+      </div>
     </td>
     {% endif %}
   </tr>
   {% endfor %}
+  {% if users.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}8{% else %}7{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><strong>No POSIX users yet</strong>Create one with <em>New user</em>; adposix allocates the UID.</td></tr>{% endif %}
   </tbody>
 </table>
+</div>
 
 {% if page.can_write %}
-<section class="panel">
-<h2>Create user</h2>
-<form method="post" action="/users" class="grid" autocomplete="off">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}">
-  <label>Username <input name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="jdoe"></label>
-  <label>Initial password <input name="password" type="password" required></label>
-  <label>Given name <input name="given" maxlength="64"></label>
-  <label>Surname <input name="surname" maxlength="64"></label>
-  <label>Primary group
-    <select name="primary_group">
-      <option value="">linux-users (default)</option>
-      {% for g in groups %}<option value="{{ g.name }}">{{ g.name }} ({{ g.gid }})</option>{% endfor %}
-    </select>
-  </label>
-  <label>Home <input name="home" placeholder="/home/&lt;user&gt;"></label>
-  <label>Shell <input name="shell" placeholder="/bin/bash"></label>
-  <div class="actions"><button type="submit">Create</button></div>
-</form>
-<p class="muted">The UID is allocated by <code>adposix</code> on the PDC emulator; the password is passed on stdin only.</p>
-</section>
+<details class="disclosure" id="new-user">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New user<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/users" class="form-grid" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="nu-name">Username <span class="req" aria-hidden="true">*</span></label>
+      <input id="nu-name" name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="jdoe" autocapitalize="none" spellcheck="false" aria-describedby="nu-name-err">
+      <span class="error" id="nu-name-err">Lower-case letters, digits, <code>_ . -</code>; up to 32 characters.</span>
+    </div>
+    <div class="field">
+      <label for="nu-pw">Initial password <span class="req" aria-hidden="true">*</span></label>
+      <input id="nu-pw" name="password" type="password" required autocomplete="new-password" aria-describedby="nu-pw-help">
+      <span class="help" id="nu-pw-help">Checked against the AD password policy; sent to the DC on stdin only.</span>
+    </div>
+    <div class="field"><label for="nu-given">Given name</label><input id="nu-given" name="given" maxlength="64" autocomplete="off"></div>
+    <div class="field"><label for="nu-surname">Surname</label><input id="nu-surname" name="surname" maxlength="64" autocomplete="off"></div>
+    <div class="field">
+      <label for="nu-group">Primary group</label>
+      <select id="nu-group" name="primary_group">
+        <option value="">linux-users (default)</option>
+        {% for g in groups %}<option value="{{ g.name }}">{{ g.name }} ({{ g.gid }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field"><label for="nu-home">Home directory</label><input id="nu-home" name="home" placeholder="/home/&lt;user&gt;" aria-describedby="nu-home-help"><span class="help" id="nu-home-help">Leave empty for the default.</span></div>
+    <div class="field"><label for="nu-shell">Login shell</label><input id="nu-shell" name="shell" placeholder="/bin/bash"></div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Create user</button>
+      <span class="muted small">The UID is allocated by <code>adposix</code> on the PDC emulator.</span>
+    </div>
+  </form>
+  </div>
+</details>
 {% endif %}
 {% endblock %}

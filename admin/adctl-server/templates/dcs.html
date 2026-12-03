@@ -1,53 +1,80 @@
 {% extends "base.html" %}
 {% block title %}Domain controllers{% endblock %}
+{% block crumbs %}<li aria-current="page">Domain controllers</li>{% endblock %}
+{% block heading %}Domain controllers{% endblock %}
+{% block lede %}<p class="lede">Health, replication, FSMO roles and backup bundles of every configured DC, read live with <code>dc-health</code> and <code>samba-tool</code>.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button></form>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot start backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button>
+  {% endif %}
+{% endblock %}
 {% block content %}
-<h1>Domain controllers</h1>
-<div class="cards">
+
+<div class="grid-2">
 {% for dc in overview.dcs %}
-  <section class="card dc">
-    <h2>{{ dc.name }} {% if dc.healthy %}<span class="badge ok">healthy</span>{% else %}<span class="badge err">unhealthy</span>{% endif %}</h2>
-    <pre class="small">{{ dc.health_output }}</pre>
-    <h3>Replication {% if let Some(ok) = dc.replication_ok %}{% if ok %}<span class="badge ok">ALL GOOD</span>{% else %}<span class="badge err">problems</span>{% endif %}{% else %}<span class="badge warn">unknown</span>{% endif %}</h3>
-    <pre class="small">{{ dc.replication_summary }}</pre>
+  <section class="card dc-card" aria-labelledby="h-dc-{{ dc.name }}">
+    <div class="card-head">
+      <h2 id="h-dc-{{ dc.name }}"><svg class="icon" aria-hidden="true"><use href="#i-dc"></use></svg>{{ dc.name }}</h2>
+      {% if dc.healthy %}<span class="badge badge-ok">healthy</span>{% else %}<span class="badge badge-danger">unhealthy</span>{% endif %}
+    </div>
+    <p class="eyebrow">dc-health</p>
+    <pre class="log health">{{ dc.health_output }}</pre>
+    <div class="section-title"><h3>Replication</h3>{% if let Some(ok) = dc.replication_ok %}{% if ok %}<span class="badge badge-ok">all good</span>{% else %}<span class="badge badge-danger">problems</span>{% endif %}{% else %}<span class="badge badge-warn">unknown</span>{% endif %}</div>
+    <pre class="log">{{ dc.replication_summary }}</pre>
   </section>
 {% endfor %}
 </div>
 
-<section class="panel">
-<h2>FSMO roles</h2>
-<table class="compact"><tbody>
-{% for (role, dc) in overview.fsmo %}<tr><td>{{ role }}</td><td><strong>{{ dc }}</strong></td></tr>{% endfor %}
-{% if overview.fsmo.is_empty() %}<tr><td class="muted">could not read FSMO roles</td></tr>{% endif %}
-</tbody></table>
-</section>
-
-<section class="panel">
-<header class="row">
-  <h2>Backups <span class="muted small">{{ overview.backup_dir }}</span></h2>
-  {% if page.can_write %}
-  <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="primary">Run backup now</button></form>
+<div class="grid-2">
+<section class="card" aria-labelledby="h-fsmo">
+  <div class="card-head"><h2 id="h-fsmo">FSMO roles</h2></div>
+  {% if overview.fsmo.is_empty() %}
+  <div class="empty"><strong>Could not read FSMO roles</strong></div>
+  {% else %}
+  <dl class="kv">{% for (role, dc) in overview.fsmo %}<dt>{{ role }}</dt><dd><strong>{{ dc }}</strong></dd>{% endfor %}</dl>
   {% endif %}
-</header>
-{% if let Some(b) = overview.latest_backup %}
-<p>Latest bundle <code>{{ b.file }}</code> — {{ b.size_bytes / 1024 }} KiB, created {{ b.modified.format("%Y-%m-%d %H:%M:%S UTC") }},
-  age {% if b.age_seconds < 3600 %}{{ b.age_seconds / 60 }} min{% else if b.age_seconds < 172800 %}{{ b.age_seconds / 3600 }} h{% else %}{{ b.age_seconds / 86400 }} days{% endif %}
-  {% if b.checksum_present %}<span class="badge ok">sha256</span>{% else %}<span class="badge warn">no checksum</span>{% endif %}</p>
-{% else %}
-<p class="muted">No backup bundle found.</p>
-{% endif %}
-<table class="compact">
-  <thead><tr><th>Bundle</th><th>Size</th><th>Created (UTC)</th><th>Checksum</th></tr></thead>
-  <tbody>{% for b in overview.backups %}<tr><td><code>{{ b.file }}</code></td><td class="num">{{ b.size_bytes / 1024 }} KiB</td><td>{{ b.modified.format("%Y-%m-%d %H:%M:%S") }}</td><td>{% if b.checksum_present %}yes{% else %}no{% endif %}</td></tr>{% endfor %}</tbody>
-</table>
 </section>
 
-<section class="panel">
-<h2>POSIX identity audit <span class="muted small">adposix audit</span></h2>
-{% if let Some(a) = audit %}
-  {% if a.ok %}<div class="flash ok">No problems found.</div>{% else %}<div class="flash err">{{ a.problems.len() }} problem(s) found.</div>{% endif %}
-  {% for p in a.problems %}<div class="err">PROBLEM: {{ p }}</div>{% endfor %}
-  {% if !a.outside_range.is_empty() %}<h3>Outside the reserved range (informational)</h3><ul>{% for o in a.outside_range %}<li>{{ o }}</li>{% endfor %}</ul>{% endif %}
-{% endif %}
-{% if let Some(e) = audit_error %}<div class="flash err">{{ e }}</div>{% endif %}
+<section class="card" aria-labelledby="h-posix">
+  <div class="card-head"><h2 id="h-posix">POSIX identity audit</h2><code>adposix audit</code></div>
+  {% if let Some(a) = audit %}
+    {% if a.ok %}<div class="alert alert-ok" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><div class="alert-body">No problems found.</div></div>
+    {% else %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ a.problems.len() }} problem(s) found.</div></div>{% endif %}
+    {% if !a.problems.is_empty() %}<ul class="small">{% for p in a.problems %}<li class="text-danger">{{ p }}</li>{% endfor %}</ul>{% endif %}
+    {% if !a.outside_range.is_empty() %}<p class="eyebrow">Outside the reserved range (informational)</p><ul class="small muted">{% for o in a.outside_range %}<li>{{ o }}</li>{% endfor %}</ul>{% endif %}
+  {% endif %}
+  {% if let Some(e) = audit_error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}
+</section>
+</div>
+
+<section class="card card-flush" aria-labelledby="h-backups">
+  <div class="card-head">
+    <h2 id="h-backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Backups</h2>
+    <span class="muted small mono">{{ overview.backup_dir }}</span>
+  </div>
+  {% if let Some(b) = overview.latest_backup %}
+  <div class="meta" id="latest-backup">
+    <span>Latest <code>{{ b.file }}</code></span>
+    <span>{{ b.size_bytes / 1024 }} KiB</span>
+    <span>{{ b.modified.format("%Y-%m-%d %H:%M:%S") }} UTC</span>
+    <span>age {% if b.age_seconds < 3600 %}{{ b.age_seconds / 60 }} min{% else if b.age_seconds < 172800 %}{{ b.age_seconds / 3600 }} h{% else %}{{ b.age_seconds / 86400 }} days{% endif %}</span>
+    {% if b.checksum_present %}<span class="badge badge-ok">sha256</span>{% else %}<span class="badge badge-warn">no checksum</span>{% endif %}
+  </div>
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Bundle</th><th scope="col" class="num">Size</th><th scope="col">Created (UTC)</th><th scope="col">Checksum</th></tr></thead>
+    <tbody>{% for b in overview.backups %}<tr>
+      <td class="row-title" data-label="Bundle"><code>{{ b.file }}</code></td>
+      <td class="num" data-label="Size">{{ b.size_bytes / 1024 }} KiB</td>
+      <td class="nowrap num" data-label="Created">{{ b.modified.format("%Y-%m-%d %H:%M:%S") }}</td>
+      <td data-label="Checksum">{% if b.checksum_present %}<span class="badge badge-ok">sha256</span>{% else %}<span class="badge badge-warn">missing</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg><strong>No backup bundle found</strong>Run a backup to create the first encrypted bundle.</div>
+  {% endif %}
 </section>
 {% endblock %}

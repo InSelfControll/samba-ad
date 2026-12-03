@@ -143,6 +143,12 @@ impl Config {
             .join("group_vars/all/access_policy.yml")
     }
 
+    /// Terminal text for disabled/expired accounts (docs/linux-clients.md#login-messages).
+    pub fn login_messages_file(&self) -> PathBuf {
+        self.inventory_dir()
+            .join("group_vars/all/login_messages.yml")
+    }
+
     pub fn primary_dc(&self) -> &str {
         self.dcs.first().map(String::as_str).unwrap_or("dc1")
     }

@@ -1,22 +1,25 @@
 {% extends "base.html" %}
-{% block title %}Audit{% endblock %}
+{% block title %}Audit log{% endblock %}
+{% block crumbs %}<li aria-current="page">Audit log</li>{% endblock %}
+{% block heading %}Audit log <span class="count">{{ entries.len() }}</span>{% endblock %}
+{% block lede %}<p class="lede">Who did what, newest first (last 500 entries). Append-only JSON lines in the state directory, mirrored to journald. Passwords are never recorded.</p>{% endblock %}
 {% block content %}
-<h1>Audit log <span class="count">{{ entries.len() }}</span></h1>
-<p class="muted">Newest first (last 500). Append-only JSON lines in the state directory; the same records go to journald. Passwords are never recorded.</p>
-<table class="compact">
-  <thead><tr><th>Time (UTC)</th><th>User</th><th>IP</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead>
+<div class="table-wrap stackable">
+<table class="data compact stackable">
+  <thead><tr><th scope="col">Time (UTC)</th><th scope="col">User</th><th scope="col">Action</th><th scope="col">Target</th><th scope="col">Result</th><th scope="col">Detail</th></tr></thead>
   <tbody>
   {% for e in entries %}
   <tr>
-    <td>{{ e.ts.format("%Y-%m-%d %H:%M:%S") }}</td>
-    <td>{{ e.user }}</td>
-    <td class="muted">{{ e.ip }}</td>
-    <td><code>{{ e.action }}</code></td>
-    <td>{{ e.target }}</td>
-    <td>{% if e.result == "ok" %}<span class="badge ok">ok</span>{% else %}<span class="badge err">{{ e.result }}</span>{% endif %}</td>
-    <td class="muted small">{{ e.detail }}</td>
+    <td class="nowrap num" data-label="Time">{{ e.ts.format("%Y-%m-%d %H:%M:%S") }}</td>
+    <td data-label="User"><strong>{{ e.user }}</strong><span class="sub">{{ e.ip }}</span></td>
+    <td data-label="Action"><code>{{ e.action }}</code></td>
+    <td data-label="Target">{% if e.target.is_empty() %}<span class="muted">—</span>{% else %}{{ e.target }}{% endif %}</td>
+    <td data-label="Result">{% if e.result == "ok" %}<span class="badge badge-ok">ok</span>{% else %}<span class="badge badge-danger">{{ e.result }}</span>{% endif %}</td>
+    <td data-label="Detail" class="muted small">{{ e.detail }}</td>
   </tr>
   {% endfor %}
+  {% if entries.is_empty() %}<tr><td class="empty" colspan="6"><svg class="icon" aria-hidden="true"><use href="#i-audit"></use></svg><strong>Nothing recorded yet</strong></td></tr>{% endif %}
   </tbody>
 </table>
+</div>
 {% endblock %}

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use adctl_core::inventory::{self, Inventory};
+use adctl_core::login_messages::LoginMessages;
 use adctl_core::policy::{self, PolicyDocument, PolicyFile};
 use adctl_core::{HostPolicy, JobKind, PolicyView};
 
@@ -76,12 +77,23 @@ pub fn policy_view(state: &SharedState) -> Result<PolicyView, AppError> {
         .err()
         .map(|e| vec![e.0])
         .unwrap_or_default();
+    let lm_path = state.config.login_messages_file();
+    let (login_messages, login_messages_problem) = match std::fs::read_to_string(&lm_path) {
+        Ok(text) => match LoginMessages::parse(&text) {
+            Ok(m) => (Some(m), None),
+            Err(e) => (None, Some(e.0)),
+        },
+        Err(e) => (None, Some(format!("{}: {e}", lm_path.display()))),
+    };
     Ok(PolicyView {
         path: state.config.policy_file().to_string_lossy().into_owned(),
         hosts: host_policies(&doc.policy, &inv),
         inventory_groups: inv.groups,
         policy: doc.policy,
         problems,
+        login_messages,
+        login_messages_path: lm_path.to_string_lossy().into_owned(),
+        login_messages_problem,
     })
 }
 

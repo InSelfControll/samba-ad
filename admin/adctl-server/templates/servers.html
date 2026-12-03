@@ -1,52 +1,81 @@
 {% extends "base.html" %}
 {% block title %}Servers{% endblock %}
+{% block crumbs %}<li aria-current="page">Servers</li>{% endblock %}
+{% block heading %}Servers <span class="count">{{ hosts.len() }}</span>{% endblock %}
+{% block lede %}<p class="lede">Managed Linux hosts from the Ansible inventory with their live join state and the access policy that applies to each.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn" href="#add-lab"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add lab container</a>
+  <a class="btn btn-primary" href="/servers/onboard"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Add machine over SSH</a>
+  {% else %}
+  <button type="button" class="btn" disabled title="Read-only: viewers cannot add servers"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add lab container</button>
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot add servers"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Add machine over SSH</button>
+  {% endif %}
+{% endblock %}
 {% block content %}
-<h1>Servers <span class="count">{{ hosts.len() }}</span></h1>
-<p class="muted">Managed Linux hosts from the Ansible inventory. Join state is <code>adcli testjoin</code> on the host: over SSH (adctl's key, pinned host key) for machines with <code>ansible_host</code>/SSH variables, with <code>podman exec</code> for hosts whose inventory says <code>ansible_connection: containers.podman.podman</code>. Domain controllers (<code>samba_dcs</code>) show <code>dc-health</code> instead.</p>
-<table>
-  <thead><tr><th>Host</th><th>Inventory groups</th><th>Join</th><th>Login groups</th><th>Sudo groups</th><th>Last job</th>{% if page.can_write %}<th>Actions</th>{% endif %}</tr></thead>
+
+<div class="table-wrap stackable">
+<table class="data stackable">
+  <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Join state</th><th scope="col">Login groups</th><th scope="col">Sudo groups</th><th scope="col">Last job</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for h in hosts %}
   <tr>
-    <td><strong>{{ h.name }}</strong></td>
-    <td>{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
-    <td>
-      {% if h.join == "joined" || h.join == "DC healthy" %}<span class="badge ok">{{ h.join }}</span>
-      {% else if h.join == "not joined" || h.join == "unknown" %}<span class="badge warn">{{ h.join }}</span>
-      {% else %}<span class="badge err">{{ h.join }}</span>{% endif %}
-      <div class="muted small"><code>{{ h.probe }}</code> {{ h.join_detail }}</div>
+    <td class="row-title" data-label="Host"><strong>{{ h.name }}</strong></td>
+    <td data-label="Inventory groups"><div class="tags">{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</div></td>
+    <td data-label="Join state" class="cell-wide">
+      <span class="badge {{ h.join_class }}">{{ h.join }}</span>
+      <span class="sub"><code>{{ h.probe }}</code>{% if !h.join_detail.is_empty() %} · {{ h.join_detail }}{% endif %}</span>
     </td>
-    <td>{% if let Some(e) = h.policy_error %}<span class="err">{{ e }}</span>{% else %}{{ h.login_groups }}{% endif %}</td>
-    <td>{{ h.sudo_groups }}</td>
-    <td>{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}">{{ j.status|fmt("{:?}") }}</a> <span class="muted small">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td data-label="Login groups">{% if let Some(e) = h.policy_error %}<span class="text-danger">{{ e }}</span>{% else if h.login_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.login_groups }}{% endif %}</td>
+    <td data-label="Sudo groups">{% if h.sudo_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.sudo_groups }}{% endif %}</td>
+    <td data-label="Last job">{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}"><span class="badge {{ h.last_job_class }}">{{ h.last_job_label }}</span></a><span class="sub">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
     {% if page.can_write %}
     <td class="actions">
-      <form method="post" action="/servers/{{ h.name }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small">Run playbook</button></form>
-      {% for g in h.groups %}
-      <form method="post" action="/servers/{{ h.name }}/remove" onsubmit="return confirm('Remove {{ h.name }} from inventory group {{ g }}?')">
-        <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="group" value="{{ g }}">
-        <button class="small warn">Remove from {{ g }}</button>
-      </form>
-      {% endfor %}
+      <div class="cluster">
+        <form method="post" action="/servers/{{ h.name }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-play"></use></svg>Run playbook</button></form>
+        {% for g in h.groups %}
+        <form method="post" action="/servers/{{ h.name }}/remove" data-confirm="Remove {{ h.name }} from the inventory group {{ g }}? The host itself is not changed." data-confirm-action="Remove">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="group" value="{{ g }}">
+          <button class="btn btn-sm btn-danger">Remove from {{ g }}</button>
+        </form>
+        {% endfor %}
+      </div>
     </td>
     {% endif %}
   </tr>
   {% endfor %}
+  {% if hosts.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}7{% else %}6{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</td></tr>{% endif %}
   </tbody>
 </table>
+</div>
+
+<details class="disclosure">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>How the join state is determined<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body muted small">
+    <p><code>adcli testjoin</code> runs on the host: over SSH (adctl's key, pinned host key) for machines with <code>ansible_host</code>/SSH variables, with <code>podman exec</code> for hosts whose inventory says <code>ansible_connection: containers.podman.podman</code>. Domain controllers (<code>samba_dcs</code>) show <code>dc-health</code> instead.</p>
+  </div>
+</details>
 
 {% if page.can_write %}
-<section class="panel">
-<h2>Add a lab container</h2>
-<p><a href="/servers/onboard"><strong>Add a real machine over SSH &rarr;</strong></a> (host key confirmation, OS detection, preflight, join)</p>
-<p class="muted">The host must already exist and be reachable by Ansible (in the lab: a running client container with that name). It is added to <code>hosts.yml</code>, then the client playbook runs with <code>--limit</code> (join, SSSD, access policy) and the inventory is committed.</p>
-<form method="post" action="/servers" class="grid">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}">
-  <label>Host name <input name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="client4"></label>
-  <label>Inventory group <select name="group">{% for g in inventory_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select></label>
-  <label class="check"><input type="checkbox" name="join" value="1" checked> run the playbook now</label>
-  <div class="actions"><button type="submit">Add server</button></div>
-</form>
-</section>
+<details class="disclosure" id="add-lab">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Add a lab container<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <p class="muted small">The host must already exist and be reachable by Ansible (in the lab: a running client container with that name). It is added to <code>hosts.yml</code>, then the client playbook runs with <code>--limit</code> (join, SSSD, access policy) and the inventory is committed. For a real machine use <a href="/servers/onboard">Add machine over SSH</a>.</p>
+  <form method="post" action="/servers" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="al-name">Host name <span class="req" aria-hidden="true">*</span></label>
+      <input id="al-name" name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="client4" autocapitalize="none" spellcheck="false" aria-describedby="al-name-err">
+      <span class="error" id="al-name-err">Lower-case host name: letters, digits, dots and dashes.</span>
+    </div>
+    <div class="field">
+      <label for="al-group">Inventory group</label>
+      <select id="al-group" name="group">{% for g in inventory_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select>
+    </div>
+    <div class="field"><span class="field-label">After adding</span><label class="check"><input type="checkbox" name="join" value="1" checked> Run the playbook now</label></div>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">Add server</button></div>
+  </form>
+  </div>
+</details>
 {% endif %}
 {% endblock %}

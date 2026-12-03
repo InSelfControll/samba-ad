@@ -1,0 +1,155 @@
+// Screenshot + layout sweep of the adctl web UI with Playwright (Chromium).
+// Usage: node admin/tests/ui-shots.js <outdir> [final]
+//   Needs Node >= 20 and a `playwright` module resolvable from NODE_PATH.
+//   Reads lab passwords from tests/lab/state/user_<name>; never prints them.
+// Checks per page and viewport: no horizontal page overflow, no console
+// errors, no failed requests; writes PNGs named <user>-<page>-<device>-<theme>.png.
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { chromium, devices } = require("playwright");
+
+const BASE = process.env.ADCTL_URL || "https://10.0.11.14:8443";
+const ROOT = path.resolve(__dirname, "../..");
+const OUT = process.argv[2] || "/tmp/adctl-shots";
+const FINAL = process.argv[3] === "final";
+fs.mkdirSync(OUT, { recursive: true });
+
+async function goto(page, url) {
+  for (let i = 0; ; i++) {
+    try { return await page.goto(url, { waitUntil: "networkidle" }); }
+    catch (e) { if (i >= 3 || !/ERR_NETWORK_CHANGED|ERR_CONNECTION/.test(e.message)) { throw e; } await page.waitForTimeout(1500); }
+  }
+}
+
+function pw(user) { return fs.readFileSync(path.join(ROOT, "tests/lab/state/user_" + user), "utf8").replace(/\r?\n/g, ""); }
+
+const ADMIN_PAGES = [
+  ["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["policy", "/policy"],
+  ["servers", "/servers"], ["onboard", "/servers/onboard"], ["dcs", "/dcs"], ["jobs", "/jobs"],
+  ["job", "__latest_job__"], ["audit", "/audit"], ["notfound", "/no/such/page"],
+];
+const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["servers", "/servers"]];
+const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers"]);
+
+const VIEWPORTS = [
+  ["desktop", { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }],
+  ["phone", { ...devices["iPhone 13"], deviceScaleFactor: 1 }],
+];
+const THEMES = ["light", "dark"];
+
+const problems = [];
+let shots = 0;
+
+async function sweep(browser, user, pages) {
+  for (const [device, ctxOpts] of VIEWPORTS) {
+    for (const theme of THEMES) {
+      const ctx = await browser.newContext({ ...ctxOpts, ignoreHTTPSErrors: true, colorScheme: "light" });
+      await ctx.addInitScript((t) => { try { window.localStorage.setItem("adctl-theme", t); } catch (e) { } }, theme);
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on("console", (m) => { if (m.type() === "error" && !(page.url().includes("/no/such/page") && /404/.test(m.text()))) { errors.push("console: " + m.text()); } });
+      page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+      page.on("requestfailed", (r) => errors.push("requestfailed: " + r.url() + " " + (r.failure() || {}).errorText));
+      page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("/no/such/page")) { errors.push("http " + r.status() + " " + r.url()); } });
+
+      // login page itself (screenshot), then log in through the form
+      await goto(page, BASE + "/login");
+      await check(page, user, "login", device, theme, errors);
+      for (let i = 0; ; i++) {
+        try {
+          await page.fill("#username", user);
+          await page.fill("#password", pw(user));
+          await Promise.all([page.waitForNavigation({ waitUntil: "networkidle" }), page.click("button[type=submit]")]);
+          break;
+        } catch (e) {
+          if (i >= 3 || !/ERR_NETWORK_CHANGED|ERR_CONNECTION/.test(e.message)) { throw e; }
+          await page.waitForTimeout(2000);
+          await goto(page, BASE + "/login");
+        }
+      }
+      if (!page.url().endsWith("/")) {
+        const why = await page.locator(".alert-body").first().textContent().catch(() => "");
+        throw new Error(`${user}: login did not land on / (${page.url()}): ${why}`);
+      }
+
+      let latestJob = null;
+      for (const [name, url0] of pages) {
+        let url = url0;
+        if (url === "__latest_job__") {
+          if (!latestJob) {
+            const r = await page.request.get(BASE + "/api/v1/jobs");
+            const jobs = await r.json();
+            latestJob = jobs.length ? "/jobs/" + jobs[0].id : null;
+          }
+          if (!latestJob) { continue; }
+          url = latestJob;
+        }
+        await goto(page, BASE + url);
+        await check(page, user, name, device, theme, errors);
+        if (name === "users" && device === "phone" && user === "alice") {
+          // open the mobile menu and the New-user disclosure for a second shot
+          await page.click("[data-menu-open]");
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: path.join(OUT, `${user}-menu-${device}-${theme}.png`) });
+          shots++;
+          await page.keyboard.press("Escape");
+          await page.click("a[href='#new-user']");
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: path.join(OUT, `${user}-newuser-${device}-${theme}.png`), fullPage: true });
+          shots++;
+        }
+        if (name === "servers" && user === "alice" && device === "desktop") {
+          // confirmation dialog on a destructive action
+          const btn = page.locator("form[data-confirm] button").first();
+          if (await btn.count()) {
+            await btn.click();
+            await page.waitForTimeout(200);
+            await page.screenshot({ path: path.join(OUT, `${user}-confirm-${device}-${theme}.png`) });
+            shots++;
+            await page.click("[data-confirm-cancel]");
+          }
+        }
+      }
+      await ctx.close();
+    }
+  }
+}
+
+async function check(page, user, name, device, theme, errors) {
+  const m = await page.evaluate(() => ({
+    sw: document.scrollingElement.scrollWidth, iw: window.innerWidth,
+    theme: document.documentElement.getAttribute("data-theme"),
+    // smallest clickable target
+    small: Array.from(document.querySelectorAll("a[href], button, input, select, summary"))
+      // checkboxes sit inside a >= 44px label (the target); links inside prose are exempt (WCAG 2.5.8)
+      .filter((e) => e.offsetParent !== null && !e.closest(".sprite") && e.type !== "hidden" && e.type !== "checkbox" && !e.closest("p, .lede, .alert, .card-note"))
+      .map((e) => { const r = e.getBoundingClientRect(); return { h: Math.round(r.height), w: Math.round(r.width), t: (e.textContent || e.getAttribute("aria-label") || e.name || e.tagName).trim().slice(0, 30) }; })
+      .filter((x) => x.h > 0 && (x.h < 44 || x.w < 44)).slice(0, 8),
+  }));
+  if (m.sw > m.iw) { problems.push(`${user}/${name}/${device}/${theme}: horizontal overflow ${m.sw} > ${m.iw}`); }
+  if (m.theme !== theme) { problems.push(`${user}/${name}/${device}/${theme}: theme attribute is ${m.theme}`); }
+  if (device === "phone" && m.small.length) { problems.push(`${user}/${name}/${device}/${theme}: targets < 44px: ${JSON.stringify(m.small)}`); }
+  if (errors.length) { problems.push(`${user}/${name}/${device}/${theme}: ${errors.join(" | ")}`); errors.length = 0; }
+  if (!FINAL || (FINAL_PAGES.has(name) && user === "alice")) {
+    await page.screenshot({ path: path.join(OUT, `${user}-${name}-${device}-${theme}.png`), fullPage: !FINAL });
+    shots++;
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await sweep(browser, "alice", ADMIN_PAGES);
+    await sweep(browser, "carol", VIEWER_PAGES);
+  } finally {
+    await browser.close();
+  }
+  console.log(`${shots} screenshots in ${OUT}`);
+  if (problems.length) {
+    console.log("PROBLEMS:\n" + problems.map((p) => "  - " + p).join("\n"));
+    process.exitCode = 1;
+  } else {
+    console.log("no overflow, no console errors, no failed requests, all targets >= 44px on phone");
+  }
+})();

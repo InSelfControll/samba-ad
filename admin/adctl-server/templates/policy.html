@@ -1,121 +1,153 @@
 {% extends "base.html" %}
-{% block title %}Policy{% endblock %}
-{% block content %}
-<h1>Access policy</h1>
-<p class="muted">Single source of Linux access rules: <code>{{ path }}</code>. Keys are inventory groups; a host receives the union of its groups' rules. AD stores <em>who</em>, this file stores <em>what</em>.</p>
-{% for p in problems %}<div class="flash err">Policy file problem: {{ p }}</div>{% endfor %}
-
-{% if page.can_write %}
-<div class="toolbar">
-  <form method="post" action="/policy/preview"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button>Preview (ansible --check --diff)</button></form>
-  <form method="post" action="/policy/apply"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="primary" onclick="return confirm('Run the client playbook against every managed host and commit the policy file?')">Apply + commit</button></form>
-  {% if !unused_groups.is_empty() %}
-  <form method="post" action="/policy/sections" class="inline">
-    <input type="hidden" name="csrf" value="{{ page.csrf }}">
-    <select name="group">{% for g in unused_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select>
-    <button class="small">Add section</button>
-  </form>
+{% block title %}Access policy{% endblock %}
+{% block crumbs %}<li aria-current="page">Policy</li>{% endblock %}
+{% block heading %}Access policy{% endblock %}
+{% block lede %}<p class="lede">The single source of Linux access rules: <code>{{ path }}</code>. Keys are inventory groups; a host receives the union of its groups' rules. AD stores <em>who</em>, this file stores <em>what</em>.</p>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <form method="post" action="/policy/preview"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Preview (check + diff)</button></form>
+  <form method="post" action="/policy/apply" data-confirm="Run the client playbook against every managed host and commit access_policy.yml?" data-confirm-action="Apply and commit"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Apply + commit</button></form>
+  {% else %}
+  <button type="button" class="btn" disabled title="Read-only: viewers cannot run previews"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>Preview (check + diff)</button>
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot apply the policy"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Apply + commit</button>
   {% endif %}
+{% endblock %}
+{% block content %}
+{% for p in problems %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">Policy file problem: {{ p }}</div></div>{% endfor %}
+
+{% if page.can_write && !unused_groups.is_empty() %}
+<div class="card-note cluster-between">
+  <span>Inventory groups without a policy section: {% for g in unused_groups %}<code>{{ g }}</code> {% endfor %}</span>
+  <form method="post" action="/policy/sections" class="inline-form">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <label class="visually-hidden" for="add-section">Group to add a section for</label>
+    <select id="add-section" name="group">{% for g in unused_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select>
+    <button class="btn btn-sm"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"></use></svg>Add section</button>
+  </form>
 </div>
 {% endif %}
 
 {% for s in sections %}
-<section class="panel policy-section" id="section-{{ s.name }}">
-  <header class="row">
-    <h2>{{ s.name }}</h2>
+<section class="card policy-section" id="section-{{ s.name }}" aria-labelledby="h-sec-{{ s.name }}">
+  <div class="card-head">
+    <h2 id="h-sec-{{ s.name }}"><svg class="icon" aria-hidden="true"><use href="#i-policy"></use></svg>{{ s.name }}</h2>
     {% if page.can_write %}
-    <form method="post" action="/policy/{{ s.name }}/remove" onsubmit="return confirm('Remove the whole {{ s.name }} section?')">
-      <input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="small warn">Remove section</button>
+    <form method="post" action="/policy/{{ s.name }}/remove" data-confirm="Remove the whole {{ s.name }} section (login groups, sudo and directory rules)?" data-confirm-action="Remove section">
+      <input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm btn-danger"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"></use></svg>Remove section</button>
     </form>
     {% endif %}
-  </header>
+  </div>
 
-  <h3>Login groups</h3>
+  <div class="rule-head"><h3>Login groups</h3></div>
   {% if page.can_write %}
-  <form method="post" action="/policy/{{ s.name }}/login_groups" class="inline">
+  <form method="post" action="/policy/{{ s.name }}/login_groups" class="input-row">
     <input type="hidden" name="csrf" value="{{ page.csrf }}">
-    <input name="login_groups" value="{{ s.login_groups }}" placeholder="linux-login-all linux-login-production" size="60">
-    <button class="small">Save</button>
+    <label class="visually-hidden" for="lg-{{ s.name }}">Login groups for {{ s.name }}, space separated</label>
+    <input id="lg-{{ s.name }}" name="login_groups" value="{{ s.login_groups }}" placeholder="linux-login-all linux-login-production" autocapitalize="none" spellcheck="false" aria-describedby="lg-{{ s.name }}-help">
+    <button class="btn">Save</button>
   </form>
+  <p class="help muted small" id="lg-{{ s.name }}-help">AD groups whose members may log in to hosts of this inventory group, separated by spaces.</p>
   {% else %}
   <p>{% if s.login_groups.is_empty() %}<span class="muted">none</span>{% else %}<code>{{ s.login_groups }}</code>{% endif %}</p>
   {% endif %}
 
-  <h3>Sudo rules</h3>
-  <table class="compact">
-    <thead><tr><th>Group</th><th>Run as</th><th>NOPASSWD</th><th>Commands</th>{% if page.can_write %}<th></th>{% endif %}</tr></thead>
+  <div class="rule-head"><h3>Sudo rules</h3>
+    {% if page.can_write %}<details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"></use></svg>Add sudo rule</summary>
+    <div class="body">
+    <form method="post" action="/policy/{{ s.name }}/sudo" class="form-grid">
+      <input type="hidden" name="csrf" value="{{ page.csrf }}">
+      <div class="field"><label for="sg-{{ s.name }}">AD group <span class="req" aria-hidden="true">*</span></label><input id="sg-{{ s.name }}" name="group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" placeholder="linux-app-writers" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label for="sr-{{ s.name }}">Run as</label><input id="sr-{{ s.name }}" name="runas" value="root" pattern="[A-Za-z0-9_.\-]+"></div>
+      <div class="field"><span class="field-label">Password</span><label class="check"><input type="checkbox" name="nopasswd" value="1"> NOPASSWD</label></div>
+      <div class="field span-all"><label for="sc-{{ s.name }}">Commands <span class="req" aria-hidden="true">*</span></label><textarea id="sc-{{ s.name }}" name="commands" rows="3" required placeholder="/usr/bin/systemctl restart app.service" aria-describedby="sc-{{ s.name }}-help"></textarea><span class="help" id="sc-{{ s.name }}-help">One per line: absolute paths, or <code>ALL</code>.</span></div>
+      <div class="form-actions"><button class="btn btn-primary btn-sm">Add rule</button></div>
+    </form></div></details>{% endif %}
+  </div>
+  <div class="table-wrap stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Group</th><th scope="col">Run as</th><th scope="col">Password</th><th scope="col">Commands</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
     <tbody>
     {% for r in s.sudo %}
     <tr>
-      <td>{{ r.group }}</td><td>{{ r.runas }}</td><td>{% if r.nopasswd %}yes{% else %}no{% endif %}</td>
-      <td>{% for c in r.commands %}<code>{{ c }}</code><br>{% endfor %}</td>
-      {% if page.can_write %}<td><form method="post" action="/policy/{{ s.name }}/sudo/{{ loop.index0 }}/remove"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="x" title="remove rule">&times;</button></form></td>{% endif %}
+      <td class="row-title" data-label="Group">{{ r.group }}</td><td data-label="Run as">{{ r.runas }}</td><td data-label="Password">{% if r.nopasswd %}<span class="badge badge-warn">NOPASSWD</span>{% else %}required{% endif %}</td>
+      <td data-label="Commands"><div class="cmd-list">{% for c in r.commands %}<code>{{ c }}</code>{% endfor %}</div></td>
+      {% if page.can_write %}<td class="actions"><form method="post" action="/policy/{{ s.name }}/sudo/{{ loop.index0 }}/remove" data-confirm="Remove the sudo rule for {{ r.group }} from {{ s.name }}?" data-confirm-action="Remove rule"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm btn-danger">Remove</button></form></td>{% endif %}
     </tr>
     {% endfor %}
-    {% if s.sudo.is_empty() %}<tr><td colspan="5" class="muted">no sudo rules</td></tr>{% endif %}
+    {% if s.sudo.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}5{% else %}4{% endif %}"><strong>No sudo rules</strong></td></tr>{% endif %}
     </tbody>
   </table>
-  {% if page.can_write %}
-  <details><summary class="small">Add sudo rule</summary>
-  <form method="post" action="/policy/{{ s.name }}/sudo" class="grid">
-    <input type="hidden" name="csrf" value="{{ page.csrf }}">
-    <label>AD group <input name="group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" placeholder="linux-app-writers"></label>
-    <label>Run as <input name="runas" value="root" pattern="[A-Za-z0-9_.\-]+"></label>
-    <label class="check"><input type="checkbox" name="nopasswd" value="1"> NOPASSWD</label>
-    <label class="wide">Commands (one per line, absolute paths or ALL) <textarea name="commands" rows="3" required placeholder="/usr/bin/systemctl restart app.service"></textarea></label>
-    <div class="actions"><button class="small">Add rule</button></div>
-  </form></details>
-  {% endif %}
+  </div>
 
-  <h3>Directories</h3>
-  <table class="compact">
-    <thead><tr><th>Path</th><th>Owner</th><th>Group</th><th>Mode</th><th>ACL</th><th>Default ACL</th>{% if page.can_write %}<th></th>{% endif %}</tr></thead>
+  <div class="rule-head"><h3>Directories</h3>
+    {% if page.can_write %}<details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"></use></svg>Add directory rule</summary>
+    <div class="body">
+    <form method="post" action="/policy/{{ s.name }}/directories" class="form-grid">
+      <input type="hidden" name="csrf" value="{{ page.csrf }}">
+      <div class="field"><label for="dp-{{ s.name }}">Path <span class="req" aria-hidden="true">*</span></label><input id="dp-{{ s.name }}" name="path" required placeholder="/srv/app" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label for="do-{{ s.name }}">Owner</label><input id="do-{{ s.name }}" name="owner" value="root" pattern="[a-z_][a-z0-9_.\-]{0,31}"></div>
+      <div class="field"><label for="dg-{{ s.name }}">Group <span class="req" aria-hidden="true">*</span></label><input id="dg-{{ s.name }}" name="group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false"></div>
+      <div class="field"><label for="dm-{{ s.name }}">Mode</label><input id="dm-{{ s.name }}" name="mode" value="2770" pattern="[0-7]{3,4}" inputmode="numeric"></div>
+      <div class="field span-all"><label for="da-{{ s.name }}">ACL entries</label><textarea id="da-{{ s.name }}" name="acl" rows="2" placeholder="linux-app-readers:rx" aria-describedby="da-{{ s.name }}-help"></textarea><span class="help" id="da-{{ s.name }}-help"><code>group:perms</code>, one per line.</span></div>
+      <div class="field"><span class="field-label">Default ACL</span><label class="check"><input type="checkbox" name="default_acl" value="1" checked> Also apply as default ACL</label></div>
+      <div class="form-actions"><button class="btn btn-primary btn-sm">Add rule</button></div>
+    </form></div></details>{% endif %}
+  </div>
+  <div class="table-wrap stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Path</th><th scope="col">Owner</th><th scope="col">Group</th><th scope="col">Mode</th><th scope="col">ACL</th><th scope="col">Default ACL</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
     <tbody>
     {% for d in s.directories %}
     <tr>
-      <td><code>{{ d.path }}</code></td><td>{{ d.owner }}</td><td>{{ d.group }}</td><td>{{ d.mode }}</td>
-      <td>{% for a in d.acl %}<code>{{ a }}</code> {% endfor %}</td><td>{% if d.default_acl %}yes{% else %}no{% endif %}</td>
-      {% if page.can_write %}<td><form method="post" action="/policy/{{ s.name }}/directories/{{ loop.index0 }}/remove"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="x" title="remove rule">&times;</button></form></td>{% endif %}
+      <td class="row-title" data-label="Path"><code>{{ d.path }}</code></td><td data-label="Owner">{{ d.owner }}</td><td data-label="Group">{{ d.group }}</td><td data-label="Mode" class="num">{{ d.mode }}</td>
+      <td data-label="ACL"><div class="cmd-list">{% for a in d.acl %}<code>{{ a }}</code>{% endfor %}{% if d.acl.is_empty() %}<span class="muted">—</span>{% endif %}</div></td><td data-label="Default ACL">{% if d.default_acl %}yes{% else %}no{% endif %}</td>
+      {% if page.can_write %}<td class="actions"><form method="post" action="/policy/{{ s.name }}/directories/{{ loop.index0 }}/remove" data-confirm="Remove the directory rule for {{ d.path }} from {{ s.name }}?" data-confirm-action="Remove rule"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm btn-danger">Remove</button></form></td>{% endif %}
     </tr>
     {% endfor %}
-    {% if s.directories.is_empty() %}<tr><td colspan="7" class="muted">no directory rules</td></tr>{% endif %}
+    {% if s.directories.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}7{% else %}6{% endif %}"><strong>No directory rules</strong></td></tr>{% endif %}
     </tbody>
   </table>
-  {% if page.can_write %}
-  <details><summary class="small">Add directory rule</summary>
-  <form method="post" action="/policy/{{ s.name }}/directories" class="grid">
-    <input type="hidden" name="csrf" value="{{ page.csrf }}">
-    <label>Path <input name="path" required placeholder="/srv/app"></label>
-    <label>Owner <input name="owner" value="root" pattern="[a-z_][a-z0-9_.\-]{0,31}"></label>
-    <label>Group <input name="group" required pattern="[a-z_][a-z0-9_.\-]{0,31}"></label>
-    <label>Mode <input name="mode" value="2770" pattern="[0-7]{3,4}"></label>
-    <label class="wide">ACL entries (group:perms, one per line) <textarea name="acl" rows="2" placeholder="linux-app-readers:rx"></textarea></label>
-    <label class="check"><input type="checkbox" name="default_acl" value="1" checked> also as default ACL</label>
-    <div class="actions"><button class="small">Add rule</button></div>
-  </form></details>
-  {% endif %}
+  </div>
 </section>
 {% endfor %}
 
-<section class="panel">
-<h2>Effective policy per host</h2>
-<table>
-  <thead><tr><th>Host</th><th>Inventory groups</th><th>Login groups</th><th>Sudo</th><th>Directories</th></tr></thead>
-  <tbody>
-  {% for h in hosts %}
-  <tr>
-    <td><strong>{{ h.host }}</strong></td>
-    <td class="muted">{{ h.groups }}</td>
-    {% if let Some(e) = h.effective %}
-    <td>{% for g in e.login_groups %}<span class="tag">{{ g }}</span>{% endfor %}</td>
-    <td>{% for r in e.sudo %}<div>{{ r.group }} → {{ r.runas }}{% if r.nopasswd %} NOPASSWD{% endif %}: {% for c in r.commands %}<code>{{ c }}</code> {% endfor %}<span class="muted">({{ r.source }})</span></div>{% endfor %}</td>
-    <td>{% for d in e.directories %}<div><code>{{ d.path }}</code> {{ d.owner }}:{{ d.group }} {{ d.mode }} <span class="muted">({{ d.source }})</span></div>{% endfor %}</td>
-    {% else %}
-    <td colspan="3" class="err">{{ h.error.as_deref().unwrap_or("") }}</td>
-    {% endif %}
-  </tr>
-  {% endfor %}
-  </tbody>
-</table>
+<section class="card card-flush" aria-labelledby="h-effective">
+  <div class="card-head"><h2 id="h-effective">Effective policy per host</h2><span class="muted small">union of each host's inventory groups</span></div>
+  <div class="table-wrap plain stackable">
+  <table class="data stackable">
+    <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Login groups</th><th scope="col">Sudo</th><th scope="col">Directories</th></tr></thead>
+    <tbody>
+    {% for h in hosts %}
+    <tr>
+      <td class="row-title" data-label="Host"><strong>{{ h.host }}</strong></td>
+      <td data-label="Inventory groups" class="muted">{{ h.groups }}</td>
+      {% if let Some(e) = h.effective %}
+      <td data-label="Login groups"><div class="tags">{% for g in e.login_groups %}<span class="tag">{{ g }}</span>{% endfor %}{% if e.login_groups.is_empty() %}<span class="muted">none</span>{% endif %}</div></td>
+      <td data-label="Sudo">{% for r in e.sudo %}<div class="rule-line">{{ r.group }} → {{ r.runas }}{% if r.nopasswd %} <span class="badge badge-warn">NOPASSWD</span>{% endif %}: {% for c in r.commands %}<code>{{ c }}</code>{% endfor %}<span class="src">({{ r.source }})</span></div>{% endfor %}{% if e.sudo.is_empty() %}<span class="muted">none</span>{% endif %}</td>
+      <td data-label="Directories">{% for d in e.directories %}<div class="rule-line"><code>{{ d.path }}</code> {{ d.owner }}:{{ d.group }} {{ d.mode }}<span class="src">({{ d.source }})</span></div>{% endfor %}{% if e.directories.is_empty() %}<span class="muted">none</span>{% endif %}</td>
+      {% else %}
+      <td colspan="3" data-label="Error" class="text-danger">{{ h.error.as_deref().unwrap_or("") }}</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    {% if hosts.is_empty() %}<tr><td class="empty" colspan="5"><strong>No hosts in the inventory</strong></td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="h-login-messages">
+  <div class="card-head"><h2 id="h-login-messages">Login messages</h2><span class="muted small">terminal text when SSH refuses an AD account · <code>{{ login_messages_path }}</code> · edit in git</span></div>
+  {% if let Some(m) = login_messages %}
+  <dl class="kv">
+    <dt>Disabled account</dt><dd><code>{{ m.disabled }}</code>{% if !m.reveal_before_password %} <span class="badge badge-warn">replaced by the generic text (reveal_before_password: false)</span>{% endif %}</dd>
+    <dt>Expired account</dt><dd><code>{{ m.expired }}</code></dd>
+    <dt>Generic (refused)</dt><dd><code>{{ m.refused }}</code></dd>
+    <dt>Shown for a disabled account</dt><dd><code>{{ m.disabled_effective() }}</code></dd>
+  </dl>
+  <p class="muted small">Reaches the user only over keyboard-interactive SSH authentication, which the client playbook enables. The KDC reports a disabled account before checking the password, so this text is also shown with a wrong password unless <code>reveal_before_password</code> is false.</p>
+  {% else %}
+  <p class="text-danger">{{ login_messages_problem.as_deref().unwrap_or("login_messages.yml not readable") }}</p>
+  {% endif %}
 </section>
 {% endblock %}

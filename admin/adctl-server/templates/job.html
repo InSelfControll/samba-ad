@@ -1,14 +1,27 @@
 {% extends "base.html" %}
 {% block title %}Job {{ job.summary.id }}{% endblock %}
+{% block crumbs %}<li><a href="/jobs">Jobs</a></li><li aria-current="page">{{ job.summary.id }}</li>{% endblock %}
+{% block heading %}{{ job.summary.title }} <span id="status" class="badge {{ status_class }}{% if running %} badge-running{% endif %}" role="status" aria-live="polite">{{ status_label }}</span>{% endblock %}
+{% block lede %}
+<div class="meta lede">
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-server"></use></svg>target <strong>{{ job.summary.target }}</strong></span>
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-users"></use></svg>{{ job.summary.started_by }}</span>
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"></use></svg>{{ started }} UTC</span>
+  <span>duration <strong id="duration">{{ duration }}</strong></span>
+  {% if let Some(c) = job.summary.exit_code %}<span>exit code <code>{{ c }}</code></span>{% endif %}
+</div>
+{% endblock %}
+{% block actions %}<a class="btn" href="/jobs">All jobs</a>{% endblock %}
 {% block content %}
-<h1>{{ job.summary.title }}</h1>
-<p class="muted">
-  <code>{{ job.summary.id }}</code> · target <strong>{{ job.summary.target }}</strong> · started by {{ job.summary.started_by }}
-  at {{ job.summary.started_at.format("%Y-%m-%d %H:%M:%S UTC") }} ·
-  status <span id="status" class="badge {% match job.summary.status %}{% when JobStatus::Running %}warn{% when JobStatus::Succeeded %}ok{% when JobStatus::Failed %}err{% endmatch %}">{{ job.summary.status|fmt("{:?}") }}</span>
-  · <a href="/jobs">all jobs</a>
-</p>
-<pre id="output" class="output" data-job="{{ job.summary.id }}" data-running="{{ running }}">{% if !running %}{% for l in job.output %}{{ l }}
-{% endfor %}{% endif %}</pre>
-<script src="/static/app.js"></script>
+<section class="terminal" aria-labelledby="h-log">
+  <div class="terminal-bar">
+    <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="grow" id="h-log">{{ job.summary.id }}</span>
+    <span id="line-count">{{ job.output.len() }} lines</span>
+    {% if running %}<button type="button" class="btn btn-ghost btn-sm" data-follow aria-pressed="true">Auto-scroll</button>{% endif %}
+  </div>
+  <pre id="output" class="output" data-job="{{ job.summary.id }}" data-running="{{ running }}" data-started="{{ job.summary.started_at.to_rfc3339() }}" tabindex="0" aria-label="Job output">{% for l in job.output %}{{ l }}
+{% endfor %}{% if running && job.output.is_empty() %}<span class="notice">waiting for output…</span>{% endif %}</pre>
+</section>
+{% if running %}<p class="muted small">Live output needs JavaScript; without it, reload this page to see progress.</p>{% endif %}
 {% endblock %}

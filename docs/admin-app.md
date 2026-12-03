@@ -44,7 +44,16 @@ certificate; the planned GUI pins it.
 
 ## Usage
 
-Log in with an AD account. Members of `linux-identity-admins` get read-write,
+Log in with an AD account. After login you land on the **Dashboard** (`/`):
+DC health, replication, last backup age, user/group/server counts, recent
+jobs and recent audit events. The UI is a responsive, server-rendered design
+system (light/dark, sidebar on desktop, drawer on phones; see
+[ui-design-system.md](ui-design-system.md)); `admin/tests/ui-shots.js`
+renders every page with Playwright and checks for horizontal overflow,
+console errors and touch-target size, and `admin/adctl-server/screenshots/`
+holds reference renders.
+
+ Members of `linux-identity-admins` get read-write,
 members of `linux-identity-viewers` read-only; everyone else is rejected. In
 the lab `alice` is an admin and `carol` a viewer (created with
 `adposix group ensure` / `adposix member add`).

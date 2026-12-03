@@ -1,39 +1,93 @@
 {% extends "base.html" %}
-{% block title %}Add machine{% endblock %}
+{% block title %}Add machine over SSH{% endblock %}
+{% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">Add machine</li>{% endblock %}
+{% block heading %}Add a machine over SSH{% endblock %}
+{% block lede %}<p class="lede">adctl connects over SSH, shows the host key for you to confirm, installs its own key, detects the distribution, runs preflight checks and then joins the machine with the client playbook. Nothing is changed before you confirm the fingerprint.</p>{% endblock %}
+{% block actions %}<a class="btn" href="/servers">Cancel</a>{% endblock %}
 {% block content %}
-<h1>Add a machine over SSH</h1>
-<p class="muted">adctl connects with SSH, shows the host key fingerprint for you to confirm, installs its own key, detects the distribution, installs python3 if needed, runs preflight checks and then joins the machine with the client playbook.</p>
-<section class="panel">
-<form method="post" action="/servers/onboard" class="grid" autocomplete="off">
-  <input type="hidden" name="csrf" value="{{ page.csrf }}">
-  <label>Inventory name (= AD computer name) <input name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="web01"></label>
-  <label>SSH host or IP <input name="address" required placeholder="10.0.11.2"></label>
-  <label>SSH port <input name="port" value="22" pattern="[0-9]{1,5}"></label>
-  <label>SSH user <input name="user" required value="root" pattern="[a-z_][a-z0-9_.\-]{0,31}"></label>
-  <label>Authentication
-    <select name="auth">
-      <option value="password">one-time password (installs adctl's key)</option>
-      <option value="key">adctl's SSH key is already authorized</option>
-    </select>
-  </label>
-  <label>One-time password <input name="password" type="password" placeholder="also used for sudo if the user is not root"></label>
-  <label class="wide">Inventory groups
-    <span>{% for g in inventory_groups %}<label class="check"><input type="checkbox" name="groups" value="{{ g }}"> {{ g }}</label>{% endfor %}</span>
-  </label>
-  <div class="actions"><button type="submit" class="primary">Scan host key</button> <a href="/servers">cancel</a></div>
-</form>
+
+<ol class="stepper" aria-label="Onboarding steps">
+  <li class="step step-current"><span class="step-num" aria-hidden="true">1</span><span class="step-name">Scan</span><span>Connection details and host key</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">2</span><span class="step-name">Confirm key</span><span>Compare the fingerprint</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">3</span><span class="step-name">Prepare</span><span>OS detection and preflight</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">4</span><span class="step-name">Join</span><span>Inventory and playbook</span></li>
+</ol>
+
+<section class="card" aria-labelledby="h-scan">
+  <div class="card-head"><h2 id="h-scan">Step 1 · Connection</h2></div>
+  {% if page.can_write %}
+  <form method="post" action="/servers/onboard" class="form-grid" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="ob-name">Inventory name <span class="req" aria-hidden="true">*</span></label>
+      <input id="ob-name" name="name" required pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" placeholder="web01" autocapitalize="none" spellcheck="false" aria-describedby="ob-name-help ob-name-err">
+      <span class="help" id="ob-name-help">Becomes the AD computer name.</span>
+      <span class="error" id="ob-name-err">Lower-case letters, digits, dots and dashes.</span>
+    </div>
+    <div class="field">
+      <label for="ob-address">SSH host or IP <span class="req" aria-hidden="true">*</span></label>
+      <input id="ob-address" name="address" required placeholder="10.0.11.2" autocapitalize="none" spellcheck="false" inputmode="url">
+    </div>
+    <div class="field">
+      <label for="ob-port">SSH port</label>
+      <input id="ob-port" name="port" value="22" pattern="[0-9]{1,5}" inputmode="numeric" aria-describedby="ob-port-err">
+      <span class="error" id="ob-port-err">A port number between 1 and 65535.</span>
+    </div>
+    <div class="field">
+      <label for="ob-user">SSH user <span class="req" aria-hidden="true">*</span></label>
+      <input id="ob-user" name="user" required value="root" pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false" aria-describedby="ob-user-help">
+      <span class="help" id="ob-user-help">A non-root user needs sudo; its password is used for <code>become</code>.</span>
+    </div>
+    <div class="field">
+      <label for="ob-auth">Authentication</label>
+      <select id="ob-auth" name="auth">
+        <option value="password">One-time password (installs adctl's key)</option>
+        <option value="key">adctl's SSH key is already authorized</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="ob-password">One-time password</label>
+      <input id="ob-password" name="password" type="password" autocomplete="off" aria-describedby="ob-password-help">
+      <span class="help" id="ob-password-help">Used once over SSH, then for sudo if the user is not root. Held in memory only while this onboarding is open.</span>
+    </div>
+    <fieldset class="field span-all" aria-describedby="ob-groups-help">
+      <legend>Inventory groups</legend>
+      <div class="check-group">{% for g in inventory_groups %}<label class="check"><input type="checkbox" name="groups" value="{{ g }}"> {{ g }}</label>{% endfor %}</div>
+      <span class="help" id="ob-groups-help">The first selected group carries the SSH connection variables.</span>
+    </fieldset>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>Scan host key</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">Read-only: viewers cannot onboard machines.</p>
+  {% endif %}
 </section>
-<section class="panel">
-<h2>adctl's SSH public key</h2>
-<p class="muted">To use key authentication, add this line to <code>~/.ssh/authorized_keys</code> of the SSH user on the target.</p>
-<pre class="small">{{ public_key }}</pre>
-</section>
+
+<details class="disclosure">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>adctl's SSH public key<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+    <p class="muted small">To use key authentication, add this line to <code>~/.ssh/authorized_keys</code> of the SSH user on the target.</p>
+    <pre class="fp">{{ public_key }}</pre>
+  </div>
+</details>
+
 {% if !pending.is_empty() %}
-<section class="panel">
-<h2>Open onboardings</h2>
-<table class="compact"><thead><tr><th>Host</th><th>Address</th><th>State</th><th>Started</th></tr></thead><tbody>
-{% for o in pending %}<tr><td><a href="/servers/onboard/{{ o.id }}">{{ o.name }}</a></td><td>{{ o.user }}@{{ o.address }}:{{ o.port }}</td><td>{{ o.state|fmt("{:?}") }}</td><td>{{ o.created_at.format("%H:%M:%S") }} by {{ o.started_by }}</td></tr>{% endfor %}
-</tbody></table>
+<section class="card card-flush" aria-labelledby="h-pending">
+  <div class="card-head"><h2 id="h-pending">Open onboardings <span class="count">{{ pending.len() }}</span></h2></div>
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Host</th><th scope="col">Address</th><th scope="col">State</th><th scope="col">Started</th></tr></thead>
+    <tbody>
+    {% for o in pending %}<tr>
+      <td class="row-title" data-label="Host"><a href="/servers/onboard/{{ o.id }}">{{ o.name }}</a></td>
+      <td data-label="Address"><code>{{ o.user }}@{{ o.address }}:{{ o.port }}</code></td>
+      <td data-label="State"><span class="badge {% match o.state %}{% when OnboardState::Ready %}badge-ok{% when OnboardState::Failed %}badge-danger{% when OnboardState::Joining %}badge-info{% else %}badge-warn{% endmatch %}">{{ o.state|fmt("{:?}") }}</span></td>
+      <td data-label="Started">{{ o.created_at.format("%H:%M:%S") }} UTC by {{ o.started_by }}</td>
+    </tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
 </section>
 {% endif %}
 {% endblock %}
