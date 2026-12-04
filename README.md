@@ -44,8 +44,8 @@ get which sudo commands, and which groups own or can access which directories.
 12. [Backup and recovery](docs/backup-restore.md)
 13. [Kubernetes](docs/kubernetes.md)
 14. [NixOS client](docs/nixos-client.md)
-14. [Migration runbook](docs/migration-runbook.md) and [rollback runbook](docs/rollback-runbook.md)
-15. [Acceptance test results](docs/acceptance-results.md)
+15. [Migration runbook](docs/migration-runbook.md) and [rollback runbook](docs/rollback-runbook.md)
+16. [Acceptance test results](docs/acceptance-results.md)
 16. [Installer: `adctl install`](docs/installer.md) and [web admin](docs/admin-app.md)
 
 ## Quick start (one host, one command)
