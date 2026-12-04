@@ -36,4 +36,3 @@ access_policy:
   staging:
     login_groups:
     - linux-login-all
-    - linux-adctl-smoke-205925
