@@ -330,6 +330,41 @@ pub fn host_join_steps(state: &SharedState, host: &str, user: &str) -> Vec<Step>
     ]
 }
 
+/// "Revoke now": `notes` (replication results) first, then the revoke-now
+/// playbook on every Linux client with the same Ansible command and inventory
+/// as a policy apply. The arguments are one JSON `--extra-vars` value; the
+/// names in it were validated by the caller.
+pub fn revoke_steps(
+    state: &SharedState,
+    notes: Vec<String>,
+    user: &str,
+    groups: &[String],
+    kill_sessions: bool,
+) -> Vec<Step> {
+    let vars = serde_json::json!({
+        "revoke_user": user,
+        "revoke_groups": groups,
+        "revoke_kill_sessions": kill_sessions,
+    })
+    .to_string();
+    let mut argv = state.config.repo_cmd(&state.config.ansible_cmd);
+    argv.extend(["--extra-vars".to_string(), vars]);
+    vec![
+        Step::Note(notes),
+        Step::Command {
+            label: format!("revoke now ({REVOKE_PLAYBOOK}): {}", argv.join(" ")),
+            argv,
+            cwd: Some(state.config.repo_root.clone()),
+            env: vec![(PLAYBOOK_ENV.to_string(), REVOKE_PLAYBOOK.to_string())],
+        },
+    ]
+}
+
+/// The Ansible wrapper (`ADCTL_ANSIBLE_CMD`) runs this playbook instead of
+/// `linux-clients.yml` when the variable is set.
+pub const PLAYBOOK_ENV: &str = "ADCTL_PLAYBOOK";
+pub const REVOKE_PLAYBOOK: &str = "revoke-now.yml";
+
 pub fn backup_steps(state: &SharedState) -> Vec<Step> {
     let argv = state.config.repo_cmd(&state.config.backup_cmd);
     vec![Step::Command {
@@ -347,5 +382,7 @@ pub fn kind_title(kind: JobKind, target: &str) -> String {
         JobKind::HostJoin => format!("Join/configure host {target}"),
         JobKind::DcBackup => "DC backup bundle".into(),
         JobKind::BackupVerify => "Verify newest backup bundle (checksum + encryption)".into(),
+        JobKind::RevokeNow => format!("Revoke now: {target} on all Linux servers"),
+        JobKind::WindowsJoin => format!("Join Windows machine {target} over WinRM"),
     }
 }

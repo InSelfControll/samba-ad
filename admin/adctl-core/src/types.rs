@@ -216,6 +216,22 @@ pub struct MemberRequest {
     pub member: String,
 }
 
+/// `POST /users/{name}/revoke-now`: apply a revocation on every Linux host
+/// now instead of waiting for the SSSD cache window.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RevokeNowRequest {
+    /// Groups whose cached membership lists are invalidated too (the group
+    /// the user was removed from).
+    #[serde(default)]
+    pub groups: Vec<String>,
+    /// Also end the user's running sessions and processes on every host.
+    #[serde(default)]
+    pub kill_sessions: bool,
+    /// Must repeat the user name when `kill_sessions` is set.
+    #[serde(default)]
+    pub confirm: String,
+}
+
 // ------------------------------------------------------------------- policy --
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -707,6 +723,12 @@ pub enum JobKind {
     /// `gpg --list-packets`): the bundle is intact and encrypted to the
     /// configured recipient. Not a restore test.
     BackupVerify,
+    /// "Revoke now": invalidate the SSSD caches for one user (and groups)
+    /// on every Linux host, optionally ending the user's sessions.
+    RevokeNow,
+    /// Join a Windows machine over WinRM (the generated join script, run
+    /// remotely).
+    WindowsJoin,
 }
 
 impl JobKind {
@@ -717,12 +739,18 @@ impl JobKind {
             JobKind::HostJoin => "host_join",
             JobKind::DcBackup => "dc_backup",
             JobKind::BackupVerify => "backup_verify",
+            JobKind::RevokeNow => "revoke_now",
+            JobKind::WindowsJoin => "windows_join",
         }
     }
     /// Only one Ansible run at a time: previews, applies and joins share a lane.
     pub fn lane(self) -> &'static str {
         match self {
-            JobKind::PolicyPreview | JobKind::PolicyApply | JobKind::HostJoin => "ansible",
+            JobKind::PolicyPreview
+            | JobKind::PolicyApply
+            | JobKind::HostJoin
+            | JobKind::RevokeNow => "ansible",
+            JobKind::WindowsJoin => "windows",
             JobKind::DcBackup | JobKind::BackupVerify => "backup",
         }
     }

@@ -100,6 +100,18 @@
       <div id="flash">
         {% if let Some(ok) = page.ok %}<div class="alert alert-ok" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><div class="alert-body">{{ ok }}</div></div>{% endif %}
         {% if let Some(err) = page.err %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ err }}</div></div>{% endif %}
+        {% if let Some(rv) = page.revoke %}
+        <div class="alert alert-warn" role="status" id="revoke-offer"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>
+          <div class="alert-body stack-sm">
+            <p><strong>Apply on all servers now?</strong> The change for <strong>{{ rv.user }}</strong>{% if !rv.group.is_empty() %} (removed from {{ rv.group }}){% endif %} is stored in AD. Each Linux server follows on its own within the revocation window; sessions that are already open keep their access until they end. <a href="/help/how-to#revoke-now">How this works</a></p>
+            <form method="post" action="/users/{{ rv.user }}/revoke-now" class="inline-form" data-confirm="Apply the change for {{ rv.user }} on every Linux server now? If the box is ticked, the user's running sessions and processes are ended on all servers." data-confirm-action="Apply now">
+              <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="group" value="{{ rv.group }}">
+              <label class="check"><input type="checkbox" name="kill_sessions" value="1"> Also end {{ rv.user }}'s running sessions</label>
+              <button class="btn btn-sm btn-primary">Apply on all servers now</button>
+            </form>
+          </div>
+        </div>
+        {% endif %}
       </div>
       {% block content %}{% endblock %}
     </main>

@@ -363,6 +363,7 @@ async fn organization_page(
             Flash {
                 ok: q.ok,
                 err: q.err,
+                ..Default::default()
             },
         ),
         domain: org.domain.clone(),

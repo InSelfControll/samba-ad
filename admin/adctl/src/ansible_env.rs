@@ -190,7 +190,7 @@ pub fn domain_yml(a: &Answers, dc_image: &str) -> String {
          ad_join_password: \"{{{{ lookup('ansible.builtin.file', '{pwfile}') }}}}\"\n\
          ad_computer_ou: \"OU=Linux,OU=Computers\"\n\n\
          dc_image: \"{image}\"\ndc_data_root: {data_root}\ndc_lan_subnet: {subnet}\ndc_lan_gateway: {gw}\ndc_network_driver: {driver}\n\n\
-         sssd_entry_cache_timeout: 300\nsssd_offline_credentials_days: 1\nsssd_offline_failed_login_attempts: 3\nsssd_offline_failed_login_delay: 5\nsssd_dyndns_update: true\n\n\
+         sssd_revocation_window: 300\nsssd_offline_credentials_days: 1\nsssd_offline_failed_login_attempts: 3\nsssd_offline_failed_login_delay: 5\nsssd_dyndns_update: true\n\n\
          # break-glass local admin: set breakglass_password_hash (mkpasswd -m sha-512)\n\
          # and breakglass_ssh_keys in an ansible-vault encrypted group_vars/all/vault.yml\n\
          breakglass_user: breakglass\n",

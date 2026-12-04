@@ -11,7 +11,27 @@ auth_provider = ad
 chpass_provider = ad
 ad_domain = {{ ad_domain }}
 krb5_realm = {{ ad_realm }}
-ad_server = {{ (sssd_ad_servers + ['_srv_']) | join(', ') if sssd_ad_servers else '_srv_' }}
+# Failover (docs/linux-clients.md#failover): every DC by name, in a fixed
+# order, then SRV discovery for DCs added later. With "_srv_" alone the first
+# lookup after an SSSD start depends on one DNS answer and one DC choice.
+ad_server = {{ (sssd_ad_servers_effective + ['_srv_']) | join(', ') }}
+# One unreachable DC (or DNS server) must cost seconds, not the login:
+# per-server DNS query, whole DNS operation, whole name resolution; then TCP
+# connect and LDAP operation limits. dns_resolver_timeout must stay above
+# dns_resolver_op_timeout, which must stay above the per-server timeout.
+{% if sssd_version is version('2.2.3', '>=') %}
+dns_resolver_server_timeout = {{ sssd_dns_resolver_server_timeout_ms }}
+{% endif %}
+dns_resolver_op_timeout = {{ sssd_dns_resolver_op_timeout }}
+dns_resolver_timeout = {{ sssd_dns_resolver_timeout }}
+ldap_network_timeout = {{ sssd_ldap_network_timeout }}
+# The DCs of this product are reached over IPv4; without this every dead DC
+# costs another dns_resolver_op_timeout for an AAAA lookup.
+lookup_family_order = {{ sssd_lookup_family_order }}
+# Kerberos helpers (krb5_child, and ldap_child via ldap_opt_timeout, default
+# 8 s) are killed after their timeout; a kill surfaces as "System error" at
+# login. They must outlast one dead KDC plus slow DNS.
+krb5_auth_timeout = {{ sssd_krb5_auth_timeout }}
 
 # Use explicit AD POSIX attributes; never synthesize IDs from SIDs.
 ldap_id_mapping = false
@@ -30,8 +50,11 @@ ad_gpo_access_control = disabled
 
 # Cache & revocation (docs/linux-clients.md#revocation)
 cache_credentials = true
-entry_cache_timeout = {{ sssd_entry_cache_timeout }}
-refresh_expired_interval = {{ (sssd_entry_cache_timeout * 0.75) | int }}
+# Everything below is derived from ONE variable, sssd_revocation_window
+# ({{ sssd_revocation_window }} s): a cached entry is at most window/2 old, and the
+# NSS memory cache ([nss] memcache_timeout) may hold a copy for another window/2.
+entry_cache_timeout = {{ sssd_entry_cache_timeout_effective }}
+refresh_expired_interval = {{ sssd_refresh_expired_interval_effective }}
 krb5_store_password_if_offline = false
 account_cache_expiration = {{ [sssd_offline_credentials_days | int, 1] | max }}
 
@@ -45,11 +68,29 @@ enumerate = false
 ignore_group_members = false
 
 [nss]
+memcache_timeout = {{ sssd_memcache_timeout_effective }}
 # local accounts that AD must never shadow
 filter_users = root, {{ breakglass_user | default('breakglass') }}
 filter_groups = root, wheel, sudo, adm, {{ breakglass_user | default('breakglass') }}
 
+[pac]
+# The AD provider answers a login's group lookup from the PAC of the user's
+# PREVIOUS login for pac_lifetime (default 300 s) without asking a DC: the
+# first new session after a revocation still had the old groups (measured,
+# docs/linux-clients.md#revocation). Keep it no longer than pam_id_timeout,
+# so it only ever serves the login it came from.
+pac_lifetime = {{ sssd_pac_lifetime }}
+
 [pam]
+# A login refreshes the user's groups from a DC unless the previous refresh is
+# younger than this.
+pam_id_timeout = {{ sssd_pam_id_timeout }}
+{% if sssd_version is version('2.5.1', '>=') %}
+# Default "no_session": no online refresh while the user still has a session on
+# the host, so a revoked user with an open shell kept the old groups in NEW
+# sessions for the whole cache time. "always" refreshes at every login.
+pam_initgroups_scheme = always
+{% endif %}
 offline_credentials_expiration = {{ sssd_offline_credentials_days }}
 offline_failed_login_attempts = {{ sssd_offline_failed_login_attempts }}
 offline_failed_login_delay = {{ sssd_offline_failed_login_delay }}

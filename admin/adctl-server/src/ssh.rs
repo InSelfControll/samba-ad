@@ -340,13 +340,24 @@ pub struct Detected {
     pub hostname: String,
 }
 
-const DETECT: &str = "cat /etc/os-release 2>/dev/null; echo \"__UID=$(id -u)\"; echo \"__PY=$(command -v python3 2>/dev/null)\"; echo \"__SUDO=$(command -v sudo 2>/dev/null)\"; echo \"__DIG=$(command -v dig 2>/dev/null)\"; echo \"__HOST=$(hostname 2>/dev/null)\"";
+const DETECT: &str = "cat /etc/os-release 2>/dev/null; echo \"__UID=$(id -u)\"; echo \"__PY=$(command -v python3 2>/dev/null)\"; echo \"__SUDO=$(command -v sudo 2>/dev/null)\"; echo \"__DIG=$(command -v dig 2>/dev/null)\"; echo \"__HOST=$(hostname 2>/dev/null)\"; echo \"__UNAME=$(uname -s 2>/dev/null)\"; echo \"__SWNAME=$(sw_vers -productName 2>/dev/null)\"; echo \"__SWVER=$(sw_vers -productVersion 2>/dev/null)\"";
 
 pub fn parse_detect(stdout: &str) -> Detected {
     let mut os_text = String::new();
     let mut uid = None;
     let (mut py, mut sudo, mut dig, mut host) = (false, false, false, String::new());
+    let (mut uname, mut sw_name, mut sw_ver) = (String::new(), String::new(), String::new());
     for line in stdout.lines() {
+        if let Some(v) = line.strip_prefix("__UNAME=") {
+            uname = v.trim().to_string();
+            continue;
+        } else if let Some(v) = line.strip_prefix("__SWNAME=") {
+            sw_name = v.trim().to_string();
+            continue;
+        } else if let Some(v) = line.strip_prefix("__SWVER=") {
+            sw_ver = v.trim().to_string();
+            continue;
+        }
         if let Some(v) = line.strip_prefix("__UID=") {
             uid = v.trim().parse().ok();
         } else if let Some(v) = line.strip_prefix("__PY=") {
@@ -363,7 +374,11 @@ pub fn parse_detect(stdout: &str) -> Detected {
         }
     }
     Detected {
-        os: osinfo::parse_os_release(&os_text),
+        os: if uname == "Darwin" {
+            osinfo::macos(&sw_name, &sw_ver)
+        } else {
+            osinfo::parse_os_release(&os_text)
+        },
         uid,
         python3: py,
         sudo,
@@ -463,15 +478,20 @@ impl Ssh {
         &self,
         t: &Target,
         dcs: &[String],
+        python: bool,
     ) -> Result<Vec<(String, bool)>, AppError> {
         const SCRIPT: &str = "import socket,sys\nfor h in sys.argv[1:]:\n  for p in (88,389,445,464):\n    s=socket.socket(); s.settimeout(3)\n    try:\n      s.connect((h,p)); r='ok'\n    except Exception as e:\n      r='fail '+str(e)\n    finally:\n      s.close()\n    print(f'{h}:{p} {r}')\n";
         for d in dcs {
             validate::hostname(d)?;
         }
-        let remote = format!("python3 -c \"$(cat)\" {}", dcs.join(" "));
-        let out = self
-            .run_key(t, &remote, Some(SCRIPT.as_bytes()), CONNECT_TIMEOUT)
-            .await?;
+        let out = if python {
+            let remote = format!("python3 -c \"$(cat)\" {}", dcs.join(" "));
+            self.run_key(t, &remote, Some(SCRIPT.as_bytes()), CONNECT_TIMEOUT)
+                .await?
+        } else {
+            self.run_key(t, &nc_port_check(dcs), None, CONNECT_TIMEOUT)
+                .await?
+        };
         if !out.success() {
             return Err(AppError::BadRequest(format!(
                 "port check on target failed: {}",
@@ -489,9 +509,41 @@ impl Ssh {
     }
 }
 
+/// The port check for a target without Python (macOS): the BSD `nc` that
+/// ships with the system, 3 s connect timeout (`-G`). Host names were
+/// validated by the caller.
+pub fn nc_port_check(dcs: &[String]) -> String {
+    format!(
+        "for h in {}; do for p in 88 389 445 464; do if nc -z -G 3 \"$h\" \"$p\" >/dev/null 2>&1; then echo \"$h:$p ok\"; else echo \"$h:$p fail\"; fi; done; done",
+        dcs.join(" ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_macos() {
+        let d = parse_detect("__UID=501\n__PY=\n__SUDO=/usr/bin/sudo\n__DIG=/usr/bin/dig\n__HOST=mac01.local\n__UNAME=Darwin\n__SWNAME=macOS\n__SWVER=14.5\n");
+        assert_eq!(d.os.family, osinfo::OsFamily::Macos);
+        assert_eq!(d.os.pretty_name, "macOS 14.5");
+        assert!(!d.python3 && d.sudo && d.dig);
+        assert_eq!(d.uid, Some(501));
+        // Linux output with the extra probe lines is unchanged
+        let l = parse_detect("ID=debian\nVERSION_ID=13\n__UID=0\n__PY=/usr/bin/python3\n__SUDO=\n__DIG=\n__HOST=x\n__UNAME=Linux\n__SWNAME=\n__SWVER=\n");
+        assert_eq!(l.os.family, osinfo::OsFamily::Debian);
+        assert_eq!(l.os.version, "13");
+    }
+
+    #[test]
+    fn nc_port_check_command() {
+        let c = nc_port_check(&["dc1.ad.example.com".into(), "dc2.ad.example.com".into()]);
+        assert!(c.starts_with(
+            "for h in dc1.ad.example.com dc2.ad.example.com; do for p in 88 389 445 464;"
+        ));
+        assert!(c.contains("nc -z -G 3"));
+    }
 
     #[test]
     fn detect_parsing() {

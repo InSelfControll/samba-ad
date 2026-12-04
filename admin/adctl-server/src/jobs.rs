@@ -33,6 +33,17 @@ pub enum Step {
         cwd: Option<PathBuf>,
         env: Vec<(String, String)>,
     },
+    /// Lines written to the job log as they are (results of work done before
+    /// the job started).
+    Note(Vec<String>),
+    /// A command that reads `stdin`. The bytes are written to the child and
+    /// never logged or stored; this is how secrets reach a helper.
+    CommandStdin {
+        label: String,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        stdin: Vec<u8>,
+    },
     /// `git commit` a single path if (and only if) it changed.
     GitCommitIfChanged {
         repo: PathBuf,
@@ -260,7 +271,24 @@ impl JobRunner {
                     env,
                 } => {
                     job.push(format!("$ {label}"), &mut log);
-                    run_command(&job, &argv, cwd.as_deref(), &env, &mut log).await
+                    run_command(&job, &argv, cwd.as_deref(), &env, None, &mut log).await
+                }
+                Step::Note(lines) => {
+                    for l in lines {
+                        job.push(l, &mut log);
+                    }
+                    (Some(0), true)
+                }
+                Step::CommandStdin {
+                    label,
+                    argv,
+                    env,
+                    mut stdin,
+                } => {
+                    job.push(format!("$ {label}"), &mut log);
+                    let r = run_command(&job, &argv, None, &env, Some(&stdin), &mut log).await;
+                    stdin.iter_mut().for_each(|b| *b = 0);
+                    r
                 }
                 Step::GitCommitIfChanged {
                     repo,
@@ -283,7 +311,8 @@ impl JobRunner {
                         rel.clone(),
                     ];
                     job.push(format!("$ git diff --quiet HEAD -- {rel}"), &mut log);
-                    let (dcode, _) = run_command(&job, &diff, Some(&repo), &[], &mut log).await;
+                    let (dcode, _) =
+                        run_command(&job, &diff, Some(&repo), &[], None, &mut log).await;
                     if dcode == Some(0) {
                         job.push("nothing to commit (file unchanged)".into(), &mut log);
                         (Some(0), true)
@@ -302,11 +331,11 @@ impl JobRunner {
                             rel.clone(),
                         ];
                         job.push(format!("$ git commit -- {rel}"), &mut log);
-                        let r = run_command(&job, &argv, Some(&repo), &[], &mut log).await;
+                        let r = run_command(&job, &argv, Some(&repo), &[], None, &mut log).await;
                         if r.1 {
                             let show =
                                 vec!["git".into(), "log".into(), "-1".into(), "--oneline".into()];
-                            run_command(&job, &show, Some(&repo), &[], &mut log).await;
+                            run_command(&job, &show, Some(&repo), &[], None, &mut log).await;
                         }
                         r
                     }
@@ -375,11 +404,16 @@ async fn run_command(
     argv: &[String],
     cwd: Option<&std::path::Path>,
     env: &[(String, String)],
+    stdin: Option<&[u8]>,
     log: &mut Option<std::fs::File>,
 ) -> (Option<i32>, bool) {
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("PYTHONUNBUFFERED", "1")
@@ -399,6 +433,12 @@ async fn run_command(
             return (None, false);
         }
     };
+    if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        use tokio::io::AsyncWriteExt;
+        // the child may exit before reading everything: EPIPE is not an error here
+        let _ = pipe.write_all(data).await;
+        let _ = pipe.shutdown().await;
+    }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
     if let Some(out) = child.stdout.take() {
         let tx = tx.clone();

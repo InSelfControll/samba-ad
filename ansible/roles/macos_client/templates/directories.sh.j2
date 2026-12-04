@@ -1,0 +1,52 @@
+#!/bin/bash
+# Rendered by the Ansible role macos_client for {{ inventory_hostname }}. UNVERIFIED on real macOS.
+# Managed directories of the access policy: owner, group, mode and one ACL
+# entry per group (`chmod +a`), inherited by new files and directories when
+# the rule says default_acl. Never recursive: existing content is not touched.
+set -u
+LS_ACL=${LS_ACL:-/bin/ls -lde}
+STATE_DIR=${MACOS_STATE_DIR:-{{ macos_state_dir | quote }}}
+[ -d "$STATE_DIR" ] || { mkdir -p "$STATE_DIR" && chmod 0700 "$STATE_DIR"; }
+
+# perms "rwx" -> macOS ACL permission names (directory and file meanings share bits)
+ace_perms() {
+  p=""
+  case "$1" in *r*) p="read,readattr,readextattr,readsecurity" ;; esac
+  case "$1" in *w*) p="${p:+$p,}write,append,delete_child,writeattr,writeextattr" ;; esac
+  case "$1" in *x*|*X*) p="${p:+$p,}execute" ;; esac
+  printf '%s' "$p"
+}
+
+# ensure_dir PATH OWNER GROUP MODE INHERIT(0|1) GROUP:PERMS...
+ensure_dir() {
+  path=$1 owner=$2 group=$3 mode=$4 inherit=$5; shift 5
+  spec="$owner $group $mode $inherit $*"
+  key=$(printf '%s' "$path" | cksum | awk '{print $1}')
+  state="$STATE_DIR/dir-$key"
+  if [ -d "$path" ] && [ -f "$state" ] && [ "$(cat "$state")" = "$spec
+$($LS_ACL "$path" 2>/dev/null)" ]; then
+    echo "OK: $path"
+    return 0
+  fi
+  [ -d "$path" ] || mkdir -p "$path" || { echo "ERROR: cannot create $path"; exit 2; }
+  chown "$owner:$group" "$path" || { echo "ERROR: chown $owner:$group $path"; exit 3; }
+  chmod "$mode" "$path" || { echo "ERROR: chmod $mode $path"; exit 3; }
+  for entry in "$@"; do
+    g=${entry%%:*}; perms=$(ace_perms "${entry#*:}")
+    [ -n "$perms" ] || continue
+    # drop the ACL entries this group already has (highest index first), then add ours
+    for idx in $($LS_ACL "$path" 2>/dev/null | sed -n "s/^ *\([0-9][0-9]*\): group:\(.*\\\\\)\{0,1\}$g .*/\1/p" | sort -rn); do
+      chmod -a# "$idx" "$path"
+    done
+    if [ "$inherit" = 1 ]; then perms="$perms,file_inherit,directory_inherit"; fi
+    chmod +a "group:$g allow $perms" "$path" || { echo "ERROR: chmod +a group:$g on $path (does the group resolve?)"; exit 4; }
+  done
+  printf '%s\n%s\n' "$spec" "$($LS_ACL "$path" 2>/dev/null)" > "$state"
+  echo "CHANGED: $path ($owner:$group $mode, ACL: $*)"
+}
+
+{% for d in effective_policy.directories %}
+ensure_dir {{ d.path | quote }} {{ d.owner | quote }} {{ d.group | quote }} {{ d.mode | quote }} {{ '1' if d.default_acl | default(false) else '0' }}{% for a in d.acl | default([]) %} {{ (a.group ~ ':' ~ a.perms) | quote }}{% endfor %}
+
+{% endfor %}
+echo "OK: {{ effective_policy.directories | length }} managed directories checked"

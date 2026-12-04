@@ -1,4 +1,4 @@
-# {{ ansible_managed }}
+# {{ ansible_managed | default('Ansible managed') }}
 # Source: access_policy (group_vars/all/access_policy.yml). Do not edit here.
 {% for r in effective_policy.sudo %}
 # from access_policy.{{ r.source }}

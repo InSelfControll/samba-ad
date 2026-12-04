@@ -73,6 +73,83 @@
     mode: "{{ sssd_dir_mode }}"
   loop: [/etc/sssd, /etc/sssd/conf.d]
 
+# Some options exist only in newer SSSD (pam_initgroups_scheme: 2.5.1); an
+# unknown option fails `sssctl config-check`, so the template asks the version.
+- name: Installed SSSD version
+  ansible.builtin.command: sssd --version
+  register: _sssd_version
+  changed_when: false
+
+- name: SSSD version as a fact
+  ansible.builtin.set_fact:
+    sssd_version: "{{ _sssd_version.stdout | trim | regex_search('[0-9]+(\\.[0-9]+)+') }}"
+
+# docs/linux-clients.md#failover: name every DC in ad_server. Without an
+# explicit sssd_ad_servers the list is what the domain's SRV records say now
+# (adcli reads them; it is installed by ad_client_join). If the lookup fails
+# the host keeps SRV discovery only, exactly as before.
+- name: Domain controllers from DNS (when sssd_ad_servers is not set)
+  ansible.builtin.command:
+    argv: [adcli, info, "{{ ad_domain }}"]
+  register: _adcli_info
+  changed_when: false
+  failed_when: false
+  when: sssd_ad_servers | length == 0
+
+- name: Effective DC list for ad_server
+  ansible.builtin.set_fact:
+    sssd_ad_servers_effective: >-
+      {{ sssd_ad_servers if sssd_ad_servers | length > 0 else
+         ((_adcli_info.stdout | default('') | regex_findall('(?m)^domain-controllers = (.*)$') | first | default('')).split()
+          | map('lower') | unique | sort | list) }}
+
+- name: Timeouts derived from sssd_revocation_window are sane
+  ansible.builtin.assert:
+    that:
+      - sssd_revocation_window | int >= 20
+      - sssd_refresh_expired_interval_effective | int < sssd_entry_cache_timeout_effective | int
+      - sssd_dns_resolver_op_timeout | int < sssd_dns_resolver_timeout | int
+      - "sssd_resolver_options is match('^[a-z0-9: -]*$')"
+      - (sssd_dns_resolver_server_timeout_ms | int) < (sssd_dns_resolver_op_timeout | int) * 1000
+    fail_msg: "sssd_revocation_window must be >= 20 s and the DNS timeouts must nest (server < op < total)"
+    quiet: true
+
+# docs/linux-clients.md#failover: resolver options for SSSD's processes only.
+- name: Drop-in directory for sssd.service
+  ansible.builtin.file:
+    path: /etc/systemd/system/sssd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: sssd_resolver_options | length > 0
+
+- name: Resolver options for the SSSD processes (RES_OPTIONS)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/sssd.service.d/10-ad-resolver.conf
+    content: |
+      # Managed by Ansible (role sssd_client).
+      # glibc resolver options for SSSD and its Kerberos helpers only
+      # (docs/linux-clients.md#failover). /etc/resolv.conf is not changed.
+      [Service]
+      Environment="RES_OPTIONS={{ sssd_resolver_options }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: sssd_resolver_options | length > 0
+  notify:
+    - Reload systemd units
+    - Restart sssd
+
+- name: No resolver drop-in when sssd_resolver_options is empty
+  ansible.builtin.file:
+    path: /etc/systemd/system/sssd.service.d/10-ad-resolver.conf
+    state: absent
+  when: sssd_resolver_options | length == 0
+  notify:
+    - Reload systemd units
+    - Restart sssd
+
 # Older sssctl (e.g. SSSD 2.2 on Ubuntu 20.04) has no `-c`/`-s` options for
 # config-check, so it cannot validate an arbitrary temp file before install.
 # Detect the capability and fall back to a post-install check there.

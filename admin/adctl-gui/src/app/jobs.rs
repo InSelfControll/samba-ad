@@ -142,6 +142,7 @@ impl App {
                     Origin::Policy => self.policy.job = Some(id.clone()),
                     Origin::Servers => self.servers.job = Some(id.clone()),
                     Origin::Dcs => self.dcs.job = Some(id.clone()),
+                    Origin::Users => self.users.job = Some(id.clone()),
                 }
                 self.jobs.selected = Some(id.clone());
                 if let Some(list) = self.jobs.list.as_mut() {

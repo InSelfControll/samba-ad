@@ -295,9 +295,16 @@ async fn prepare(
     );
     if det.os.family == OsFamily::Unsupported {
         return Err(AppError::BadRequest(format!(
-            "unsupported distribution: {} (ID={}); supported: RHEL family (dnf), Debian/Ubuntu (apt), openSUSE/SLES (zypper). Nothing was changed.",
+            "unsupported distribution: {} (ID={}); supported: RHEL family (dnf), Debian/Ubuntu (apt), openSUSE/SLES (zypper), macOS (unverified). Nothing was changed.",
             det.os.pretty_name, det.os.id
         )));
+    }
+    let macos = det.os.is_macos();
+    if macos {
+        ob.log(
+            id,
+            "UNVERIFIED PLATFORM: macOS is handled by the macos_client role (dsconfigad bind, SSH/login-window access groups, sudoers, directory ACLs). The role is built and unit-tested but has never run against a real Mac. Read the macOS help page and keep a local administrator session open while it runs.",
+        );
     }
     if !as_root && !det.sudo {
         return Err(AppError::BadRequest(format!(
@@ -313,7 +320,15 @@ async fn prepare(
             "non-root user without a password: sudo must work without a password (sudo -n)",
         );
     }
-    if !det.python3 || !det.dig {
+    if macos {
+        // the macOS role needs no Python (raw + script modules) and dig ships
+        // with the system
+        if !det.dig {
+            return Err(AppError::BadRequest(
+                "dig is missing on this Mac (it ships with macOS); cannot run the preflight".into(),
+            ));
+        }
+    } else if !det.python3 || !det.dig {
         ob.log(
             id,
             format!("installing python3 and dig with {}", det.os.package_manager),
@@ -394,7 +409,7 @@ async fn prepare(
         }),
     }
     if !dcs.is_empty() {
-        match ssh.port_check(&t, &dcs).await {
+        match ssh.port_check(&t, &dcs, !macos).await {
             Ok(results) => {
                 let failed: Vec<String> = results
                     .iter()
@@ -480,6 +495,13 @@ pub async fn join(
         vars.push((
             adctl_core::inventory::COMPUTER_OU_VAR.into(),
             view.ou.clone(),
+        ));
+    }
+    if view.os.as_ref().is_some_and(|o| o.is_macos()) {
+        // routes the host to the macos_client role (playbook group_by)
+        vars.push((
+            adctl_core::osinfo::PLATFORM_VAR.into(),
+            adctl_core::osinfo::PLATFORM_MACOS.into(),
         ));
     }
     {

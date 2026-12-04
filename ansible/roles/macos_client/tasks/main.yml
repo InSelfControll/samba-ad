@@ -1,0 +1,87 @@
+# macOS AD client. BUILT BUT UNVERIFIED (docs/macos-clients.md): no Mac was
+# available, so none of this has run against macOS.
+#
+# No Python on the Mac: only `raw` and `script`. The scripts are rendered on
+# the controller into a private temporary directory, copied by the `script`
+# module over SSH, run with become, and removed on both sides.
+
+- name: Compute effective access policy for this host
+  ansible.builtin.set_fact:
+    effective_policy: "{{ access_policy | effective_access_policy(group_names) }}"
+
+- name: Inputs are usable
+  ansible.builtin.assert:
+    that:
+      - effective_policy.login_groups | length > 0
+      - macos_computer_name is match('^[A-Za-z0-9-]{1,15}$')
+      - macos_join_password_method in ['pty', 'argv']
+      - ad_join_password is string and ad_join_password | length > 0
+      - macos_default_shell is match('^/[A-Za-z0-9/_.-]+$')
+    fail_msg: >-
+      macos_client: needs at least one login group in the access policy, a
+      NetBIOS computer name of 1-15 characters, macos_join_password_method
+      pty|argv and the join password from the vault
+    quiet: true
+  no_log: true
+
+# Bootstrap without Python: the first contact is a raw command.
+- name: The target is macOS
+  ansible.builtin.raw: uname -s; sw_vers -productVersion
+  register: macos_probe
+  changed_when: false
+  failed_when: "'Darwin' not in macos_probe.stdout"
+
+- name: Apply on the Mac
+  block:
+    - name: Private directory on the controller for the rendered scripts
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: adctl-macos-
+      register: macos_tmp
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Render the scripts (the bind script holds the join password)
+      ansible.builtin.template:
+        src: "{{ item }}.sh.j2"
+        dest: "{{ macos_tmp.path }}/{{ item }}.sh"
+        mode: "0700"
+      loop: [bind, access, sudoers, directories]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      no_log: true
+
+    - name: Bind to AD and set the directory options (dsconfigad)
+      ansible.builtin.script: "{{ macos_tmp.path }}/bind.sh"
+      register: macos_bind
+      changed_when: "'CHANGED:' in macos_bind.stdout"
+
+    - name: SSH and login-window access groups from the policy's login groups
+      ansible.builtin.script: "{{ macos_tmp.path }}/access.sh"
+      register: macos_access
+      changed_when: "'CHANGED:' in macos_access.stdout"
+
+    - name: Sudo rules from the access policy (validated with visudo)
+      ansible.builtin.script: "{{ macos_tmp.path }}/sudoers.sh"
+      register: macos_sudoers
+      changed_when: "'CHANGED:' in macos_sudoers.stdout"
+
+    - name: Managed directories with inheritable ACL entries (never recursive)
+      ansible.builtin.script: "{{ macos_tmp.path }}/directories.sh"
+      register: macos_dirs
+      changed_when: "'CHANGED:' in macos_dirs.stdout"
+
+    - name: What was done
+      ansible.builtin.debug:
+        msg: "{{ (macos_bind.stdout_lines + macos_access.stdout_lines + macos_sudoers.stdout_lines + macos_dirs.stdout_lines) | select('match', '^(OK|CHANGED):') | list }}"
+  always:
+    - name: Remove the rendered scripts from the controller
+      ansible.builtin.file:
+        path: "{{ macos_tmp.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: macos_tmp.path is defined

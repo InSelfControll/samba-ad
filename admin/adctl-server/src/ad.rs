@@ -14,6 +14,7 @@ use crate::errors::AppError;
 use crate::state::SharedState;
 
 const LIST_SCRIPT: &str = include_str!("adlist.py");
+const REPL_SCRIPT: &str = include_str!("adrepl.py");
 
 #[derive(Deserialize)]
 struct AdposixOut {
@@ -267,4 +268,75 @@ pub async fn member(
         None,
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct ReplPeer {
+    dc: String,
+    ok: bool,
+    #[serde(default)]
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct ReplOut {
+    #[serde(default)]
+    peers: Vec<ReplPeer>,
+}
+
+/// One message per other DC, from the JSON `adrepl.py` prints.
+fn replication_messages(json: &str) -> Result<Vec<String>, String> {
+    let out: ReplOut = serde_json::from_str(json.trim()).map_err(|e| e.to_string())?;
+    Ok(out
+        .peers
+        .iter()
+        .map(|p| {
+            if p.ok {
+                format!("replicated to {}", p.dc)
+            } else {
+                format!(
+                    "NOT replicated to {} ({}): hosts bound to that DC see the change only after it replicates",
+                    p.dc,
+                    if p.detail.is_empty() { "no detail" } else { &p.detail }
+                )
+            }
+        })
+        .collect())
+}
+
+/// Ask every other DC to pull the domain partition from the primary DC now.
+/// A change adctl just wrote is otherwise on the other DCs only after
+/// Samba's change notification (seconds, in the pilot up to minutes), and an
+/// SSSD bound to such a DC keeps answering with the old state. Best effort:
+/// never an error, the messages say what happened.
+pub async fn replicate_now(state: &SharedState) -> Vec<String> {
+    let argv = cmd::podman_exec(state.config.primary_dc(), &["python3", "-"], true, &[]);
+    match cmd::run(&argv, Some(REPL_SCRIPT.as_bytes()), state.cmd_timeout()).await {
+        Ok(out) if out.success() => replication_messages(&out.stdout)
+            .unwrap_or_else(|e| vec![format!("replication to the other DCs not confirmed: {e}")]),
+        Ok(out) => vec![format!(
+            "replication to the other DCs not confirmed: {}",
+            out.message().lines().last().unwrap_or("")
+        )],
+        Err(e) => vec![format!("replication to the other DCs not confirmed: {e}")],
+    }
+}
+
+#[cfg(test)]
+mod repl_tests {
+    use super::replication_messages;
+
+    #[test]
+    fn replication_messages_report_each_peer() {
+        let m = replication_messages(
+            r#"{"self":"dc1.ad.example.com","peers":[{"dc":"dc2.ad.example.com","ok":true,"detail":""},{"dc":"dc3.ad.example.com","ok":false,"detail":"no answer within 25 s"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m[0], "replicated to dc2.ad.example.com");
+        assert!(m[1].starts_with("NOT replicated to dc3.ad.example.com (no answer within 25 s)"));
+        assert!(replication_messages(r#"{"self":"dc1","peers":[]}"#)
+            .unwrap()
+            .is_empty());
+        assert!(replication_messages("Traceback").is_err());
+    }
 }

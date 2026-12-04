@@ -1,0 +1,45 @@
+# macOS AD client. BUILT BUT UNVERIFIED: no Mac was available; nothing here has
+# run against macOS. See docs/macos-clients.md for the verification checklist.
+#
+# The role needs no Python on the Mac: it uses only the `raw` and `script`
+# modules. Every script is rendered on the controller and run on the Mac.
+
+# Computer account name (NetBIOS, at most 15 characters).
+macos_computer_name: "{{ inventory_hostname_short | upper }}"
+# Full DN of the OU for the computer account (ad_computer_ou is relative to the
+# domain DN, as for the Linux join; empty = the default Computers container).
+macos_computer_ou_dn: "{{ ((ad_computer_ou | default('')) ~ ',' if (ad_computer_ou | default('')) else 'CN=Computers,') ~ ad_base_dn }}"
+
+# Mobile accounts: a local cached copy of the AD account, so the user can log
+# in while no DC is reachable (same caveat as SSSD: a disabled account keeps
+# working offline until the Mac reconnects).
+macos_mobile_accounts: true
+macos_default_shell: /bin/zsh
+# Days between machine password changes (dsconfigad -passinterval); 0 = never.
+macos_passinterval: 14
+
+# How the join password reaches dsconfigad.
+#   pty   (default) dsconfigad is started without -password, so it prompts; the
+#         prompt reads from a pseudo-terminal that /usr/bin/script provides and
+#         the password is written to it. Nothing secret is in any argv.
+#   argv  `dsconfigad ... -password <pw>`: the documented way, but the
+#         password is visible in the process list of the Mac while dsconfigad
+#         runs (a few seconds). Only for when `pty` turns out not to work.
+macos_join_password_method: pty
+
+# Service access groups (the macOS counterpart of simple_allow_groups). The AD
+# login groups of the access policy are nested into these local groups; the
+# local groups below are nested first so local administrators keep access.
+macos_ssh_access_group: com.apple.access_ssh
+macos_ssh_local_groups: [admin]
+macos_manage_loginwindow: true
+macos_loginwindow_access_group: com.apple.access_loginwindow
+macos_loginwindow_local_groups: [localaccounts]
+
+macos_sudoers_file: /private/etc/sudoers.d/50-ad-access-policy
+# The sudo rules come from the SAME template as on Linux.
+macos_sudoers_template: "{{ role_path }}/../access_policy/templates/sudoers.j2"
+# Bookkeeping of what the role added (to remove groups that left the policy).
+macos_state_dir: /var/db/adctl
+# An AD user whose uid/gid the bind step prints after binding ("" = skip).
+macos_verify_user: ""

@@ -82,7 +82,12 @@ pub async fn set_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<OkOut, AppError> {
-    let res = ad::set_enabled(state, name, enabled).await;
+    let mut res = ad::set_enabled(state, name, enabled).await;
+    if let Ok(o) = res.as_mut() {
+        if o.changed {
+            o.messages.extend(ad::replicate_now(state).await);
+        }
+    }
     audited(
         state,
         user,
@@ -174,7 +179,12 @@ pub async fn member(
     member: &str,
     add: bool,
 ) -> Result<OkOut, AppError> {
-    let res = ad::member(state, group, member, add).await;
+    let mut res = ad::member(state, group, member, add).await;
+    if let Ok(o) = res.as_mut() {
+        if o.changed {
+            o.messages.extend(ad::replicate_now(state).await);
+        }
+    }
     audited(
         state,
         user,
@@ -435,6 +445,12 @@ pub fn start_job(
         JobKind::HostJoin => files::host_join_steps(state, target, &user.username),
         JobKind::DcBackup => files::backup_steps(state),
         JobKind::BackupVerify => crate::backup::verify_steps(state)?,
+        JobKind::RevokeNow | JobKind::WindowsJoin => {
+            return Err(AppError::BadRequest(format!(
+                "{} jobs take parameters and are started by their own request",
+                kind.as_str()
+            )))
+        }
     };
     let res = state.jobs.start(
         kind,
@@ -452,6 +468,69 @@ pub fn start_job(
         res,
         |j| j.id.clone(),
     )
+}
+
+/// "Revoke now" for one AD user: replicate to every DC, then invalidate the
+/// SSSD caches on every Linux host (and, when asked and confirmed, end the
+/// user's sessions). The directory change itself (disable, group removal) is
+/// a separate, earlier operation.
+pub async fn revoke_now(
+    state: &SharedState,
+    user: &CurrentUser,
+    name: &str,
+    req: &adctl_core::RevokeNowRequest,
+) -> Result<JobSummary, AppError> {
+    let res = async {
+        validate::posix_name(name, "user name")?;
+        for g in &req.groups {
+            validate::posix_name(g, "group name")?;
+        }
+        if req.kill_sessions && req.confirm != name {
+            return Err(AppError::BadRequest(format!(
+                "ending sessions must be confirmed: repeat the user name {name:?} in \"confirm\""
+            )));
+        }
+        let dir = ad::list(state).await?;
+        if !dir.users.iter().any(|u| u.name == name) {
+            return Err(AppError::NotFound(format!("user {name} not found")));
+        }
+        for g in &req.groups {
+            if !dir.groups.iter().any(|x| &x.name == g) {
+                return Err(AppError::NotFound(format!("group {g} not found")));
+            }
+        }
+        let mut notes = vec![format!(
+            "revoke now for {name}{}{}",
+            if req.groups.is_empty() {
+                String::new()
+            } else {
+                format!(" (groups: {})", req.groups.join(", "))
+            },
+            if req.kill_sessions {
+                "; running sessions will be ended"
+            } else {
+                "; running sessions are left alone"
+            }
+        )];
+        notes.extend(ad::replicate_now(state).await);
+        state.jobs.start(
+            JobKind::RevokeNow,
+            files::kind_title(JobKind::RevokeNow, name),
+            &user.username,
+            name,
+            files::revoke_steps(state, notes, name, &req.groups, req.kill_sessions),
+            None,
+        )
+    }
+    .await;
+    audited(state, user, "user.revoke_now", name, res, |j| {
+        format!(
+            "job={} groups=[{}] kill_sessions={}",
+            j.id,
+            req.groups.join(","),
+            req.kill_sessions
+        )
+    })
 }
 
 // ------------------------------------------------------------------ servers --

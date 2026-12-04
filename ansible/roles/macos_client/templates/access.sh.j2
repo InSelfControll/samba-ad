@@ -1,0 +1,58 @@
+#!/bin/bash
+# Rendered by the Ansible role macos_client for {{ inventory_hostname }}. UNVERIFIED on real macOS.
+# Service access groups: who may log in over SSH ({{ macos_ssh_access_group }})
+# {% if macos_manage_loginwindow %}and at the login window ({{ macos_loginwindow_access_group }}){% else %}(login window not managed){% endif %}.
+# macOS restricts a service to the members of its access group as soon as the
+# group exists; the AD login groups of the access policy are nested into it.
+set -u
+DSEDITGROUP=${DSEDITGROUP:-/usr/sbin/dseditgroup}
+DSCL=${DSCL:-/usr/bin/dscl}
+STATE_DIR=${MACOS_STATE_DIR:-{{ macos_state_dir | quote }}}
+
+uuid_of() { "$DSCL" /Search -read "/Groups/$1" GeneratedUID 2>/dev/null | awk '{print $2}' | head -1; }
+
+# manage SACL-GROUP NAME...   (local groups first, then AD groups)
+manage() {
+  sacl=$1; shift
+  # every wanted group must resolve BEFORE the access group is created or
+  # changed: a half-filled access group would lock people out
+  for g in "$@"; do
+    if [ -z "$(uuid_of "$g")" ]; then
+      echo "ERROR: group $g does not resolve on this Mac (bound to AD? group exists?); $sacl left unchanged"
+      exit 4
+    fi
+  done
+  if ! "$DSEDITGROUP" -o read "$sacl" >/dev/null 2>&1; then
+    "$DSEDITGROUP" -o create -q -r "Managed by adctl (access_policy login groups)" "$sacl" || { echo "ERROR: cannot create $sacl"; exit 5; }
+    echo "CHANGED: created $sacl"
+  fi
+  [ -d "$STATE_DIR" ] || { mkdir -p "$STATE_DIR" && chmod 0700 "$STATE_DIR"; }
+  state="$STATE_DIR/$sacl.groups"
+  nested=$("$DSCL" . -read "/Groups/$sacl" NestedGroups 2>/dev/null)
+  for g in "$@"; do
+    case " $nested " in
+      *"$(uuid_of "$g")"*) echo "OK: $g is in $sacl" ;;
+      *) "$DSEDITGROUP" -o edit -n /Local/Default -a "$g" -t group "$sacl" || { echo "ERROR: cannot add $g to $sacl"; exit 6; }
+         echo "CHANGED: added $g to $sacl" ;;
+    esac
+  done
+  # groups this role added earlier that left the policy
+  if [ -f "$state" ]; then
+    while IFS= read -r old; do
+      [ -n "$old" ] || continue
+      keep=0; for g in "$@"; do [ "$g" = "$old" ] && keep=1; done
+      if [ "$keep" = 0 ]; then
+        "$DSEDITGROUP" -o edit -n /Local/Default -d "$old" -t group "$sacl" >/dev/null 2>&1
+        echo "CHANGED: removed $old from $sacl"
+      fi
+    done < "$state"
+  fi
+  printf '%s\n' "$@" > "$state"
+}
+
+manage {{ macos_ssh_access_group | quote }}{% for g in macos_ssh_local_groups + effective_policy.login_groups %} {{ g | quote }}{% endfor %}
+
+{% if macos_manage_loginwindow %}
+manage {{ macos_loginwindow_access_group | quote }}{% for g in macos_loginwindow_local_groups + effective_policy.login_groups %} {{ g | quote }}{% endfor %}
+
+{% endif %}

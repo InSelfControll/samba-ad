@@ -1,9 +1,30 @@
+# AD clients. Linux hosts get the four Linux roles; a host with the inventory
+# variable `ad_client_platform: macos` (set by adctl's onboarding when it
+# detects Darwin) gets the macos_client role instead. Both kinds live in the
+# same inventory groups, so the access policy applies to them alike.
+- name: Sort the clients by platform
+  hosts: linux_clients
+  gather_facts: false
+  tasks:
+    - name: Group by ad_client_platform (default linux)
+      ansible.builtin.group_by:
+        key: "adplatform_{{ ad_client_platform | default('linux') }}"
+      changed_when: false
+
 # Order matters: break-glass first so a bad SSSD/PAM change can't lock us out.
 - name: Linux AD clients
-  hosts: linux_clients
+  hosts: adplatform_linux
   become: true
   roles:
     - local_breakglass
     - ad_client_join
     - sssd_client
     - access_policy
+
+# BUILT BUT UNVERIFIED on real macOS: docs/macos-clients.md.
+- name: Mac AD clients (macOS, unverified)
+  hosts: adplatform_macos
+  become: true
+  gather_facts: false
+  roles:
+    - macos_client

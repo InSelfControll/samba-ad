@@ -47,6 +47,7 @@ pub enum Origin {
     Policy,
     Servers,
     Dcs,
+    Users,
 }
 
 pub enum Msg {

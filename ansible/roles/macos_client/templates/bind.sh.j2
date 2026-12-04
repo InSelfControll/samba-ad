@@ -1,0 +1,74 @@
+#!/bin/bash
+# Rendered by the Ansible role macos_client for {{ inventory_hostname }}. UNVERIFIED on real macOS.
+# Binds this Mac to {{ ad_domain }} with dsconfigad and sets the directory
+# options. Prints "CHANGED: ..." / "OK: ..." lines; exits non-zero with "ERROR: ...".
+# This file contains the join password (base64) and is deleted after the run.
+set -u
+DSCONFIGAD=${DSCONFIGAD:-/usr/sbin/dsconfigad}
+DSCL=${DSCL:-/usr/bin/dscl}
+SCRIPT_BIN=${SCRIPT_BIN:-/usr/bin/script}
+B64D=${B64D:-/usr/bin/base64 -D}
+DOMAIN={{ ad_domain | quote }}
+COMPUTER={{ macos_computer_name | quote }}
+OU_DN={{ macos_computer_ou_dn | quote }}
+JOIN_USER={{ ad_join_user | quote }}
+METHOD={{ macos_join_password_method | quote }}
+PW_B64={{ ad_join_password | b64encode | quote }}
+VERIFY_USER={{ macos_verify_user | quote }}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+bound_domain() { "$DSCONFIGAD" -show 2>/dev/null | sed -n 's/^Active Directory Domain *= *//p' | head -1; }
+
+# Local emergency administrator: the bind must never be the only way in.
+admins=$("$DSCL" . -read /Groups/admin GroupMembership 2>/dev/null | sed 's/^GroupMembership://' | tr ' ' '\n' | grep -v -e '^$' -e '^root$' | tr '\n' ' ')
+if [ -z "$admins" ]; then
+  echo "ERROR: no local administrator account besides root on this Mac; create one first (break-glass)"
+  exit 2
+fi
+echo "OK: local administrators: $admins"
+
+current=$(bound_domain)
+if [ -n "$current" ] && [ "$(lower "$current")" != "$(lower "$DOMAIN")" ]; then
+  echo "ERROR: this Mac is bound to another domain ($current); unbind it first (dsconfigad -remove)"
+  exit 3
+fi
+if [ -z "$current" ]; then
+  if [ "$METHOD" = argv ]; then
+    # visible in the process list while dsconfigad runs
+    out=$("$DSCONFIGAD" -add "$DOMAIN" -computer "$COMPUTER" -username "$JOIN_USER" -ou "$OU_DN" -password "$(printf '%s' "$PW_B64" | $B64D)" 2>&1); rc=$?
+  else
+    # no -password: dsconfigad prompts on the terminal; `script` provides a
+    # pseudo-terminal and forwards the password written to its stdin
+    out=$( { printf '%s' "$PW_B64" | $B64D; echo; } | "$SCRIPT_BIN" -q /dev/null "$DSCONFIGAD" -add "$DOMAIN" -computer "$COMPUTER" -username "$JOIN_USER" -ou "$OU_DN" 2>&1); rc=$?
+  fi
+  if [ "$rc" -ne 0 ] || [ -z "$(bound_domain)" ]; then
+    echo "ERROR: dsconfigad -add failed (exit $rc): $(printf '%s' "$out" | grep -v -i '^password' | tail -3 | tr '\n' ' ')"
+    exit 4
+  fi
+  echo "CHANGED: bound to $DOMAIN as $COMPUTER in $OU_DN"
+else
+  echo "OK: already bound to $current"
+fi
+unset PW_B64
+
+# Directory options. -uid/-gid/-ggid: use the RFC2307 attributes from AD, so
+# IDs equal the Linux hosts (the counterpart of ldap_id_mapping = false).
+# -nogroups: no AD group (Domain Admins, Enterprise Admins) becomes a local
+# administrator of this Mac.
+before=$("$DSCONFIGAD" -show 2>/dev/null)
+"$DSCONFIGAD" -uid uidNumber -gid gidNumber -ggid gidNumber \
+  -mobile {{ 'enable' if macos_mobile_accounts else 'disable' }} -mobileconfirm disable \
+  -localhome enable -useuncpath disable -shell {{ macos_default_shell | quote }} \
+  -alldomains disable -nogroups -passinterval {{ macos_passinterval | int }} >/dev/null 2>&1 || {
+  echo "ERROR: dsconfigad could not set the directory options"
+  exit 5
+}
+after=$("$DSCONFIGAD" -show 2>/dev/null)
+if [ "$before" != "$after" ]; then echo "CHANGED: directory options (uidNumber/gidNumber mapping, mobile accounts, no AD admin groups)"; else echo "OK: directory options"; fi
+
+if [ -n "$VERIFY_USER" ]; then
+  uid=$("$DSCL" /Search -read "/Users/$VERIFY_USER" UniqueID 2>/dev/null | awk '{print $2}')
+  gid=$("$DSCL" /Search -read "/Users/$VERIFY_USER" PrimaryGroupID 2>/dev/null | awk '{print $2}')
+  if [ -z "$uid" ]; then echo "ERROR: AD user $VERIFY_USER does not resolve after the bind"; exit 6; fi
+  echo "OK: $VERIFY_USER resolves with uid=$uid gid=$gid"
+fi

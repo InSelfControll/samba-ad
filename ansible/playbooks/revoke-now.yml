@@ -1,0 +1,131 @@
+# "Revoke now" (adctl: Users -> Revoke now). Makes a revocation that is already
+# stored in AD (membership removed, account disabled) effective on every Linux
+# client immediately instead of within sssd_revocation_window:
+#   - `sss_cache -u <user>` / `-g <group>`: the next lookup or login asks a DC
+#   - optionally ends the user's sessions and processes (existing sessions keep
+#     the groups they started with until they end)
+# Variables (adctl passes them as one JSON --extra-vars argument; no secrets):
+#   revoke_user (required), revoke_groups (list), revoke_kill_sessions (bool)
+# Unreachable hosts are reported by Ansible (UNREACHABLE + recap) and make the
+# run fail; every reachable host is still processed.
+- name: Sort the clients by platform
+  hosts: linux_clients
+  gather_facts: false
+  tasks:
+    - name: Group by ad_client_platform (default linux)
+      ansible.builtin.group_by:
+        key: "adplatform_{{ ad_client_platform | default('linux') }}"
+      changed_when: false
+
+- name: Revoke now
+  hosts: adplatform_linux
+  become: true
+  gather_facts: false
+  vars:
+    revoke_user: ""
+    revoke_groups: []
+    revoke_kill_sessions: false
+    revoke_name_re: '^[a-z_][a-z0-9_.-]{0,31}$'
+  tasks:
+    - name: Arguments are plain account names and never a local administrator
+      ansible.builtin.assert:
+        that:
+          - revoke_user is string and revoke_user is match(revoke_name_re)
+          - revoke_user not in ['root', breakglass_user | default('breakglass'), ansible_user | default('root')]
+          - revoke_groups | select('match', revoke_name_re) | list | length == revoke_groups | length
+          - revoke_kill_sessions is boolean
+        fail_msg: "revoke-now: invalid user/group name, or the user is a local administrator account"
+        quiet: true
+
+    - name: Processes of the user before
+      ansible.builtin.command:
+        argv: [pgrep, -c, -u, "{{ revoke_user }}"]
+      register: revoke_before
+      changed_when: false
+      failed_when: false
+
+    # rc 2 = "No cache object matched": nothing was cached, which is fine.
+    - name: Invalidate the cached user (next lookup and login ask a DC)
+      ansible.builtin.command:
+        argv: [sss_cache, -u, "{{ revoke_user }}"]
+      register: revoke_cache_user
+      changed_when: revoke_cache_user.rc == 0
+      failed_when: revoke_cache_user.rc not in [0, 2]
+
+    - name: Invalidate the cached groups
+      ansible.builtin.command:
+        argv: [sss_cache, -g, "{{ item }}"]
+      loop: "{{ revoke_groups }}"
+      register: revoke_cache_groups
+      changed_when: revoke_cache_groups.rc == 0
+      failed_when: revoke_cache_groups.rc not in [0, 2]
+
+    - name: End the user's sessions
+      when: revoke_kill_sessions
+      block:
+        # non-zero when the user has no session: not an error
+        - name: Terminate the user's login sessions (loginctl terminate-user)
+          ansible.builtin.command:
+            argv: [loginctl, terminate-user, "{{ revoke_user }}"]
+          register: revoke_loginctl
+          changed_when: revoke_loginctl.rc == 0
+          failed_when: false
+        # rc 1 = no process matched
+        - name: Kill processes that are left (cron jobs, lingering units)
+          ansible.builtin.command:
+            argv: [pkill, -KILL, -u, "{{ revoke_user }}"]
+          register: revoke_pkill
+          changed_when: revoke_pkill.rc == 0
+          failed_when: revoke_pkill.rc not in [0, 1]
+        - name: Wait until the processes are gone
+          ansible.builtin.command:
+            argv: [pgrep, -c, -u, "{{ revoke_user }}"]
+          register: revoke_after
+          changed_when: false
+          failed_when: false
+          until: (revoke_after.stdout | default('0') | trim | int) == 0 or revoke_after.rc > 1
+          retries: 5
+          delay: 1
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: >-
+          REVOKE-NOW {{ inventory_hostname }}: SSSD cache invalidated for user {{ revoke_user }}
+          {{- ' and groups ' ~ (revoke_groups | join(', ')) if revoke_groups else '' }};
+          processes of the user before: {{ revoke_before.stdout | default('0') | trim | default('0', true) }}
+          {{- (', after ending sessions: ' ~ (revoke_after.stdout | default('0') | trim | default('0', true))) if revoke_kill_sessions else ' (sessions left running)' }}
+
+# macOS: BUILT BUT UNVERIFIED (docs/macos-clients.md). No SSSD there; the
+# directory cache of opendirectoryd is flushed instead. `raw` only: the Mac
+# has no Python. The names were validated by adctl and are checked again here.
+- name: Revoke now (macOS, unverified)
+  hosts: adplatform_macos
+  become: true
+  gather_facts: false
+  vars:
+    revoke_user: ""
+    revoke_groups: []
+    revoke_kill_sessions: false
+    revoke_name_re: '^[a-z_][a-z0-9_.-]{0,31}$'
+  tasks:
+    - name: Arguments are plain account names and never a local administrator
+      ansible.builtin.assert:
+        that:
+          - revoke_user is string and revoke_user is match(revoke_name_re)
+          - revoke_user not in ['root', ansible_user | default('root')]
+          - revoke_kill_sessions is boolean
+        fail_msg: "revoke-now: invalid user name, or the user is a local administrator account"
+        quiet: true
+
+    - name: Flush the directory service cache
+      ansible.builtin.raw: /usr/bin/dscacheutil -flushcache
+      changed_when: true
+
+    - name: End the user's processes
+      ansible.builtin.raw: "/usr/bin/pkill -KILL -u {{ revoke_user | quote }}; true"
+      when: revoke_kill_sessions
+      changed_when: true
+
+    - name: Result
+      ansible.builtin.debug:
+        msg: "REVOKE-NOW {{ inventory_hostname }} (macOS, unverified): directory cache flushed for {{ revoke_user }}{{ '; processes of the user killed' if revoke_kill_sessions else ' (sessions left running)' }}"

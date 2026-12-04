@@ -1,4 +1,5 @@
-//! `/etc/os-release` → distribution family and package manager.
+//! `/etc/os-release` → distribution family and package manager; `uname -s` /
+//! `sw_vers` → macOS.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +9,9 @@ pub enum OsFamily {
     Rhel,
     Debian,
     Suse,
+    /// macOS (Darwin). Handled by the `macos_client` role, which is built but
+    /// has never run against a real Mac: see [`OsInfo::unverified`].
+    Macos,
     Unsupported,
 }
 
@@ -25,6 +29,38 @@ pub struct OsInfo {
 impl OsInfo {
     pub fn supported(&self) -> bool {
         self.family != OsFamily::Unsupported
+    }
+    /// The platform has a role but no test evidence yet; the UI warns.
+    pub fn unverified(&self) -> bool {
+        self.family == OsFamily::Macos
+    }
+    pub fn is_macos(&self) -> bool {
+        self.family == OsFamily::Macos
+    }
+}
+
+/// Value of the per-host inventory variable [`PLATFORM_VAR`] for a Mac.
+pub const PLATFORM_MACOS: &str = "macos";
+/// Inventory host variable that routes a host to the `macos_client` role
+/// (absent = Linux roles).
+pub const PLATFORM_VAR: &str = "ad_client_platform";
+
+/// `uname -s` said Darwin: build the OS description from `sw_vers`
+/// (`productName`, `productVersion`). Missing values are tolerated.
+pub fn macos(product_name: &str, product_version: &str) -> OsInfo {
+    let name = if product_name.trim().is_empty() {
+        "macOS"
+    } else {
+        product_name.trim()
+    };
+    let version = product_version.trim();
+    OsInfo {
+        id: "macos".into(),
+        name: name.to_string(),
+        version: version.to_string(),
+        pretty_name: format!("{name} {version}").trim().to_string(),
+        family: OsFamily::Macos,
+        package_manager: String::new(),
     }
 }
 
@@ -117,6 +153,14 @@ mod tests {
             (s.family.clone(), s.package_manager.as_str()),
             (OsFamily::Suse, "zypper")
         );
+        let m = macos("macOS", "14.5");
+        assert_eq!(
+            (m.family.clone(), m.pretty_name.as_str(), m.id.as_str()),
+            (OsFamily::Macos, "macOS 14.5", "macos")
+        );
+        assert!(m.supported() && m.unverified() && m.package_manager.is_empty());
+        assert_eq!(macos("", "").pretty_name, "macOS");
+        assert!(!r.unverified());
         let a = parse_os_release("ID=alpine\nVERSION_ID=3.20\n");
         assert_eq!(a.family, OsFamily::Unsupported);
         assert!(!a.supported());

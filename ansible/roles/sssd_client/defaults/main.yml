@@ -1,10 +1,39 @@
-sssd_entry_cache_timeout: 300
+# ---- revocation window (docs/linux-clients.md#revocation) -------------------
+# ONE knob: the longest time (seconds) a host may keep using cached identity
+# data (group membership, account attributes) after AD changed, while it can
+# reach a DC. Every cache timeout below is derived from it; do not set those
+# directly. `sssd_entry_cache_timeout` is the old name of this knob and is
+# still honoured when the new one is not set.
+sssd_revocation_window: "{{ sssd_entry_cache_timeout | default(300) }}"
+sssd_entry_cache_timeout_effective: "{{ [(sssd_revocation_window | int) // 2, 10] | max }}"
+sssd_refresh_expired_interval_effective: "{{ ((sssd_entry_cache_timeout_effective | int) * 3) // 4 }}"
+sssd_memcache_timeout_effective: "{{ [(sssd_revocation_window | int) // 2, 10] | max }}"
+sssd_pam_id_timeout: "{{ [5, (sssd_revocation_window | int) // 4] | min }}"
+sssd_pac_lifetime: "{{ sssd_pam_id_timeout }}"
+# ---- DC failover (docs/linux-clients.md#failover) ----------------------------
+# DCs by FQDN, preferred first (put the DC adctl writes to first: clients bound
+# to it see a change without waiting for replication). Empty = every DC the
+# domain's SRV records list at configuration time, sorted by name. "_srv_" is
+# always appended.
+sssd_ad_servers: []
+sssd_dns_resolver_server_timeout_ms: 1000
+sssd_dns_resolver_op_timeout: 3
+sssd_dns_resolver_timeout: 6
+sssd_ldap_network_timeout: 3
+sssd_lookup_family_order: ipv4_only     # ipv4_first / ipv6_first / ipv6_only for IPv6 DCs
+sssd_krb5_auth_timeout: 15
+# glibc resolver options for the SSSD processes only (systemd drop-in with
+# RES_OPTIONS; /etc/resolv.conf is not touched). libkrb5 inside krb5_child and
+# ldap_child resolves through glibc, whose default is 5 s per attempt on a
+# dead first name server - and with AD the first name server is a DC. Measured:
+# with the default, a machine kinit took 34 s while DC1 was down and SSSD killed
+# its helper ("Communication with KDC timed out") and went offline. "" = no drop-in.
+sssd_resolver_options: "timeout:1 attempts:2"
 sssd_offline_credentials_days: 1
 sssd_offline_failed_login_attempts: 3
 sssd_offline_failed_login_delay: 5
 sssd_dyndns_update: true
 sssd_default_shell: /bin/bash
-sssd_ad_servers: []          # empty = DNS SRV discovery (_srv_)
 # root:root always. SSSD requires sssd.conf to be 0600; but Debian 13's
 # sssd.service re-runs `chmod -R g+r /etc/sssd` on every start, which would make
 # a strict 0600 flap back to 0640 on each run. So the real mode is decided at

@@ -1,0 +1,49 @@
+# Renders the macos_client script templates on the controller with test
+# variables (no Mac involved). Used by run.sh.
+- name: Render macos_client templates for the unit tests
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    macos_test_role: "{{ playbook_dir }}/.."
+    ad_domain: ad.example.com
+    ad_base_dn: "DC=ad,DC=example,DC=com"
+    ad_join_user: svc-linux-join
+    ad_join_password: "{{ lookup('ansible.builtin.file', out_dir ~ '/join_password') }}"
+    ad_computer_ou: "OU=Macs,OU=Computers"
+    # macos_state_dir and macos_sudoers_file come from run.sh as extra vars
+    # (they must win over the role defaults loaded below)
+    access_policy:
+      linux_clients:
+        login_groups: "{{ test_login_groups }}"
+      production:
+        sudo:
+          - {group: linux-admins-production, runas: ALL, commands: [ALL]}
+          - {group: linux-app-writers, runas: root, commands: [/bin/launchctl list]}
+        directories:
+          - path: "{{ out_dir }}/srv/app"
+            owner: root
+            group: linux-app-writers
+            mode: "2770"
+            acl:
+              - {group: linux-app-writers, perms: rwx}
+              - {group: linux-app-readers, perms: rx}
+          - path: "{{ out_dir }}/srv/plain"
+            group: linux-app-readers
+            default_acl: false
+            acl:
+              - {group: linux-app-readers, perms: r}
+  tasks:
+    - name: Role defaults
+      ansible.builtin.include_vars:
+        file: "{{ macos_test_role }}/defaults/main.yml"
+    - name: Method override
+      ansible.builtin.set_fact:
+        macos_join_password_method: "{{ test_method | default('pty') }}"
+        effective_policy: "{{ access_policy | effective_access_policy(['linux_clients', 'production']) }}"
+    - name: Render
+      ansible.builtin.template:
+        src: "{{ macos_test_role }}/templates/{{ item }}.sh.j2"
+        dest: "{{ out_dir }}/{{ item }}.sh"
+        mode: "0700"
+      loop: [bind, access, sudoers, directories]

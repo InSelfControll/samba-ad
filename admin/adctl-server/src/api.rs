@@ -33,6 +33,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/users/{name}/enable", post(enable_user))
         .route("/api/v1/users/{name}/disable", post(disable_user))
         .route("/api/v1/users/{name}/password", post(set_password))
+        .route("/api/v1/users/{name}/revoke-now", post(revoke_now))
         .route("/api/v1/users/{name}/posix", post(update_user))
         .route("/api/v1/groups", get(groups).post(create_group))
         .route("/api/v1/groups/{name}/members", post(add_member))
@@ -188,6 +189,17 @@ async fn disable_user(
     Path(name): Path<String>,
 ) -> ApiResult<Json<Ok>> {
     Ok(Json(ops::set_enabled(&state, &user, &name, false).await?))
+}
+
+/// Apply a revocation on every Linux host now (job in the Ansible lane).
+async fn revoke_now(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<adctl_core::RevokeNowRequest>,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    let job = ops::revoke_now(&state, &user, &name, &req).await?;
+    Ok((StatusCode::ACCEPTED, Json(JobStarted { job })))
 }
 
 async fn set_password(

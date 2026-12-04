@@ -48,6 +48,16 @@
         </form>
         </div>
       </details>
+      <details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"></use></svg>Revoke now</summary>
+        <div class="body">
+        <form method="post" action="/users/{{ u.name }}/revoke-now" class="inline-form" data-confirm="Apply {{ u.name }}'s current AD state (groups, disabled) on every Linux server now? If the box is ticked, the user's running sessions and processes are ended on all servers." data-confirm-action="Apply now">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}">
+          <label class="check"><input type="checkbox" name="kill_sessions" value="1"> Also end running sessions</label>
+          <button class="btn btn-sm btn-primary">Apply on all servers now</button>
+        </form>
+        <p class="muted small">Refreshes what every server has cached about this user. <a href="/help/how-to#revoke-now">Help</a></p>
+        </div>
+      </details>
       </div>
     </td>
     {% endif %}

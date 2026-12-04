@@ -1,0 +1,9 @@
+galaxy_info:
+  author: samba-ad
+  description: Bind a Mac to Samba AD (dsconfigad) and apply the access policy. Built, unverified on real macOS.
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: macOS
+      versions: [all]
+dependencies: []

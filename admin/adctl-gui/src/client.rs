@@ -354,6 +354,13 @@ impl Client {
             .await
     }
     /// Change home directory and/or shell (`POST /users/{name}/posix`).
+    /// "Revoke now": apply the user's AD state on every Linux host (job).
+    pub async fn revoke_now(&self, name: &str, req: &RevokeNowRequest) -> Result<JobSummary> {
+        let j: JobStarted = self
+            .post(&format!("api/v1/users/{}/revoke-now", enc(name)), Some(req))
+            .await?;
+        Ok(j.job)
+    }
     pub async fn update_user(&self, name: &str, req: &UpdateUserRequest) -> Result<Ok> {
         self.post(&format!("api/v1/users/{}/posix", enc(name)), Some(req))
             .await

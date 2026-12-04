@@ -4,7 +4,7 @@ use adctl_core::*;
 use egui_extras::{Column, TableBuilder};
 
 use super::widgets::{self, badge, ERROR};
-use super::{App, Msg, Refresh};
+use super::{App, Msg, Origin, Refresh};
 
 #[derive(Default)]
 pub struct CreateUserForm {
@@ -31,6 +31,13 @@ pub enum UserDialog {
         home: String,
         shell: String,
     },
+    /// "Revoke now": refresh the caches on all servers, optionally end
+    /// the user's sessions (needs the extra tick).
+    Revoke {
+        user: String,
+        kill_sessions: bool,
+        confirm_kill: bool,
+    },
 }
 
 #[derive(Default)]
@@ -41,6 +48,8 @@ pub struct UsersState {
     pub filter: String,
     pub create: CreateUserForm,
     pub dialog: Option<UserDialog>,
+    /// The last "Revoke now" job, shown under the table.
+    pub job: Option<String>,
 }
 
 enum Action {
@@ -48,6 +57,7 @@ enum Action {
     Disable(String),
     Password(String),
     Posix(String, String, String),
+    Revoke(String),
 }
 
 impl App {
@@ -78,7 +88,7 @@ impl App {
             let result = match action {
                 Action::Enable(n) => c.enable_user(&n).await,
                 Action::Disable(n) => c.disable_user(&n).await,
-                Action::Posix(..) | Action::Password(_) => {
+                Action::Posix(..) | Action::Password(_) | Action::Revoke(_) => {
                     unreachable!("handled by the dialogs")
                 }
             };
@@ -96,6 +106,22 @@ impl App {
         }
         widgets::error_line(ui, &self.users.error);
         let can_write = self.can_write();
+
+        if let Some(id) = self.users.job.clone() {
+            egui::TopBottomPanel::bottom("users_job")
+                .resizable(true)
+                .default_height(220.0)
+                .show_inside(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong("Revoke now: result per server");
+                        if ui.small_button("hide").clicked() {
+                            self.users.job = None;
+                        }
+                    });
+                    let h = ui.available_height() - 30.0;
+                    self.ui_job_output(ui, &id, h.max(80.0));
+                });
+        }
 
         ui.add_enabled_ui(can_write, |ui| {
             egui::CollapsingHeader::new("Create user")
@@ -191,6 +217,13 @@ impl App {
                                                 u.shell.clone(),
                                             ));
                                         }
+                                        if ui
+                                            .small_button("Revoke now…")
+                                            .on_hover_text("Apply this user's AD state (groups, disabled) on every Linux server now")
+                                            .clicked()
+                                        {
+                                            actions.push(Action::Revoke(u.name.clone()));
+                                        }
                                     });
                                 });
                             });
@@ -210,6 +243,13 @@ impl App {
                         password: String::new(),
                         password2: String::new(),
                         must_change: true,
+                    })
+                }
+                Action::Revoke(n) => {
+                    self.users.dialog = Some(UserDialog::Revoke {
+                        user: n,
+                        kill_sessions: false,
+                        confirm_kill: false,
                     })
                 }
                 Action::Posix(n, home, shell) => {
@@ -302,6 +342,7 @@ impl App {
         enum Submit {
             Password(String, SetPasswordRequest),
             Posix(String, UpdateUserRequest),
+            Revoke(String, RevokeNowRequest),
         }
         let Some(dialog) = self.users.dialog.as_mut() else {
             return;
@@ -390,12 +431,70 @@ impl App {
                         });
                     });
             }
+            UserDialog::Revoke {
+                user,
+                kill_sessions,
+                confirm_kill,
+            } => {
+                egui::Window::new(format!("Revoke now: {user}"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(
+                            "Applies the user's current AD state (group membership, disabled) on \
+                             every Linux server now: the change is replicated to all DCs and each \
+                             server drops what it has cached about the user.",
+                        );
+                        ui.small("Unreachable servers are listed in the job output.");
+                        ui.checkbox(
+                            kill_sessions,
+                            "Also end the user's running sessions and processes",
+                        );
+                        if *kill_sessions {
+                            ui.checkbox(
+                                confirm_kill,
+                                format!("Yes, end every session of {user} on all servers"),
+                            );
+                        }
+                        let ok = !*kill_sessions || *confirm_kill;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(ok, egui::Button::new("Apply on all servers now"))
+                                .clicked()
+                            {
+                                submit = Some(Submit::Revoke(
+                                    user.clone(),
+                                    RevokeNowRequest {
+                                        groups: Vec::new(),
+                                        kill_sessions: *kill_sessions,
+                                        confirm: if *kill_sessions {
+                                            user.clone()
+                                        } else {
+                                            String::new()
+                                        },
+                                    },
+                                ));
+                                close = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+            }
         }
         if close {
             self.users.dialog = None;
         }
         if let (Some(submit), Some(c)) = (submit, self.client()) {
             match submit {
+                Submit::Revoke(name, req) => self.spawn(async move {
+                    Msg::JobStarted {
+                        origin: Origin::Users,
+                        result: c.revoke_now(&name, &req).await,
+                    }
+                }),
                 Submit::Password(name, req) => self.spawn(async move {
                     let result = c.set_password(&name, &req).await;
                     Msg::Mutated {

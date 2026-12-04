@@ -194,7 +194,7 @@ dc2() {
 run_ansible() {
   cd "$ROOT/ansible"
   ANSIBLE_CONFIG=$ROOT/ansible/ansible.cfg "$ROOT/.venv/bin/ansible-playbook" -i inventories/lab/hosts.yml \
-    playbooks/linux-clients.yml "$@"
+    "playbooks/${ADCTL_PLAYBOOK:-linux-clients.yml}" "$@"
 }
 
 down() {

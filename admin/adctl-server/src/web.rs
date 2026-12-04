@@ -50,6 +50,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/users/{name}/enable", post(enable_user))
         .route("/users/{name}/disable", post(disable_user))
         .route("/users/{name}/password", post(set_password))
+        .route("/users/{name}/revoke-now", post(revoke_now))
         .route("/groups", get(groups_page).post(create_group))
         .route("/groups/{name}/members/add", post(add_member))
         .route("/groups/{name}/members/remove", post(remove_member))
@@ -137,6 +138,16 @@ pub struct Page {
     pub active: &'static str,
     pub ok: Option<String>,
     pub err: Option<String>,
+    /// "Apply on all servers now" offer after a disable or a group removal.
+    pub revoke: Option<RevokeOffer>,
+}
+
+/// The user (and the group they were removed from) a revocation was just
+/// stored for; rendered as an offer to start "Revoke now".
+#[derive(Debug, Clone)]
+pub struct RevokeOffer {
+    pub user: String,
+    pub group: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -145,6 +156,11 @@ pub struct Flash {
     pub ok: Option<String>,
     #[serde(default)]
     pub err: Option<String>,
+    /// User name for the "apply on all servers now" offer.
+    #[serde(default)]
+    pub revoke: Option<String>,
+    #[serde(default)]
+    pub rgroup: Option<String>,
 }
 
 pub(crate) fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Page {
@@ -162,6 +178,37 @@ pub(crate) fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Pa
         active,
         ok: flash.ok.filter(|s| !s.is_empty()),
         err: flash.err.filter(|s| !s.is_empty()),
+        // query values are only echoed when they are plain account names
+        revoke: flash
+            .revoke
+            .filter(|u| user.role.can_write() && validate::posix_name(u, "user").is_ok())
+            .map(|u| RevokeOffer {
+                user: u,
+                group: flash
+                    .rgroup
+                    .filter(|g| validate::posix_name(g, "group").is_ok())
+                    .unwrap_or_default(),
+            }),
+    }
+}
+
+/// Like [`flash_redirect`], and on success adds the "apply on all servers
+/// now" offer for `user` (removed from `group`, or disabled when empty).
+fn revoke_offer_redirect(
+    path: &str,
+    res: Result<String, AppError>,
+    user: &str,
+    group: &str,
+) -> Response {
+    match res {
+        Ok(msg) => Redirect::to(&format!(
+            "{path}?ok={}&revoke={}&rgroup={}",
+            enc(&msg),
+            enc(user),
+            enc(group)
+        ))
+        .into_response(),
+        Err(e) => flash_redirect(path, Err(e)),
     }
 }
 
@@ -563,10 +610,41 @@ async fn disable_user(
     Path(name): Path<String>,
     CsrfForm(_): CsrfForm<Empty>,
 ) -> Response {
-    flash_redirect(
+    revoke_offer_redirect(
         "/users",
         ok_msg(ops::set_enabled(&state, &user, &name, false).await),
+        &name,
+        "",
     )
+}
+
+#[derive(Deserialize)]
+struct RevokeForm {
+    /// Group the user was removed from (optional).
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    kill_sessions: Option<String>,
+}
+
+/// "Revoke now": starts the job and shows its live log.
+async fn revoke_now(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(f): CsrfForm<RevokeForm>,
+) -> Response {
+    let kill = f.kill_sessions.is_some();
+    let req = adctl_core::RevokeNowRequest {
+        groups: Some(f.group)
+            .filter(|g| !g.is_empty())
+            .into_iter()
+            .collect(),
+        kill_sessions: kill,
+        // the browser form is confirmed in the dialog (and by the checkbox)
+        confirm: if kill { name.clone() } else { String::new() },
+    };
+    job_redirect(ops::revoke_now(&state, &user, &name, &req).await, "/users")
 }
 
 #[derive(Deserialize)]
@@ -722,9 +800,11 @@ async fn remove_member(
     Path(name): Path<String>,
     CsrfForm(f): CsrfForm<MemberForm>,
 ) -> Response {
-    flash_redirect(
+    revoke_offer_redirect(
         "/groups",
         ok_msg(ops::member(&state, &user, &name, &f.member, false).await),
+        &f.member,
+        &name,
     )
 }
 
@@ -1095,6 +1175,7 @@ async fn permissions_page(
             Flash {
                 ok: qs.ok,
                 err: qs.err,
+                ..Default::default()
             },
         ),
         rows,
@@ -1513,6 +1594,7 @@ async fn windows_page(
             Flash {
                 ok: q.ok,
                 err: q.err,
+                ..Default::default()
             },
         ),
         one_liner: adctl_core::windows_script::one_liner(&m.name),
@@ -1999,6 +2081,7 @@ async fn backups_page(
             Flash {
                 ok: q.ok,
                 err: q.err,
+                ..Default::default()
             },
         ),
         latest_age: s

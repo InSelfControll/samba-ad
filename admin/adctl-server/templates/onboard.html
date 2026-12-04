@@ -39,9 +39,12 @@
 {% if let Some(os) = o.os %}
 <section class="card" aria-labelledby="h-os">
   <div class="card-head"><h2 id="h-os">Step 3 · Operating system</h2></div>
+  {% if os.unverified() %}
+  <div class="alert alert-warn" role="status" id="unverified-platform"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body"><strong>Unverified platform.</strong> macOS support is built (role <code>macos_client</code>) but has never been tested on a real Mac. Keep a local administrator session open on the Mac while the join runs, and work through the checklist on the <a href="/help/macos">macOS help page</a> afterwards.</div></div>
+  {% endif %}
   <dl class="kv">
     <dt>Distribution</dt><dd><strong>{{ os.pretty_name }}</strong> <span class="muted">(ID {{ os.id }}, version {{ os.version }})</span></dd>
-    <dt>Family / package manager</dt><dd>{{ os.family|fmt("{:?}") }} / <code>{{ os.package_manager }}</code></dd>
+    <dt>Family / package manager</dt><dd>{{ os.family|fmt("{:?}") }}{% if !os.package_manager.is_empty() %} / <code>{{ os.package_manager }}</code>{% endif %}</dd>
     <dt>Hostname</dt><dd>{{ o.remote_hostname }}</dd>
     <dt>python3</dt><dd>{% if let Some(p) = o.python3 %}{% if p %}<span class="badge badge-ok">present</span>{% else %}<span class="badge badge-warn">missing</span>{% endif %}{% endif %}</dd>
     <dt>Privileges</dt><dd>{% if o.uses_sudo %}{{ o.user }} is not root: Ansible uses sudo (become) with the one-time password{% else %}root{% endif %}</dd>

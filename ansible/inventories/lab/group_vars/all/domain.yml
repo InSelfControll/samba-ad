@@ -4,7 +4,7 @@ ad_netbios: EXAMPLE
 ad_base_dn: "DC=ad,DC=example,DC=com"
 ad_join_user: svc-linux-join
 ad_computer_ou: "OU=Linux,OU=Computers"
-sssd_entry_cache_timeout: 60       # short in the lab so revocation tests are fast
+sssd_revocation_window: 60        # short in the lab so revocation tests are fast (prod default 300)
 sssd_offline_credentials_days: 1
 sssd_dyndns_update: true
 breakglass_user: breakglass

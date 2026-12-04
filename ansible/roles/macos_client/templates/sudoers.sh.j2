@@ -1,0 +1,26 @@
+#!/bin/bash
+# Rendered by the Ansible role macos_client for {{ inventory_hostname }}. UNVERIFIED on real macOS.
+# Installs the sudo rules of the access policy (same template as the Linux
+# role access_policy) after `visudo -cf` accepted them.
+set -u
+VISUDO=${VISUDO:-/usr/sbin/visudo}
+B64D=${B64D:-/usr/bin/base64 -D}
+DEST=${SUDOERS_DEST:-{{ macos_sudoers_file | quote }}}
+OWNER=${SUDOERS_OWNER:-root:wheel}
+CONTENT_B64={{ lookup('ansible.builtin.template', macos_sudoers_template) | b64encode | quote }}
+
+tmp=$(mktemp /tmp/adctl-sudoers.XXXXXX) || { echo "ERROR: mktemp failed"; exit 2; }
+trap 'rm -f "$tmp"' EXIT
+printf '%s' "$CONTENT_B64" | $B64D > "$tmp" || { echo "ERROR: cannot write the rules"; exit 2; }
+chmod 0440 "$tmp"
+if ! out=$("$VISUDO" -cf "$tmp" 2>&1); then
+  echo "ERROR: visudo rejected the generated rules, nothing installed: $out"
+  exit 3
+fi
+if [ -f "$DEST" ] && cmp -s "$tmp" "$DEST"; then
+  echo "OK: $DEST is up to date"
+else
+  mkdir -p "$(dirname "$DEST")"
+  cp "$tmp" "$DEST.adctl-new" && chown "$OWNER" "$DEST.adctl-new" && chmod 0440 "$DEST.adctl-new" && mv -f "$DEST.adctl-new" "$DEST" || { echo "ERROR: cannot install $DEST"; exit 4; }
+  echo "CHANGED: installed $DEST"
+fi
