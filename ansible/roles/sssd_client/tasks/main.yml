@@ -289,8 +289,10 @@
 - name: SUSE-family PAM/NSS via pam-config
   when: ansible_facts.os_family == 'Suse'
   block:
+    # umask 0077: home directories 0700 as on RHEL/Debian (pam-config's
+    # default leaves them 0755; measured on openSUSE Leap 15.6)
     - name: Enable pam_sss and pam_mkhomedir
-      ansible.builtin.command: pam-config -a --sss --mkhomedir
+      ansible.builtin.command: pam-config -a --sss --mkhomedir --mkhomedir-umask=0077
       changed_when: false   # idempotent; verified below
     - name: Verify pam_sss is in the PAM stack
       ansible.builtin.command: grep -q pam_sss.so /etc/pam.d/common-auth
