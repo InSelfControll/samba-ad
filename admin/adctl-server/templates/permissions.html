@@ -39,5 +39,6 @@
 <section class="card" aria-labelledby="h-perm-notes">
   <div class="card-head"><h2 id="h-perm-notes"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>How to read this</h2></div>
   <ul class="notes">{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  <p class="muted small">Linux only: these rights are enforced by SSSD, sudo and ACLs on the managed Linux hosts. <a href="/help/windows#windows-and-the-linux-policy">Windows machines</a> are governed by Group Policy (GPOs linked to their OU), never by this policy.</p>
 </section>
 {% endblock %}

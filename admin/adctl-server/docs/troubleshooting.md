@@ -89,6 +89,32 @@ ldbdel -H /var/lib/samba/private/sam.ldb --show-deleted \
 
 Then re-run the join (or wait for SSSD's next dynamic update).
 
+## A Windows machine does not join
+
+The join script stops with a numbered message. The common causes (DNS not
+pointing at a DC, blocked ports, clock offset, a regenerated one-time
+password, a computer name that differs from the pre-staged account) are
+listed with their WMI codes in [Add a Windows machine →
+Troubleshooting](/help/windows#troubleshooting). The script is idempotent: fix
+the cause and run it again.
+
+## A backup job fails or cannot be started
+
+**"Backups are not configured"** (the button says *Set up backups*, or
+`samba-dc-backup` exits 78): no encryption key. Open [Backups](/help/backups)
+and generate a key or paste your public key.
+
+**"not in the keyring"**: `GPG_RECIPIENT` in `backup.env` names a key that is
+missing from `GNUPGHOME`; import the public key again.
+
+**rsync/ssh errors in the job output**: the off-host target refused adctl's
+SSH key or host key. Use **Test connection** on the Backups page; it pins the
+host key on first use and tells you which step failed. The marker file
+`.adctl-connection-test` appearing on the target proves the path works.
+
+**The last run says *local only***: no off-host target is configured. That is
+allowed, but a DC-host disk failure then takes the backups with it.
+
 ## A group is not resolving on a host
 
 `id user` does not show a group, or `getent group <group>` is empty, although

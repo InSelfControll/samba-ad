@@ -109,14 +109,22 @@ impl App {
                         });
 
                     ui.add_space(8.0);
+                    let configured = self.backups.settings.as_ref().is_some_and(|s| s.configured);
                     ui.horizontal(|ui| {
                         ui.strong("Backups");
                         ui.label(egui::RichText::new(&o.backup_dir).monospace().color(MUTED));
-                        ui.add_enabled_ui(can_write, |ui| {
-                            if ui.button("Run backup now").clicked() {
-                                run_backup = true;
-                            }
-                        });
+                        if configured {
+                            ui.add_enabled_ui(can_write, |ui| {
+                                if ui.button("Run backup now").clicked() {
+                                    run_backup = true;
+                                }
+                            });
+                        } else {
+                            ui.colored_label(
+                                super::widgets::WARN,
+                                "not configured: set up backups below (encryption key)",
+                            );
+                        }
                     });
                     match &o.latest_backup {
                         Some(b) => {
@@ -196,6 +204,9 @@ impl App {
                         ui.spinner();
                     }
                 });
+                ui.add_space(10.0);
+                self.ui_backups(ui, can_write);
+
                 if let Some(a) = &self.dcs.audit {
                     badge(ui, a.ok, "no problems found", "problems found");
                     for p in &a.problems {

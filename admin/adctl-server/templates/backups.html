@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Backups{% endblock %}
+{% block crumbs %}<li><a href="/dcs">Domain controllers</a></li><li aria-current="page">Backups</li>{% endblock %}
+{% block heading %}Backups {% if s.configured %}<span class="badge badge-ok">configured</span>{% else %}<span class="badge badge-warn">not configured</span>{% endif %}{% if s.configured && s.offhost_target.is_empty() %} <span class="badge badge-warn">not copied off-host</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede">Encrypted <code>samba-tool domain backup offline</code> bundles: the public key on this host encrypts, the private key stays <strong>off-host</strong>. Settings are written to <code>{{ s.env_file }}</code>, which <code>samba-dc-backup</code> reads.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/backups" aria-label="Help: backups and restore" title="Help: backups and restore"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}
+  <a class="btn" href="/dcs">Domain controllers</a>
+  {% if page.can_write && s.configured %}
+  <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button></form>
+  {% else if page.can_write %}
+  <a class="btn btn-primary" href="#key"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Set up backups</a>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot start backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button>
+  {% endif %}
+{% endblock %}
+{% block content %}
+
+{% for w in s.warnings %}<div class="alert alert-warn" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ w }}</div></div>{% endfor %}
+
+{% if let Some(fpr) = key_download %}
+<section class="card" aria-labelledby="h-dl">
+  <div class="card-head"><h2 id="h-dl"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Your backup private key — download it now</h2><span class="badge badge-danger">one-time</span></div>
+  <div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body"><strong>This is the only copy.</strong> The private key for <code>{{ fpr }}</code> is held in memory for 15 minutes and offered exactly once; it is not stored on this host. Save the file off-host (password manager, sealed envelope, offline media) together with the passphrase you entered. Without it, no backup can ever be restored.</div></div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="/dcs/backups/key/{{ key_token }}"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Download private key (.asc)</a>
+    <span class="muted small">Restore: <code>gpg --import adctl-backup-key-….asc</code>, then <code>gpg --decrypt bundle.tar.gpg | tar -x</code> and <code>samba-dc-provision restore</code> in an isolated network.</span>
+  </div>
+</section>
+{% endif %}
+
+<div class="grid-2">
+<section class="card" aria-labelledby="h-status">
+  <div class="card-head"><h2 id="h-status">Status</h2></div>
+  <dl class="kv">
+    <dt>Encryption key</dt><dd>{% if s.configured %}<span class="badge badge-ok">ready</span> <code>{{ s.recipient }}</code><br><span class="muted small">{{ s.recipient_uid }} · keyring {{ s.gnupg_home }} (public key only)</span>{% else if s.recipient.is_empty() %}<span class="badge badge-warn">none</span>{% else %}<span class="badge badge-danger">{{ s.recipient }} not in {{ s.gnupg_home }}</span>{% endif %}</dd>
+    <dt>Off-host copy</dt><dd>{% if s.offhost_target.is_empty() %}<span class="badge badge-warn">local only</span> <span class="muted small">bundles stay in {{ s.backup_dir }} on this host</span>{% else %}<span class="badge badge-ok">rsync over SSH</span> <code>{{ s.offhost_target }}</code>{% endif %}</dd>
+    <dt>Retention</dt><dd>keep {{ s.keep_local }} local bundle(s)</dd>
+    <dt>Schedule</dt><dd>{% if !s.timer.installed %}<span class="badge badge-plain">no timer on this host</span> <span class="muted small">{{ timer_unit }} is not installed (lab)</span>{% else if s.timer.enabled %}<span class="badge badge-ok">daily at {{ s.schedule_time }}</span> <span class="muted small">next {{ s.timer.next_run }}</span>{% else %}<span class="badge badge-warn">off</span> <span class="muted small">{{ timer_unit }} disabled</span>{% endif %}</dd>
+    <dt>Last run</dt><dd>{% if let Some(r) = s.last_run %}{% if r.status == "ok" %}<span class="badge badge-ok">ok</span>{% else %}<span class="badge badge-danger">failed</span>{% endif %} {{ r.finished }}{% if !r.bundle.is_empty() %} · <code>{{ r.bundle }}</code> ({{ r.size_bytes / 1024 }} KiB){% endif %}<br><span class="muted small">{{ r.offhost }}{% if !r.error.is_empty() %} · {{ r.error }}{% endif %}</span>{% else %}<span class="muted">no run recorded yet</span>{% endif %}</dd>
+    <dt>Newest bundle</dt><dd>{% if let Some(b) = s.latest_backup %}<code>{{ b.file }}</code> · {{ b.size_bytes / 1024 }} KiB · {{ latest_age }}{% else %}<span class="muted">none</span>{% endif %}</dd>
+  </dl>
+  {% if page.can_write && s.latest_backup.is_some() && s.configured %}
+  <form method="post" action="/dcs/backups/verify" class="form-actions"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Verify newest bundle</button><p class="muted small">checksum + encrypted to the configured key (not a restore test; see <a href="/help/backups#test-a-restore">Test a restore</a>)</p></form>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="h-key" id="key">
+  <div class="card-head"><h2 id="h-key"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Encryption key</h2></div>
+  {% if page.can_write %}
+  <details class="inline-details" {% if !s.configured %}open{% endif %}>
+    <summary>Generate a backup key pair</summary>
+    <div class="body">
+      <p class="muted small">adctl generates an ed25519/cv25519 OpenPGP key pair in memory. The <strong>private key</strong> is protected by the passphrase you enter here and offered for a <strong>one-time download</strong>; only the public key is imported into the keyring on this host. Keep key and passphrase off-host.</p>
+      <form method="post" action="/dcs/backups/key/generate" class="form-grid" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}">
+        <div class="field"><label for="bk-pass">Passphrase <span class="req" aria-hidden="true">*</span></label><input id="bk-pass" name="passphrase" type="password" required minlength="12" autocomplete="new-password" aria-describedby="bk-pass-help"><span class="help" id="bk-pass-help">At least 12 characters. Never logged; used only to protect the exported key.</span></div>
+        <div class="field"><label for="bk-pass2">Passphrase (again) <span class="req" aria-hidden="true">*</span></label><input id="bk-pass2" name="passphrase_confirm" type="password" required minlength="12" autocomplete="new-password"></div>
+        <div class="form-actions"><button type="submit" class="btn btn-primary">Generate key{% if s.configured %} (replaces the current recipient){% endif %}</button></div>
+      </form>
+    </div>
+  </details>
+  <details class="inline-details">
+    <summary>Use my own public key</summary>
+    <div class="body">
+      <p class="muted small">Paste an armored OpenPGP <strong>public</strong> key (<code>gpg --armor --export KEYID</code>). It needs a valid encryption subkey; the fingerprint is shown after import.</p>
+      <form method="post" action="/dcs/backups/key/import" class="form-grid">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}">
+        <div class="field span-all"><label for="bk-pub">Armored public key <span class="req" aria-hidden="true">*</span></label><textarea id="bk-pub" name="public_key" rows="8" required spellcheck="false" placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"></textarea></div>
+        <div class="form-actions"><button type="submit" class="btn btn-primary">Import public key</button></div>
+      </form>
+    </div>
+  </details>
+  {% else %}
+  <p class="muted">Read-only: viewers cannot change backup settings.</p>
+  {% endif %}
+</section>
+</div>
+
+<section class="card" aria-labelledby="h-target">
+  <div class="card-head"><h2 id="h-target"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>Off-host copy, retention and schedule</h2></div>
+  {% if page.can_write %}
+  <form method="post" action="/dcs/backups/settings" class="form-grid" id="settings">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field span-all">
+      <label for="bk-target">Off-host target (rsync over SSH)</label>
+      <input id="bk-target" name="offhost_target" value="{{ s.offhost_target }}" placeholder="backup@backup.example.com:/backups/samba-dc" pattern="([a-z_][a-z0-9_.\-]{0,31}@)?[A-Za-z0-9.\-:]+:/[^ '&quot;]*" spellcheck="false" aria-describedby="bk-target-help bk-target-err">
+      <span class="help" id="bk-target-help">Leave empty for <strong>local only</strong> (a persistent warning stays on). adctl connects with its own SSH key (below) and pins the host key on first use.</span>
+      <span class="error" id="bk-target-err">Expected [user@]host:/absolute/path</span>
+    </div>
+    <div class="field">
+      <label for="bk-keep">Keep N local bundles</label>
+      <input id="bk-keep" name="keep_local" type="number" min="1" max="365" value="{{ s.keep_local }}" inputmode="numeric">
+    </div>
+    <div class="field">
+      <label for="bk-time">Daily backup time (UTC, HH:MM)</label>
+      <input id="bk-time" name="schedule_time" type="time" value="{{ s.schedule_time }}" step="60" {% if !s.timer.installed %}disabled{% endif %} aria-describedby="bk-time-help">
+      <span class="help" id="bk-time-help">{% if s.timer.installed %}Applied to {{ timer_unit }} through a drop-in (randomised by up to 15 minutes).{% else %}No {{ timer_unit }} on this host; schedule not available.{% endif %}</span>
+    </div>
+    <div class="field"><span class="field-label">Schedule</span><label class="check"><input type="checkbox" name="schedule_enabled" value="1" {% if s.schedule_enabled %}checked{% endif %} {% if !s.timer.installed %}disabled{% endif %}> Run the backup every day</label></div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Save settings</button>
+      <button type="submit" class="btn" formaction="/dcs/backups/test" formnovalidate><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Test connection</button>
+    </div>
+  </form>
+  <details class="inline-details">
+    <summary>adctl's SSH public key (authorize it on the target)</summary>
+    <div class="body">
+      <p class="muted small">Add to <code>~/.ssh/authorized_keys</code> of the target user, ideally restricted to rsync into the backup directory: <code>command="rrsync -wo /backups/samba-dc",restrict ssh-ed25519 …</code>. The target keeps delete rights; this host never deletes off-host bundles.</p>
+      <pre class="fp">{{ s.ssh_public_key }}</pre>
+    </div>
+  </details>
+  {% else %}
+  <dl class="kv"><dt>Target</dt><dd>{% if s.offhost_target.is_empty() %}local only{% else %}<code>{{ s.offhost_target }}</code>{% endif %}</dd><dt>Keep local</dt><dd>{{ s.keep_local }}</dd><dt>Schedule</dt><dd>{% if s.schedule_enabled %}daily at {{ s.schedule_time }}{% else %}off{% endif %}</dd></dl>
+  {% endif %}
+</section>
+
+<section class="card card-flush" aria-labelledby="h-bundles">
+  <div class="card-head"><h2 id="h-bundles"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Bundles <span class="count">{{ s.backups.len() }}</span></h2><span class="muted small mono">{{ s.backup_dir }}</span></div>
+  {% if s.backups.is_empty() %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg><strong>No backup bundle yet</strong>{% if s.configured %}Run a backup to create the first encrypted bundle.{% else %}Configure the encryption key first.{% endif %}</div>
+  {% else %}
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Bundle</th><th scope="col" class="num">Size</th><th scope="col">Created (UTC)</th><th scope="col">Checksum</th></tr></thead>
+    <tbody>{% for b in s.backups %}<tr>
+      <td class="row-title" data-label="Bundle"><code>{{ b.file }}</code></td>
+      <td class="num" data-label="Size">{{ b.size_bytes / 1024 }} KiB</td>
+      <td class="nowrap num" data-label="Created">{{ b.modified.format("%Y-%m-%d %H:%M:%S") }}</td>
+      <td data-label="Checksum">{% if b.checksum_present %}<span class="badge badge-ok">sha256</span>{% else %}<span class="badge badge-warn">missing</span>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

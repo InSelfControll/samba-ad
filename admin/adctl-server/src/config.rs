@@ -108,6 +108,43 @@ pub struct Config {
     /// a machine. Default: <repo_root>/admin/deploy/askpass-file
     #[arg(long, env = "ADCTL_ASKPASS")]
     pub askpass: Option<PathBuf>,
+
+    /// The backup script's environment file (`samba-dc-backup` reads it).
+    /// Default: /etc/samba-dc/backup.env when /etc/samba-dc exists (an
+    /// `adctl install` host), otherwise <state>/backup.env (lab).
+    #[arg(long, env = "ADCTL_BACKUP_ENV")]
+    pub backup_env: Option<PathBuf>,
+
+    /// systemd timer that runs the scheduled backup (enabled/disabled and
+    /// its time of day are managed from the Backups page).
+    #[arg(
+        long,
+        env = "ADCTL_BACKUP_TIMER",
+        default_value = "samba-dc-backup.timer"
+    )]
+    pub backup_timer: String,
+
+    /// OU (relative to the domain) where pre-staged Windows computer
+    /// accounts are created; created with the join delegation if missing.
+    #[arg(
+        long,
+        env = "ADCTL_WINDOWS_OU",
+        default_value = "OU=Windows,OU=Computers"
+    )]
+    pub windows_ou: String,
+
+    /// Account that gets the create-computer delegation on the Windows OU
+    /// (same pattern as svc-linux-join on OU=Linux), if it exists.
+    #[arg(
+        long,
+        env = "ADCTL_WINDOWS_JOIN_ACCOUNT",
+        default_value = "svc-win-join"
+    )]
+    pub windows_join_account: String,
+
+    /// Hours a pre-staged Windows account stays valid before adctl removes it.
+    #[arg(long, env = "ADCTL_WINDOWS_EXPIRY_HOURS", default_value_t = 24)]
+    pub windows_expiry_hours: u64,
 }
 
 impl Config {
@@ -119,7 +156,25 @@ impl Config {
         if self.askpass.is_none() {
             self.askpass = Some(self.repo_root.join("admin/deploy/askpass-file"));
         }
+        if self.backup_env.is_none() {
+            let etc = Path::new("/etc/samba-dc");
+            self.backup_env = Some(if etc.is_dir() {
+                etc.join("backup.env")
+            } else {
+                self.state_dir().join("backup.env")
+            });
+        }
         Ok(self)
+    }
+
+    pub fn backup_env(&self) -> &Path {
+        self.backup_env.as_deref().expect("normalized")
+    }
+
+    /// `https://<bind>`: the URL the Windows join script and the one-time
+    /// download links point at.
+    pub fn base_url(&self) -> String {
+        format!("https://{}", self.bind)
     }
 
     pub fn state_dir(&self) -> &Path {

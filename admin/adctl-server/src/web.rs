@@ -77,10 +77,30 @@ pub fn routes() -> Router<SharedState> {
         .route("/servers/onboard/{id}", get(onboard_page))
         .route("/servers/onboard/{id}/confirm", post(onboard_confirm))
         .route("/servers/onboard/{id}/join", post(onboard_join))
+        .route("/servers/windows", post(windows_create))
+        .route("/servers/windows/new", get(windows_new))
+        .route("/servers/windows/{name}", get(windows_page))
+        .route(
+            "/servers/windows/{name}/script/{token}",
+            get(windows_script),
+        )
+        .route(
+            "/servers/windows/{name}/regenerate",
+            post(windows_regenerate),
+        )
+        .route("/servers/windows/{name}/cancel", post(windows_cancel))
+        .route("/servers/windows/{name}/remove", post(windows_remove))
         .route("/servers/{name}/join", post(join_host))
         .route("/servers/{name}/remove", post(remove_host))
         .route("/dcs", get(dcs_page))
         .route("/dcs/backup", post(backup))
+        .route("/dcs/backups", get(backups_page))
+        .route("/dcs/backups/settings", post(backups_settings))
+        .route("/dcs/backups/test", post(backups_test))
+        .route("/dcs/backups/verify", post(backups_verify))
+        .route("/dcs/backups/key/generate", post(backups_key_generate))
+        .route("/dcs/backups/key/import", post(backups_key_import))
+        .route("/dcs/backups/key/{token}", get(backups_key_download))
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
         .route("/audit", get(audit_page))
@@ -376,6 +396,8 @@ struct DashboardTpl {
     backup: Option<BackupInfo>,
     backup_age: String,
     backup_stale: bool,
+    backup_configured: bool,
+    backup_offhost: bool,
     recent_jobs: Vec<JobRow>,
     recent_audit: Vec<AuditEntry>,
 }
@@ -388,10 +410,11 @@ async fn dashboard_page(
     let (_, inv) = files::load_inventory(&state)?;
     let doc = files::load_policy(&state)?;
     let policies = files::host_policies(&doc.policy, &inv);
-    let (dir, statuses, overview) = futures::join!(
+    let (dir, statuses, overview, bk) = futures::join!(
         ad::list(&state),
         dcs::host_statuses(&state, &inv.hosts, &policies),
-        dcs::overview(&state)
+        dcs::overview(&state),
+        crate::backup::settings(&state)
     );
     let dir = dir?;
     let clients: Vec<_> = statuses
@@ -437,6 +460,8 @@ async fn dashboard_page(
         backup: overview.latest_backup,
         backup_age,
         backup_stale,
+        backup_configured: bk.configured,
+        backup_offhost: !bk.offhost_target.is_empty(),
         recent_jobs: state.jobs.list().iter().take(6).map(job_row).collect(),
         recent_audit: state.audit.tail(8),
     })
@@ -1088,12 +1113,60 @@ pub struct ServerView {
     pub last_job_class: &'static str,
 }
 
+pub struct WinRow {
+    pub name: String,
+    pub status: &'static str,
+    pub status_class: &'static str,
+    pub os: String,
+    pub dns: String,
+    pub expires: String,
+    pub ou: String,
+}
+
+fn win_status_view(st: WindowsStatus) -> (&'static str, &'static str) {
+    match st {
+        WindowsStatus::Joined => ("joined", "badge-ok"),
+        WindowsStatus::Pending => ("pending join", "badge-warn"),
+        WindowsStatus::Expired => ("expired", "badge-danger"),
+        WindowsStatus::Unknown => ("account only", "badge-plain"),
+    }
+}
+
+fn win_row(m: &WindowsMachine) -> WinRow {
+    let (status, status_class) = win_status_view(m.status);
+    WinRow {
+        name: m.name.clone(),
+        status,
+        status_class,
+        os: if m.operating_system.is_empty() {
+            String::new()
+        } else {
+            format!("{} {}", m.operating_system, m.operating_system_version)
+                .trim()
+                .to_string()
+        },
+        dns: if m.dns_a.is_empty() {
+            m.dns_host_name.clone()
+        } else {
+            format!("{} ({})", m.dns_host_name, m.dns_a.join(", "))
+        },
+        expires: m
+            .pending
+            .as_ref()
+            .map(|p| p.expires_at.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default(),
+        ou: m.ou.clone(),
+    }
+}
+
 #[derive(Template)]
 #[template(path = "servers.html")]
 struct ServersTpl {
     page: Page,
     hosts: Vec<ServerView>,
     inventory_groups: Vec<String>,
+    windows: Vec<WinRow>,
+    windows_error: Option<String>,
 }
 
 async fn servers_page(
@@ -1104,7 +1177,14 @@ async fn servers_page(
     let (_, inv) = files::load_inventory(&state)?;
     let doc = files::load_policy(&state)?;
     let policies = files::host_policies(&doc.policy, &inv);
-    let statuses = dcs::host_statuses(&state, &inv.hosts, &policies).await;
+    let (statuses, win) = futures::join!(
+        dcs::host_statuses(&state, &inv.hosts, &policies),
+        crate::windows::overview(&state)
+    );
+    let (windows, windows_error) = match win {
+        Ok(o) => (o.machines.iter().map(win_row).collect(), None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
     let hosts = statuses
         .into_iter()
         .map(|s| {
@@ -1147,7 +1227,223 @@ async fn servers_page(
         page: page(&user, "servers", f),
         hosts,
         inventory_groups: inv.groups,
+        windows,
+        windows_error,
     })
+}
+
+// ---------------------------------------------------------- Windows machines --
+
+#[derive(Template)]
+#[template(path = "windows_new.html")]
+struct WindowsNewTpl {
+    page: Page,
+    dcs: Vec<DcAddress>,
+    default_ou: String,
+    domain: String,
+    expiry_hours: u64,
+}
+
+async fn windows_new(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(f): Query<Flash>,
+) -> HtmlResult<Html<String>> {
+    let ov = crate::windows::overview(&state).await?;
+    render(WindowsNewTpl {
+        page: page(&user, "servers", f),
+        dcs: ov.dcs,
+        default_ou: ov.default_ou,
+        domain: ov.domain,
+        expiry_hours: state.config.windows_expiry_hours,
+    })
+}
+
+/// Raw pairs: the DC check boxes repeat `dns_dcs`.
+async fn windows_create(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(pairs): CsrfForm<Vec<(String, String)>>,
+) -> Response {
+    let field = |k: &str| -> String {
+        pairs
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let req = AddWindowsRequest {
+        name: field("name"),
+        ou: Some(field("ou")).filter(|s| !s.is_empty()),
+        description: field("description"),
+        dns_dcs: pairs
+            .iter()
+            .filter(|(k, v)| k == "dns_dcs" && !v.trim().is_empty())
+            .map(|(_, v)| v.trim().to_string())
+            .collect(),
+    };
+    match crate::windows::create(&state, &user, &req).await {
+        Ok(c) => {
+            let token = c
+                .machine
+                .pending
+                .as_ref()
+                .and_then(|p| p.script_token.clone())
+                .unwrap_or_default();
+            Redirect::to(&format!(
+                "/servers/windows/{}?token={token}&ok={}",
+                c.machine.name,
+                enc("computer account pre-staged; download the join script (once)")
+            ))
+            .into_response()
+        }
+        Err(e) => flash_redirect("/servers/windows/new", Err(e)),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct WindowsQuery {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    ok: Option<String>,
+    #[serde(default)]
+    err: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "windows.html")]
+struct WindowsTpl {
+    page: Page,
+    m: WindowsMachine,
+    status_label: &'static str,
+    status_class: &'static str,
+    step2: &'static str,
+    step3: &'static str,
+    step4: &'static str,
+    token: String,
+    one_liner: String,
+    domain: String,
+    netbios: String,
+    expiry_hours: u64,
+}
+
+fn token_ok(t: &str) -> bool {
+    t.len() == 32 && t.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+async fn windows_page(
+    State(state): State<SharedState>,
+    Auth(user): Auth,
+    Path(name): Path<String>,
+    Query(q): Query<WindowsQuery>,
+) -> HtmlResult<Html<String>> {
+    let (m, ov) = crate::windows::get(&state, &name).await?;
+    let (status_label, status_class) = win_status_view(m.status);
+    let downloaded = m.pending.as_ref().is_some_and(|p| p.downloads > 0);
+    let [step2, step3, step4] = match m.status {
+        WindowsStatus::Joined => ["step-done", "step-done", "step-done"],
+        WindowsStatus::Pending if downloaded => ["step-done", "step-current", ""],
+        WindowsStatus::Pending => ["step-current", "", ""],
+        WindowsStatus::Expired => ["step-failed", "", ""],
+        WindowsStatus::Unknown => ["", "", ""],
+    };
+    let token = q.token.filter(|t| token_ok(t)).unwrap_or_default();
+    render(WindowsTpl {
+        page: page(
+            &user,
+            "servers",
+            Flash {
+                ok: q.ok,
+                err: q.err,
+            },
+        ),
+        one_liner: adctl_core::windows_script::one_liner(&m.name),
+        domain: ov.domain,
+        netbios: ov.netbios,
+        expiry_hours: state.config.windows_expiry_hours,
+        m,
+        status_label,
+        status_class,
+        step2,
+        step3,
+        step4,
+        token,
+    })
+}
+
+async fn windows_script(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path((name, token)): Path<(String, String)>,
+) -> HtmlResult<Response> {
+    let (file, text) = crate::windows::script(&state, &user, &name, &token).await?;
+    Ok(api::attachment(
+        &file,
+        "text/plain; charset=utf-8",
+        text.into_bytes(),
+    ))
+}
+
+async fn windows_regenerate(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(_): CsrfForm<Empty>,
+) -> Response {
+    match crate::windows::regenerate(&state, &user, &name).await {
+        Ok(c) => {
+            let token = c
+                .machine
+                .pending
+                .as_ref()
+                .and_then(|p| p.script_token.clone())
+                .unwrap_or_default();
+            Redirect::to(&format!(
+                "/servers/windows/{}?token={token}&ok={}",
+                c.machine.name,
+                enc("new one-time password set; download the new script (once)")
+            ))
+            .into_response()
+        }
+        Err(e) => flash_redirect(&format!("/servers/windows/{name}"), Err(e)),
+    }
+}
+
+async fn windows_cancel(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(_): CsrfForm<Empty>,
+) -> Response {
+    match crate::windows::remove(&state, &user, &name, "windows.cancel").await {
+        Ok(msgs) => flash_redirect(
+            "/servers",
+            Ok(format!(
+                "{name}: pre-staging cancelled; {}",
+                msgs.join("; ")
+            )),
+        ),
+        Err(e) => flash_redirect(&format!("/servers/windows/{name}"), Err(e)),
+    }
+}
+
+async fn windows_remove(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(_): CsrfForm<Empty>,
+) -> Response {
+    match crate::windows::remove(&state, &user, &name, "windows.remove").await {
+        Ok(msgs) => flash_redirect(
+            "/servers",
+            Ok(format!(
+                "{name} removed from the domain; {}",
+                msgs.join("; ")
+            )),
+        ),
+        Err(e) => flash_redirect(&format!("/servers/windows/{name}"), Err(e)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1410,6 +1706,7 @@ struct DcsTpl {
     overview: DcOverview,
     audit: Option<PosixAudit>,
     audit_error: Option<String>,
+    backups: BackupSettings,
 }
 
 async fn dcs_page(
@@ -1417,7 +1714,11 @@ async fn dcs_page(
     Auth(user): Auth,
     Query(f): Query<Flash>,
 ) -> HtmlResult<Html<String>> {
-    let (overview, audit) = futures::join!(dcs::overview(&state), dcs::posix_audit(&state));
+    let (overview, audit, backups) = futures::join!(
+        dcs::overview(&state),
+        dcs::posix_audit(&state),
+        crate::backup::settings(&state)
+    );
     let (audit, audit_error) = match audit {
         Ok(a) => (Some(a), None),
         Err(e) => (None, Some(e.to_string())),
@@ -1427,6 +1728,7 @@ async fn dcs_page(
         overview,
         audit,
         audit_error,
+        backups,
     })
 }
 
@@ -1435,9 +1737,230 @@ async fn backup(
     Admin(user): Admin,
     CsrfForm(_): CsrfForm<Empty>,
 ) -> Response {
+    if let Err(e) = crate::backup::ensure_configured(&state).await {
+        return flash_redirect("/dcs/backups", Err(e));
+    }
     job_redirect(
         ops::start_job(&state, &user, JobKind::DcBackup, state.config.primary_dc()),
         "/dcs",
+    )
+}
+
+// ------------------------------------------------------------------ backups --
+
+#[derive(Deserialize, Default)]
+struct BackupsQuery {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    ok: Option<String>,
+    #[serde(default)]
+    err: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "backups.html")]
+struct BackupsTpl {
+    page: Page,
+    s: BackupSettings,
+    key_download: Option<String>,
+    key_token: String,
+    latest_age: String,
+    timer_unit: String,
+}
+
+async fn backups_page(
+    State(state): State<SharedState>,
+    Auth(user): Auth,
+    Query(q): Query<BackupsQuery>,
+) -> HtmlResult<Html<String>> {
+    let s = crate::backup::settings(&state).await;
+    let key_token = q
+        .key
+        .filter(|t| token_ok(t) && user.role.can_write())
+        .unwrap_or_default();
+    let key_download = if key_token.is_empty() {
+        None
+    } else {
+        state.backup.peek(&key_token)
+    };
+    render(BackupsTpl {
+        page: page(
+            &user,
+            "backups",
+            Flash {
+                ok: q.ok,
+                err: q.err,
+            },
+        ),
+        latest_age: s
+            .latest_backup
+            .as_ref()
+            .map(|b| age_str(b.age_seconds))
+            .unwrap_or_default(),
+        timer_unit: state.config.backup_timer.clone(),
+        s,
+        key_download,
+        key_token,
+    })
+}
+
+#[derive(Deserialize)]
+struct GenerateKeyForm {
+    passphrase: String,
+    #[serde(default)]
+    passphrase_confirm: String,
+}
+
+async fn backups_key_generate(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<GenerateKeyForm>,
+) -> Response {
+    let req = GenerateKeyRequest {
+        passphrase: f.passphrase,
+        passphrase_confirm: f.passphrase_confirm,
+    };
+    match crate::backup::generate_key(&state, &user, &req).await {
+        Ok(k) => Redirect::to(&format!(
+            "/dcs/backups?key={}&ok={}",
+            k.download_token,
+            enc(&format!(
+                "backup key {} generated; the public key is installed. Download the private key now — it is offered once.",
+                k.fingerprint
+            ))
+        ))
+        .into_response(),
+        Err(e) => flash_redirect("/dcs/backups", Err(e)),
+    }
+}
+
+async fn backups_key_download(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(token): Path<String>,
+) -> HtmlResult<Response> {
+    let (name, data) = crate::backup::download_key(&state, &user, &token)?;
+    Ok(api::attachment(&name, "application/pgp-keys", data))
+}
+
+#[derive(Deserialize)]
+struct ImportKeyForm {
+    public_key: String,
+}
+
+async fn backups_key_import(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<ImportKeyForm>,
+) -> Response {
+    let req = ImportKeyRequest {
+        public_key: f.public_key,
+    };
+    flash_redirect(
+        "/dcs/backups",
+        crate::backup::import_key(&state, &user, &req)
+            .await
+            .map(|k| {
+                format!(
+                    "public key {} ({}) imported and set as backup recipient",
+                    k.fingerprint, k.uid
+                )
+            }),
+    )
+}
+
+#[derive(Deserialize)]
+struct BackupSettingsForm {
+    #[serde(default)]
+    offhost_target: String,
+    #[serde(default)]
+    keep_local: String,
+    #[serde(default)]
+    schedule_time: String,
+    #[serde(default)]
+    schedule_enabled: Option<String>,
+}
+
+async fn backups_settings(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<BackupSettingsForm>,
+) -> Response {
+    let keep_local = match f.keep_local.trim().parse::<u32>() {
+        Ok(n) => n,
+        Err(_) => {
+            return flash_redirect(
+                "/dcs/backups",
+                Err(AppError::BadRequest(
+                    "keep N local bundles: not a number".into(),
+                )),
+            )
+        }
+    };
+    let req = UpdateBackupSettingsRequest {
+        offhost_target: f.offhost_target,
+        keep_local,
+        schedule_time: f.schedule_time,
+        schedule_enabled: f.schedule_enabled.is_some(),
+    };
+    flash_redirect(
+        "/dcs/backups",
+        crate::backup::update_settings(&state, &user, &req)
+            .await
+            .map(|s| {
+                let mut msg = "backup settings saved".to_string();
+                if !s.warnings.is_empty() {
+                    msg.push_str(" — ");
+                    msg.push_str(&s.warnings.join(" "));
+                }
+                msg
+            }),
+    )
+}
+
+async fn backups_test(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<BackupSettingsForm>,
+) -> Response {
+    let res = crate::backup::test_connection(&state, &user, &f.offhost_target).await;
+    flash_redirect(
+        "/dcs/backups",
+        res.and_then(|r| {
+            let pinned = if r.pinned_fingerprints.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Host key pinned on first use: {} — verify it on the target.",
+                    r.pinned_fingerprints.join(" | ")
+                )
+            };
+            if r.ok {
+                Ok(format!("connection test ok: {}{pinned}", r.detail))
+            } else {
+                Err(AppError::BadRequest(format!(
+                    "connection test failed: {}{pinned}",
+                    r.detail
+                )))
+            }
+        }),
+    )
+}
+
+async fn backups_verify(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(_): CsrfForm<Empty>,
+) -> Response {
+    job_redirect(
+        ops::start_job(
+            &state,
+            &user,
+            JobKind::BackupVerify,
+            state.config.primary_dc(),
+        ),
+        "/dcs/backups",
     )
 }
 

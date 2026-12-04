@@ -51,13 +51,25 @@ you investigate. Listing both DCs explicitly in `ad_server` and tuning
 `dns_resolver_timeout` / `ldap_network_timeout` are the candidates to test on
 the pilot.
 
-## Windows and macOS are not managed here
+## Windows: joined by adctl, governed by Group Policy
 
-adctl manages Linux hosts through Ansible and SSSD. Windows clients join the
-same domain and are administered with the usual Windows tools (RSAT, Group
-Policy); GPOs are not evaluated on the Linux hosts (`ad_gpo_access_control =
-disabled` with the `simple` access provider), so the two worlds cannot
-override each other. macOS is not covered at all yet.
+adctl pre-stages Windows computer accounts and provides the join script (see
+[Add a Windows machine](/help/windows)), and shows whether a machine has
+joined. Everything after the join is Windows administration: RSAT, Group
+Policy, RDP. The Linux access policy is never applied to Windows (SSSD
+enforces it; Windows has no SSSD), and GPOs are not evaluated on the Linux
+hosts (`ad_gpo_access_control = disabled` with the `simple` access provider),
+so the two worlds cannot override each other. Windows machines are not in the
+Ansible inventory. A remote mode (running the join over WinRM) is not
+implemented. macOS is not covered at all.
+
+## Backups need the private key off-host
+
+The Backups page can generate and import keys, configure the off-host copy
+and the schedule, run and verify backups — but a **restore test** needs the
+private key, which by design is not on the DC host, so it stays a manual,
+scheduled procedure (`samba-dc-restore-test`, see [Backups and
+restore](/help/backups#test-a-restore)).
 
 ## The lab domain limitation
 

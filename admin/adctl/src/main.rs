@@ -4,6 +4,7 @@
 mod ansible_env;
 mod answers;
 mod assets;
+mod backup_setup;
 mod cmd;
 mod fsutil;
 mod install;
@@ -113,6 +114,22 @@ struct AnswerArgs {
     skip_time_check: bool,
     #[arg(long)]
     no_package_install: bool,
+    /// Generate the backup key pair now (private key written to
+    /// --backup-private-key-out, passphrase asked or --backup-passphrase-file).
+    #[arg(long)]
+    backup_generate_key: bool,
+    /// Armored OpenPGP public key file to encrypt backups to.
+    #[arg(long, value_name = "FILE")]
+    backup_public_key_file: Option<PathBuf>,
+    /// Where the generated private key is written (default /root/adctl-backup-key-<domain>.asc).
+    #[arg(long, value_name = "FILE")]
+    backup_private_key_out: Option<PathBuf>,
+    /// Off-host copy target for backups: [user@]host:/path (rsync over SSH).
+    #[arg(long)]
+    backup_offhost_target: Option<String>,
+    /// Local bundles to keep.
+    #[arg(long)]
+    backup_keep_local: Option<u32>,
 }
 
 #[derive(Args)]
@@ -135,6 +152,10 @@ struct InstallArgs {
     /// 0600 file holding the first web administrator's initial password.
     #[arg(long, value_name = "FILE")]
     user_password_file: Option<PathBuf>,
+    /// 0600 file holding the passphrase for a generated backup key
+    /// (--backup-generate-key); with --password-stdin it is line 3.
+    #[arg(long, value_name = "FILE")]
+    backup_passphrase_file: Option<PathBuf>,
     /// Seconds to wait for dc-health after starting the DC.
     #[arg(long, default_value_t = 300)]
     health_timeout: u64,
@@ -194,6 +215,19 @@ impl AnswerArgs {
         }
         a.skip_time_check |= self.skip_time_check;
         a.no_package_install |= self.no_package_install;
+        a.backup_generate_key |= self.backup_generate_key;
+        if let Some(f) = &self.backup_public_key_file {
+            a.backup_public_key_file = Some(f.clone());
+        }
+        if let Some(f) = &self.backup_private_key_out {
+            a.backup_private_key_out = Some(f.clone());
+        }
+        if let Some(t) = &self.backup_offhost_target {
+            a.backup_offhost_target = t.clone();
+        }
+        if let Some(k) = self.backup_keep_local {
+            a.backup_keep_local = k;
+        }
         a.realm = a.realm.trim().to_ascii_uppercase();
         a.netbios = a.netbios.trim().to_ascii_uppercase();
         Ok(a)
@@ -230,6 +264,7 @@ fn run(cli: Cli) -> Result<i32> {
                 stdin: args.password_stdin,
                 admin_password_file: args.admin_password_file.clone(),
                 user_password_file: args.user_password_file.clone(),
+                backup_passphrase_file: args.backup_passphrase_file.clone(),
             })?;
             let opts = install::Options {
                 join,

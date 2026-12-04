@@ -14,6 +14,8 @@ pub struct Sources {
     pub stdin: bool,
     pub admin_password_file: Option<std::path::PathBuf>,
     pub user_password_file: Option<std::path::PathBuf>,
+    /// Passphrase protecting a generated backup private key (line 3 on stdin).
+    pub backup_passphrase_file: Option<std::path::PathBuf>,
 }
 
 pub struct Secrets {
@@ -73,6 +75,27 @@ impl Secrets {
                 });
         }
         prompt_twice(&format!("Initial password for {user}"), true)
+    }
+
+    /// Passphrase for the generated backup key (protects the exported private key).
+    pub fn backup_passphrase(&self) -> Result<String> {
+        if let Some(f) = &self.sources.backup_passphrase_file {
+            return read_file(f);
+        }
+        if self.sources.stdin {
+            return self
+                .lines
+                .get(2)
+                .filter(|l| !l.is_empty())
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::anyhow!("--password-stdin: line 3 (backup key passphrase) is empty")
+                });
+        }
+        prompt_twice(
+            "Passphrase for the backup private key (keep it off-host)",
+            true,
+        )
     }
 }
 

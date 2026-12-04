@@ -206,5 +206,6 @@ pub fn kind_title(kind: JobKind, target: &str) -> String {
         JobKind::PolicyApply => "Policy apply (ansible) + git commit".into(),
         JobKind::HostJoin => format!("Join/configure host {target}"),
         JobKind::DcBackup => "DC backup bundle".into(),
+        JobKind::BackupVerify => "Verify newest backup bundle (checksum + encryption)".into(),
     }
 }

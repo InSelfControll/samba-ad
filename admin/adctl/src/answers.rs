@@ -100,10 +100,23 @@ pub struct Answers {
     /// Backup encryption recipient (GPG fingerprint); empty = backups not configured.
     #[serde(default)]
     pub backup_gpg_recipient: String,
+    /// `[user@]host:/path` for the rsync-over-SSH copy; empty = local only.
     #[serde(default)]
     pub backup_offhost_target: String,
     #[serde(default = "default_keep_local")]
     pub backup_keep_local: u32,
+    /// Generate the backup key pair during install (passphrase asked or from
+    /// --backup-passphrase-file); the private key is written to
+    /// `backup_private_key_out` and must be moved off-host.
+    #[serde(default)]
+    pub backup_generate_key: bool,
+    /// Armored OpenPGP public key file to use as the backup recipient.
+    #[serde(default)]
+    pub backup_public_key_file: Option<PathBuf>,
+    /// Where the generated private key is written (0600). Default
+    /// /root/adctl-backup-key-<realm>.asc.
+    #[serde(default)]
+    pub backup_private_key_out: Option<PathBuf>,
     /// Delegated join account name.
     #[serde(default = "default_join_account")]
     pub join_account: String,
@@ -180,6 +193,9 @@ impl Answers {
             backup_gpg_recipient: String::new(),
             backup_offhost_target: String::new(),
             backup_keep_local: 7,
+            backup_generate_key: false,
+            backup_public_key_file: None,
+            backup_private_key_out: None,
             join_account: default_join_account(),
             ansible_core_spec: default_ansible_spec(),
         }
@@ -391,7 +407,35 @@ impl Answers {
         for s in &self.ntp_servers {
             validate_hostname_or_ip(s, "ntp_servers")?;
         }
+        if !self.backup_offhost_target.is_empty() {
+            adctl_core::validate::parse_offhost_target(&self.backup_offhost_target)
+                .map_err(|e| anyhow!("backup_offhost_target: {e}"))?;
+        }
+        adctl_core::validate::keep_local(self.backup_keep_local)
+            .map_err(|e| anyhow!("backup_keep_local: {e}"))?;
+        if !self.backup_gpg_recipient.is_empty()
+            && !adctl_core::validate::is_gpg_fingerprint(&self.backup_gpg_recipient)
+        {
+            bail!("backup_gpg_recipient must be a 40-hex-digit OpenPGP fingerprint");
+        }
+        if self.backup_generate_key && self.backup_public_key_file.is_some() {
+            bail!("backup_generate_key and backup_public_key_file exclude each other");
+        }
+        if let Some(c) = &self.backup_calendar {
+            if !c.starts_with("*-*-* ")
+                || adctl_core::validate::parse_time_of_day(&c[6..c.len().min(11)]).is_err()
+            {
+                bail!("backup_calendar must look like '*-*-* HH:MM:00'");
+            }
+        }
         Ok(())
+    }
+
+    /// Where a generated backup private key goes.
+    pub fn backup_private_key_out(&self) -> PathBuf {
+        self.backup_private_key_out.clone().unwrap_or_else(|| {
+            PathBuf::from(format!("/root/adctl-backup-key-{}.asc", self.domain()))
+        })
     }
 }
 
@@ -744,6 +788,42 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("digest"));
+    }
+
+    #[test]
+    fn backup_answers() {
+        let mut a = Answers::example();
+        a.backup_offhost_target = "nohost".into();
+        assert!(a
+            .validate(false)
+            .unwrap_err()
+            .to_string()
+            .contains("backup_offhost_target"));
+        a.backup_offhost_target = "backup@10.0.11.14:/var/lib/adpilot-offhost".into();
+        a.validate(false).unwrap();
+        a.backup_keep_local = 0;
+        assert!(a.validate(false).is_err());
+        a.backup_keep_local = 7;
+        a.backup_gpg_recipient = "nothex".into();
+        assert!(a.validate(false).is_err());
+        a.backup_gpg_recipient = "A".repeat(40);
+        a.validate(false).unwrap();
+        a.backup_generate_key = true;
+        a.backup_public_key_file = Some("/x.asc".into());
+        assert!(a
+            .validate(false)
+            .unwrap_err()
+            .to_string()
+            .contains("exclude"));
+        a.backup_public_key_file = None;
+        a.backup_calendar = Some("daily".into());
+        assert!(a.validate(false).is_err());
+        a.backup_calendar = Some("*-*-* 03:30:00".into());
+        a.validate(false).unwrap();
+        assert_eq!(
+            a.backup_private_key_out(),
+            PathBuf::from("/root/adctl-backup-key-ad.example.com.asc")
+        );
     }
 
     #[test]

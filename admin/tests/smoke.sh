@@ -98,7 +98,7 @@ api carol GET /api/v1/users >/dev/null; [[ $CODE == 200 ]] && ok "viewer can rea
 api carol POST /api/v1/groups '{"name":"linux-viewer-try"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer mutation (API) -> 403" || fail "viewer mutation -> $CODE"
 code=$(curl -sk -b "$TMP/cj-carol" -o /dev/null -w '%{http_code}' --data-urlencode "csrf=$(cat "$TMP/csrf-carol")" --data-urlencode "name=linux-viewer-try" "$BASE/groups"); [[ $code == 403 ]] && ok "viewer mutation (form) -> 403" || fail "viewer form mutation -> $code"
 n=$(curl -sk -b "$TMP/cj-carol" "$BASE/users" | grep -c 'Create user'); [[ $n == 0 ]] && ok "viewer page hides write forms" || fail "viewer page shows write forms"
-for p in users groups policy permissions servers dcs jobs audit help; do
+for p in users groups policy permissions servers servers/windows/new dcs dcs/backups jobs audit help help/windows help/backups; do
   code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/$p"); [[ $code == 200 ]] && ok "page /$p renders" || fail "page /$p -> $code"
 done
 
@@ -327,23 +327,123 @@ jq_ 'd["state"]' < "$TMP/obd2.json" | grep -q '^ready$' && ok "client2 preflight
 api alice POST /api/v1/onboard '{"name":"nosuch","address":"10.0.11.3","port":22,"user":"root","auth":"key","groups":["staging"]}' >/dev/null; [[ $CODE == 400 ]] && ok "unreachable host -> 400 (no host key)" || fail "unreachable host -> $CODE"
 api alice POST /api/v1/onboard '{"name":"bad host","address":"10.0.11.2","user":"root","auth":"key","groups":["staging"]}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid inventory name rejected" || fail "invalid name -> $CODE"
 
+# ---- 4c. Windows machines: pre-staged account + one-time join script ------------
+section "windows machines (pre-staged account, one-time script)"
+WIN=SMOKE-$RUN_TAG
+api alice GET /api/v1/windows > "$TMP/win0.json"; [[ $CODE == 200 ]] && ok "GET windows ($(jq_ 'len(d["machines"])' < "$TMP/win0.json") machine(s), $(jq_ 'len(d["dcs"])' < "$TMP/win0.json") DC address(es))" || fail "GET windows -> $CODE $(cat "$TMP/out")"
+python3 -c "import json; d=json.load(open('$TMP/win0.json')); assert d['domain']=='$DOMAIN' and d['netbios']=='EXAMPLE', d; assert {x['name'] for x in d['dcs']}=={'dc1','dc2'} and all(x['ip'].startswith('10.89.250.') for x in d['dcs']), d['dcs']; assert d['default_ou']=='OU=Windows,OU=Computers'" && ok "windows overview: domain, NetBIOS EXAMPLE, dc1/dc2 with lab IPs, default OU" || fail "windows overview content: $(cut -c1-300 "$TMP/win0.json")"
+api alice POST /api/v1/windows '{"name":"bad name"}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid NetBIOS name -> 400" || fail "bad name -> $CODE"
+api alice POST /api/v1/windows '{"name":"ABCDEFGHIJKLMNOP"}' >/dev/null; [[ $CODE == 400 ]] && ok "16-char name -> 400" || fail "long name -> $CODE"
+api alice POST /api/v1/windows "{\"name\":\"$WIN\",\"ou\":\"OU=Bad;Name\"}" >/dev/null; [[ $CODE == 400 ]] && ok "invalid OU -> 400" || fail "bad OU -> $CODE"
+api carol POST /api/v1/windows "{\"name\":\"$WIN\"}" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot pre-stage -> 403" || fail "viewer windows -> $CODE"
+api alice POST /api/v1/windows "{\"name\":\"$(tr A-Z a-z <<<"$WIN")\",\"description\":\"adctl smoke test\",\"dns_dcs\":[\"dc1\"]}" > "$TMP/win1.json"; [[ $CODE == 201 ]] && ok "pre-staged $WIN (name upper-cased, OU created, dns via dc1)" || fail "windows create -> $CODE $(cat "$TMP/out")"
+python3 -c "import json; d=json.load(open('$TMP/win1.json')); m=d['machine']; assert m['name']=='$WIN' and m['status']=='pending' and m['ou']=='OU=Windows,OU=Computers' and m['enabled'], m; p=m['pending']; assert p['script_available'] and len(p['script_token'])==32 and p['dns_dcs']==['dc1'], p; assert d['script_url'].endswith('/api/v1/windows/$WIN/script/'+p['script_token']); assert 'join-$WIN.ps1' in d['one_liner']" && ok "answer: pending, OU, token, script_url, one-liner" || fail "windows create content: $(cut -c1-400 "$TMP/win1.json")"
+WTOK=$(jq_ 'd["machine"]["pending"]["script_token"]' < "$TMP/win1.json")
+api alice POST /api/v1/windows "{\"name\":\"$WIN\"}" >/dev/null; [[ $CODE == 409 ]] && ok "duplicate computer name -> 409" || fail "duplicate -> $CODE"
+podman exec dc1 samba-tool computer show "$WIN" > "$TMP/winshow" 2>&1 && grep -q "^dn: CN=$WIN,OU=Windows,OU=Computers," "$TMP/winshow" && ok "AD: computer $WIN\$ exists in OU=Windows,OU=Computers" || fail "AD computer: $(head -3 "$TMP/winshow")"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb -b "OU=Windows,OU=Computers,DC=ad,DC=example,DC=com" -s base nTSecurityDescriptor --controls=sd_flags:1:4 2>/dev/null | grep -q nTSecurityDescriptor && ok "OU=Windows,OU=Computers exists (delegation applied only if svc-win-join exists)" || fail "OU missing"
+api carol GET "/api/v1/windows/$WIN/script/$WTOK" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot download the script -> 403" || fail "viewer script -> $CODE"
+api alice GET "/api/v1/windows/$WIN/script/00000000000000000000000000000000" >/dev/null; [[ $CODE == 404 ]] && ok "wrong token -> 404 (and audited as denied)" || fail "wrong token -> $CODE"
+curl -sk -b "$TMP/cj-alice" -D "$TMP/hdr" -o "$TMP/join.ps1" "$BASE/api/v1/windows/$WIN/script/$WTOK"
+grep -qi "content-disposition: attachment; filename=\"join-$WIN.ps1\"" "$TMP/hdr" && ok "script download served as attachment join-$WIN.ps1" || fail "script headers: $(grep -i content- "$TMP/hdr" | tr '\n' ' ')"
+WPW=$(sed -n "s/^\$MachinePassword = '\(.*\)'$/\1/p" "$TMP/join.ps1")
+[[ ${#WPW} == 40 ]] && ok "script embeds a 40-char one-time machine password" || fail "password line: ${#WPW} chars"
+grep -q "^\$Domain = '$DOMAIN'$" "$TMP/join.ps1" && grep -q "^\$ComputerName = '$WIN'$" "$TMP/join.ps1" && grep -q "Ip = '10.89.250.10'" "$TMP/join.ps1" && grep -q "^\$DnsServers = @('10.89.250.10')$" "$TMP/join.ps1" && grep -q "0x1 -bor 0x40 -bor 0x80" "$TMP/join.ps1" && ok "script: domain, name, dc1 only as DNS, unsecure-join flags" || fail "script content"
+printf '%s\n' "$WPW" | podman exec -i -e KRB5CCNAME=MEMORY:winsmoke dc1 kinit "$WIN\$@$REALM" >/dev/null 2>&1 && ok "the one-time password authenticates the computer account (kinit $WIN\$)" || fail "kinit as $WIN\$ with the script password failed"
+api alice GET "/api/v1/windows/$WIN/script/$WTOK" >/dev/null; [[ $CODE == 404 ]] && ok "second download of the same script -> 404 (one-time)" || fail "second download -> $CODE"
+api alice GET "/api/v1/windows/$WIN" | python3 -c "import json,sys; m=json.load(sys.stdin); assert m['status']=='pending' and m['pending']['downloads']==1 and not m['pending']['script_available'], m" && ok "machine shows pending, 1 download, script no longer available" || fail "machine state after download"
+grep -rqF -- "$WPW" "$ADMIN_STATE/audit.jsonl" "$ADMIN_STATE"/jobs/*.log "$ADMIN_STATE/windows.json" 2>/dev/null && fail "ONE-TIME MACHINE PASSWORD LEAKED to audit/jobs/windows.json" || ok "one-time password absent from audit log, job logs and windows.json"
+journalctl -u adctl --since '-30m' --no-pager 2>/dev/null | grep -qF -- "$WPW" && fail "ONE-TIME MACHINE PASSWORD in the journal" || ok "one-time password absent from the journal"
+api alice POST "/api/v1/windows/$WIN/regenerate" > "$TMP/win2.json"; [[ $CODE == 200 ]] && ok "regenerate: new one-time password + token" || fail "regenerate -> $CODE $(cat "$TMP/out")"
+WTOK2=$(jq_ 'd["machine"]["pending"]["script_token"]' < "$TMP/win2.json"); [[ -n $WTOK2 && $WTOK2 != "$WTOK" ]] && ok "new token differs" || fail "token unchanged"
+printf '%s\n' "$WPW" | podman exec -i -e KRB5CCNAME=MEMORY:winsmoke dc1 kinit "$WIN\$@$REALM" >/dev/null 2>&1 && fail "old one-time password still valid after regenerate" || ok "old one-time password invalid after regenerate"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers/windows/$WIN?token=$WTOK2" > "$TMP/winpage.html"
+grep -q "/servers/windows/$WIN/script/$WTOK2" "$TMP/winpage.html" && grep -q 'badge-warn">pending join' "$TMP/winpage.html" && ok "HTML detail page: pending badge + one-time download link" || fail "HTML detail page"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers" | grep -q ">$WIN<" && ok "Servers page lists $WIN in the Windows table" || fail "servers page lacks $WIN"
+api alice DELETE "/api/v1/windows/$WIN" >/dev/null; [[ $CODE == 200 ]] && ok "remove from domain (computer account deleted)" || fail "windows remove -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool computer show "$WIN" >/dev/null 2>&1 && fail "AD still has $WIN\$" || ok "AD: computer account gone"
+api alice GET "/api/v1/windows/$WIN" >/dev/null; [[ $CODE == 404 ]] && ok "removed machine -> 404" || fail "after remove -> $CODE"
+api alice GET '/api/v1/audit?limit=200' | python3 -c "import json,sys; a={e['action'] for e in json.load(sys.stdin)}; need={'windows.create','windows.script_download','windows.regenerate','windows.remove'}; assert need<=a, need-a" && ok "audit has windows.create/script_download/regenerate/remove" || fail "windows audit entries"
+
 # ---- 5. DCs and backup --------------------------------------------------------
 section "DCs"
 api alice GET /api/v1/dcs > "$TMP/dcs.json"; [[ $CODE == 200 ]] && ok "GET dcs" || fail "GET dcs -> $CODE"
 python3 -c "import json; d=json.load(open('$TMP/dcs.json')); assert all(x['healthy'] and x['replication_ok'] for x in d['dcs']), d['dcs']; assert len(d['fsmo'])==7" && ok "dc1/dc2 healthy, replication ALL GOOD, 7 FSMO roles" || fail "dc status"
 api alice GET /api/v1/dcs/audit | jq_ 'd["ok"]' | grep -q True && ok "adposix audit: no problems" || fail "adposix audit reports problems"
+
+# ---- 5b. backup settings: key generation (one-time download), own key, settings --
+section "backup settings"
+"$HERE/backup-script-test.sh" > "$TMP/bst.log" 2>&1 && ok "dc-backup.sh unit test: $(tail -1 "$TMP/bst.log")" || { fail "dc-backup.sh unit test"; tail -20 "$TMP/bst.log"; }
+BENV=${ADCTL_BACKUP_ENV:-$ADMIN_STATE/backup.env}
+cp "$BENV" "$TMP/backup.env.orig" 2>/dev/null || : > "$TMP/backup.env.orig"
+api alice GET /api/v1/backups > "$TMP/bk0.json"; [[ $CODE == 200 ]] && ok "GET backups settings" || fail "GET backups -> $CODE"
+python3 -c "import json; d=json.load(open('$TMP/bk0.json')); assert d['env_file']=='$BENV', d['env_file']; assert d['supported'] and d['ssh_public_key'].startswith('ssh-ed25519'); assert d['timer']['installed'] is False" && ok "settings: env file $BENV, adctl SSH key shown, no timer unit on the lab host" || fail "backup settings content: $(cut -c1-300 "$TMP/bk0.json")"
+api alice POST /api/v1/backups/key/generate '{"passphrase":"short","passphrase_confirm":"short"}' >/dev/null; [[ $CODE == 400 ]] && ok "short passphrase -> 400" || fail "short passphrase -> $CODE"
+api alice POST /api/v1/backups/key/generate '{"passphrase":"correct horse battery","passphrase_confirm":"different horse battery"}' >/dev/null; [[ $CODE == 400 ]] && ok "mismatching passphrases -> 400" || fail "mismatch -> $CODE"
+python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("Smoke-pass-"+"".join(secrets.choice(a) for _ in range(20)))' > "$TMP/bk_pass"; chmod 600 "$TMP/bk_pass"
+python3 -c 'import json,sys; p=open(sys.argv[1]).read().strip(); print(json.dumps({"passphrase":p,"passphrase_confirm":p}))' "$TMP/bk_pass" > "$TMP/gen.json"
+api carol POST /api/v1/backups/key/generate "$(cat "$TMP/gen.json")" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot generate a key -> 403" || fail "viewer gen -> $CODE"
+api alice POST /api/v1/backups/key/generate "$(cat "$TMP/gen.json")" > "$TMP/gen_out.json"; [[ $CODE == 201 ]] && ok "generated backup key pair" || fail "generate -> $CODE $(cat "$TMP/out")"
+GFPR=$(jq_ 'd["fingerprint"]' < "$TMP/gen_out.json"); GTOK=$(jq_ 'd["download_token"]' < "$TMP/gen_out.json")
+[[ ${#GFPR} == 40 && ${#GTOK} == 32 ]] && ok "fingerprint $GFPR, download token issued" || fail "gen answer: $(cat "$TMP/gen_out.json")"
+grep -q "^GPG_RECIPIENT=$GFPR$" "$BENV" && ok "backup.env GPG_RECIPIENT set to the new key" || fail "backup.env: $(grep GPG_RECIPIENT "$BENV")"
+GHOME=$(jq_ 'd["gnupg_home"]' < "$TMP/bk0.json")
+gpg --homedir "$GHOME" --batch --list-keys "$GFPR" >/dev/null 2>&1 && ok "public key imported into $GHOME" || fail "public key not in keyring"
+gpg --homedir "$GHOME" --batch --list-secret-keys "$GFPR" >/dev/null 2>&1 && fail "PRIVATE KEY PRESENT in the host keyring" || ok "no private key in the host keyring"
+ls /dev/shm/adctl-gpg-* >/dev/null 2>&1 && fail "temporary gpg home left on tmpfs" || ok "temporary gpg home removed"
+api carol GET "/api/v1/backups/key/$GTOK" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot download the private key -> 403" || fail "viewer key download -> $CODE"
+curl -sk -b "$TMP/cj-alice" -D "$TMP/khdr" -o "$TMP/priv.asc" "$BASE/api/v1/backups/key/$GTOK"
+grep -q "BEGIN PGP PRIVATE KEY BLOCK" "$TMP/priv.asc" && grep -qi 'content-disposition: attachment; filename="adctl-backup-key-' "$TMP/khdr" && ok "private key downloaded once (armored attachment)" || fail "private key download: $(head -c 80 "$TMP/priv.asc")"
+api alice GET "/api/v1/backups/key/$GTOK" >/dev/null; [[ $CODE == 404 ]] && ok "second private-key download -> 404 (one-time)" || fail "second key download -> $CODE"
+KH=$(mktemp -d); chmod 700 "$KH"
+gpg --homedir "$KH" --batch --quiet --pinentry-mode loopback --passphrase-fd 0 --import "$TMP/priv.asc" < "$TMP/bk_pass" 2>/dev/null && ok "downloaded private key imports with the passphrase" || fail "private key import with passphrase"
+echo payload | gpg --homedir "$GHOME" --batch --trust-model always --encrypt -r "$GFPR" -o "$TMP/payload.gpg" 2>/dev/null
+gpg --homedir "$KH" --batch --quiet --pinentry-mode loopback --passphrase-fd 0 --decrypt "$TMP/payload.gpg" 2>/dev/null < "$TMP/bk_pass" | grep -q payload && ok "round trip: encrypt with host public key, decrypt with downloaded private key + passphrase" || fail "gpg round trip"
+gpgconf --homedir "$KH" --kill gpg-agent 2>/dev/null; rm -rf "$KH"
+grep -rqF -- "$(cat "$TMP/bk_pass")" "$ADMIN_STATE/audit.jsonl" "$ADMIN_STATE"/jobs/*.log "$BENV" 2>/dev/null && fail "BACKUP PASSPHRASE LEAKED" || ok "passphrase absent from audit, job logs and backup.env"
+journalctl -u adctl --since '-30m' --no-pager 2>/dev/null | grep -qF -- "$(cat "$TMP/bk_pass")" && fail "BACKUP PASSPHRASE in the journal" || ok "passphrase absent from the journal"
+api alice GET /api/v1/backups | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['configured'] and d['recipient']=='$GFPR' and 'adctl backup' in d['recipient_uid'], d" && ok "settings now configured with the generated key" || fail "configured flag"
+api alice POST /api/v1/backups/key/import '{"public_key":"not a key"}' >/dev/null; [[ $CODE == 400 ]] && ok "garbage public key -> 400" || fail "garbage key -> $CODE"
+python3 -c 'import json,sys; print(json.dumps({"public_key": open(sys.argv[1]).read()}))' "$TMP/priv.asc" > "$TMP/imp_priv.json"
+api alice POST /api/v1/backups/key/import "$(cat "$TMP/imp_priv.json")" >/dev/null; [[ $CODE == 400 ]] && grep -q PRIVATE "$TMP/out" && ok "pasting a PRIVATE key is refused" || fail "private key import -> $CODE"
+# the lab's own backup key becomes the recipient so the existing lab bundles verify
+gpg --homedir "$STATE/gnupg" --armor --export lab-backup@ad.example.com > "$TMP/lab.pub"
+python3 -c 'import json,sys; print(json.dumps({"public_key": open(sys.argv[1]).read()}))' "$TMP/lab.pub" > "$TMP/imp.json"
+api alice POST /api/v1/backups/key/import "$(cat "$TMP/imp.json")" > "$TMP/imp_out.json"; [[ $CODE == 200 ]] && ok "own public key (lab key) imported: $(jq_ 'd["fingerprint"]' < "$TMP/imp_out.json")" || fail "import -> $CODE $(cat "$TMP/out")"
+LFPR=$(gpg --homedir "$STATE/gnupg" --list-keys --with-colons lab-backup@ad.example.com | awk -F: '/^fpr/{print $10; exit}')
+[[ $(jq_ 'd["fingerprint"]' < "$TMP/imp_out.json") == "$LFPR" ]] && grep -q "^GPG_RECIPIENT=$LFPR$" "$BENV" && ok "recipient switched to the imported key" || fail "recipient after import"
+api alice PUT /api/v1/backups/settings '{"offhost_target":"nohost","keep_local":5,"schedule_time":"02:17","schedule_enabled":false}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid off-host target -> 400" || fail "bad target -> $CODE"
+api alice PUT /api/v1/backups/settings '{"offhost_target":"","keep_local":0,"schedule_time":"02:17","schedule_enabled":false}' >/dev/null; [[ $CODE == 400 ]] && ok "keep_local 0 -> 400" || fail "keep 0 -> $CODE"
+api alice PUT /api/v1/backups/settings '{"offhost_target":"","keep_local":5,"schedule_time":"25:00","schedule_enabled":false}' >/dev/null; [[ $CODE == 400 ]] && ok "bad time -> 400" || fail "bad time -> $CODE"
+api alice PUT /api/v1/backups/settings '{"offhost_target":"","keep_local":5,"schedule_time":"03:30","schedule_enabled":true}' > "$TMP/set.json"; [[ $CODE == 200 ]] && ok "settings saved: local only, keep 5, schedule requested" || fail "settings -> $CODE $(cat "$TMP/out")"
+python3 -c "import json; d=json.load(open('$TMP/set.json')); assert d['keep_local']==5 and d['offhost_target']=='' and any('not copied off-host' in w for w in d['warnings']), d" && ok "persistent warning: Backups are not copied off-host" || fail "warnings: $(jq_ 'd["warnings"]' < "$TMP/set.json")"
+grep -q '^KEEP_LOCAL=5$' "$BENV" && grep -q '^OFFHOST_TARGET=$' "$BENV" && ok "backup.env: KEEP_LOCAL=5, OFFHOST_TARGET empty" || fail "backup.env content: $(cat "$BENV")"
+api alice POST /api/v1/backups/test-connection '{"offhost_target":"backup@127.0.0.1:/nonexistent/adctl"}' > "$TMP/tc.json"; [[ $CODE == 200 ]] && jq_ 'd["ok"]' < "$TMP/tc.json" | grep -q False && ok "test connection to an unauthorized target reports failure cleanly" || fail "test connection -> $CODE $(cut -c1-200 "$TMP/tc.json")"
+sed -i '/^\(\[\)\?127\.0\.0\.1\b/d' "$ADMIN_STATE/ssh/known_hosts" 2>/dev/null || true
+curl -sk -b "$TMP/cj-alice" "$BASE/dcs/backups" > "$TMP/bk.html"
+grep -q 'badge-ok">configured' "$TMP/bk.html" && grep -q 'not copied off-host' "$TMP/bk.html" && grep -q 'Run backup now' "$TMP/bk.html" && ok "HTML Backups page: configured, off-host warning badge, Run backup" || fail "backups page content"
+curl -sk -b "$TMP/cj-carol" "$BASE/dcs/backups" | grep -q 'viewers cannot change backup settings' && ok "viewer sees the Backups page read-only" || fail "viewer backups page"
 latest_before=$(ls -1t /var/lib/adlab/offhost/*.tar.gpg 2>/dev/null | head -1)
 JID=$(start_job alice /api/v1/dcs/backup); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "backup job succeeded ($JID)" || { fail "backup $st"; job_tail "$JID"; }
 latest_after=$(ls -1t /var/lib/adlab/offhost/*.tar.gpg 2>/dev/null | head -1)
 [[ -n $latest_after && $latest_after != "$latest_before" && -s $latest_after.sha256 ]] && ok "new bundle $(basename "$latest_after") with checksum" || fail "no new backup bundle"
 api alice GET /api/v1/dcs | jq_ 'd["latest_backup"]["age_seconds"]' | awk '{exit !($1 < 300)}' && ok "API reports latest backup age < 5 min" || fail "latest backup age"
+api alice GET /api/v1/backups | python3 -c "import json,sys; d=json.load(sys.stdin); r=d['last_run']; assert r and r['status']=='ok' and r['bundle']==d['latest_backup']['file'] and r['offhost'].startswith('copied to'), r" && ok "last-run.json: ok, matches the newest bundle, copied to the lab off-host dir" || fail "last run status"
+JID=$(start_job alice /api/v1/backups/verify); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "verify job: checksum ok + encrypted to the configured key ($JID)" || { fail "verify $st"; job_tail "$JID"; }
+api alice GET "/api/v1/jobs/$JID" | python3 -c "import json,sys; o='\n'.join(json.load(sys.stdin)['output']); assert 'OK: bundle is intact' in o, o" && ok "verify output confirms recipient key id" || fail "verify output"
+# the "not configured" state blocks the backup job with a pointer (then restore the lab recipient)
+sed -i 's/^GPG_RECIPIENT=.*/GPG_RECIPIENT=/' "$BENV"
+api alice POST /api/v1/dcs/backup >/dev/null; [[ $CODE == 400 ]] && grep -q 'Set up backups' "$TMP/out" && ok "unconfigured: backup job refused with a pointer to the settings page (400)" || fail "unconfigured backup -> $CODE $(cat "$TMP/out")"
+curl -sk -b "$TMP/cj-alice" "$BASE/dcs" | grep -q 'Set up backups' && ok "DCs page shows 'Set up backups' instead of Run backup" || fail "dcs page CTA"
+curl -sk -b "$TMP/cj-alice" "$BASE/" | grep -q 'not set up' && ok "dashboard tile says backups are not set up" || fail "dashboard tile"
+sed -i "s/^GPG_RECIPIENT=.*/GPG_RECIPIENT=$LFPR/" "$BENV"
 
 # ---- 6. audit hygiene ---------------------------------------------------------
 section "audit"
 api alice GET '/api/v1/audit?limit=1000' > "$TMP/audit.json"
-python3 -c "import json; a=json.load(open('$TMP/audit.json')); acts={e['action'] for e in a}; need={'login','user.create','user.set_password','group.create','group.member_add','policy.replace','job.policy_apply','host.add','job.dc_backup'}; assert need <= acts, need-acts; assert any(e['action']=='login' and e['result']=='denied' for e in a)" && ok "audit log has entries for every action incl. denied logins" || fail "audit log incomplete"
+python3 -c "import json; a=json.load(open('$TMP/audit.json')); acts={e['action'] for e in a}; need={'login','user.create','user.set_password','group.create','group.member_add','policy.replace','job.policy_apply','host.add','job.dc_backup','job.backup_verify','backup.key_generate','backup.key_download','backup.key_import','backup.settings','backup.test_connection','windows.create','windows.script_download'}; assert need <= acts, need-acts; assert any(e['action']=='login' and e['result']=='denied' for e in a)" && ok "audit log has entries for every action incl. denied logins" || fail "audit log incomplete"
 leak=0
-for f in "$TMP/smoke_pw" "$TMP/smoke_pw2" "$STATE"/user_*; do
+for f in "$TMP/smoke_pw" "$TMP/smoke_pw2" "$TMP/bk_pass" "$STATE"/user_*; do
   if grep -qF -- "$(tr -d '\r\n' < "$f")" "$ADMIN_STATE/audit.jsonl" "$ADMIN_STATE"/jobs/*.log 2>/dev/null; then leak=1; fi
   if journalctl -u adctl --since '-2h' --no-pager 2>/dev/null | grep -qF -- "$(tr -d '\r\n' < "$f")"; then leak=1; fi
 done
@@ -364,6 +464,7 @@ if [[ ${KEEP:-0} != 1 ]]; then
   podman exec client2 sh -c 'grep -v adctl@ /root/.ssh/authorized_keys > /root/.ssh/ak.tmp; mv /root/.ssh/ak.tmp /root/.ssh/authorized_keys' >/dev/null 2>&1 || true
   podman exec dc1 samba-tool computer delete client4 >/dev/null 2>&1 && ok "AD computer account CLIENT4 deleted" || ok "no AD computer account CLIENT4 to delete"
   podman exec dc1 samba-tool dns delete localhost $DOMAIN client4 A $CLIENT4_IP -P >/dev/null 2>&1 || true
+  podman exec dc1 samba-tool computer delete "$WIN" >/dev/null 2>&1 || true
   podman exec dc1 samba-tool user delete "$SMOKE_USER" >/dev/null 2>&1 && ok "smoke user deleted" || fail "user delete"
   podman exec dc1 samba-tool group delete "$SMOKE_GROUP" >/dev/null 2>&1 && ok "smoke group deleted" || fail "group delete"
   api alice POST /api/v1/logout >/dev/null

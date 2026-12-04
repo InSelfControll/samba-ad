@@ -29,6 +29,9 @@ pub struct Options {
 const RC_EXISTS: i32 = 66;
 
 pub fn run(a: &Answers, secrets: &Secrets, opts: &Options) -> Result<()> {
+    // the backup step may fill in the generated key's fingerprint
+    let mut a = a.clone();
+    let a = &mut a;
     let mode = if opts.join { "join" } else { "provision" };
     println!(
         "adctl install ({mode}) — realm {} · DC {} @ {} · data {}",
@@ -43,6 +46,11 @@ pub fn run(a: &Answers, secrets: &Secrets, opts: &Options) -> Result<()> {
 
     ui::step("DC image");
     let dc_image = image(a)?;
+
+    if !opts.join {
+        ui::step("Backup encryption key");
+        crate::backup_setup::run(a, secrets)?;
+    }
 
     ui::step("Units, environment files and admin scripts");
     let vars = DcVars::from_answers(a, &dc_image, opts.join);
@@ -282,6 +290,7 @@ fn files(a: &Answers, vars: &DcVars) -> Result<bool> {
     for (src, dest) in [
         ("dc-provision.sh", "samba-dc-provision"),
         ("dc-backup.sh", "samba-dc-backup"),
+        ("dc-restore-test.sh", "samba-dc-restore-test"),
         ("sysvol-sync.sh", "samba-dc-sysvol-sync"),
     ] {
         let text = assets::podman_file(src)?;
@@ -366,7 +375,7 @@ fn start_dc(a: &Answers, timeout: Duration, restart: bool) -> Result<()> {
             .map_err(|e| anyhow!("{e}\n{}", journal("samba-dc.service")))?;
         ui::changed("samba-dc.service started (boot start via the Quadlet [Install] section)");
     }
-    if !a.backup_offhost_target.is_empty() && !a.backup_gpg_recipient.is_empty() {
+    if !a.backup_gpg_recipient.is_empty() {
         if cmd::unit_enabled("samba-dc-backup.timer") && cmd::unit_active("samba-dc-backup.timer") {
             ui::ok("samba-dc-backup.timer active");
         } else {
@@ -374,10 +383,13 @@ fn start_dc(a: &Answers, timeout: Duration, restart: bool) -> Result<()> {
                 &["systemctl", "enable", "--now", "samba-dc-backup.timer"],
                 None,
             )?;
-            ui::changed("samba-dc-backup.timer enabled");
+            ui::changed("samba-dc-backup.timer enabled (daily encrypted backup)");
+        }
+        if a.backup_offhost_target.is_empty() {
+            ui::info("backups stay on this host (no backup_offhost_target): configure an off-host copy in the web admin -> Backups");
         }
     } else {
-        ui::skip("samba-dc-backup.timer not enabled: set backup_gpg_recipient and backup_offhost_target (docs/backup-restore.md)");
+        ui::skip("samba-dc-backup.timer not enabled: no backup key (backup_generate_key / backup_public_key_file / backup_gpg_recipient; or web admin -> Backups)");
     }
     let start = Instant::now();
     loop {
@@ -435,7 +447,7 @@ fn summary(a: &Answers, opts: &Options) {
         layout::SAMBA_ETC
     );
     println!(
-        "Scripts     {}/samba-dc-provision | samba-dc-backup | samba-dc-sysvol-sync",
+        "Scripts     {}/samba-dc-provision | samba-dc-backup | samba-dc-restore-test | samba-dc-sysvol-sync",
         layout::SBIN
     );
     match seed::domain_info(&a.dc_ip) {
@@ -472,6 +484,19 @@ fn summary(a: &Answers, opts: &Options) {
         println!("Next        on the PDC emulator host: samba-dc-sysvol-sync; check `podman exec samba-dc samba-tool drs showrepl`");
     }
     println!("Answers     {} (re-run `adctl install --answers-file` to converge; `adctl status`; `adctl uninstall`)", layout::answers_file().display());
+    if !opts.join {
+        if a.backup_gpg_recipient.is_empty() {
+            println!("\nWARNING     BACKUPS ARE NOT CONFIGURED: no encryption key, so samba-dc-backup.timer is off and `Run backup` is disabled.");
+            println!("            Fix: web admin -> Domain controllers -> Backups -> Set up backups (generate a key: private key offered once, keep it off-host),");
+            println!(
+                "            or re-run with --backup-generate-key / --backup-public-key-file FILE."
+            );
+        } else if a.backup_offhost_target.is_empty() {
+            println!("\nWARNING     Backups are encrypted to {} but NOT copied off-host (local only). Set backup_offhost_target or use the Backups page.", a.backup_gpg_recipient);
+        } else {
+            println!("\nBackups     encrypted to {}, copied to {} (authorize adctl's key {}/ssh/id_ed25519.pub there and run Test connection on the Backups page to pin the host key)", a.backup_gpg_recipient, a.backup_offhost_target, layout::state().display());
+        }
+    }
     println!("\nCommands run (argv only; secrets went through stdin):");
     for c in cmd::history() {
         println!("  {c}");

@@ -3,22 +3,34 @@
   "ad_realm": "CORP.EXAMPLE.ORG",
   "ad_domain": "corp.example.org",
   "ad_netbios": "CORP",
-  "ad_dns_forwarders": ["10.1.0.1"],
+  "ad_dns_forwarders": [
+    "10.1.0.1"
+  ],
   "dc_fqdn": "dc2.corp.example.org",
   "dc_host_ip": "10.1.0.11",
-  "dc_resolvers": ["10.1.0.11", "10.1.0.10"],
+  "dc_resolvers": [
+    "10.1.0.11",
+    "10.1.0.10"
+  ],
   "dc_data_root": "/data/dc",
   "dc_image": "registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r2@sha256:feedface",
   "dc_parent_iface": "bond0",
   "dc_network_driver": "bridge",
   "dc_lan_subnet": "10.1.0.0/16",
   "dc_lan_gateway": "10.1.0.1",
-  "dc_ntp_allow": ["10.1.0.0/16"],
-  "dc_ntp_servers": ["10.1.0.1", "time.example.org"],
+  "dc_ntp_allow": [
+    "10.1.0.0/16"
+  ],
+  "dc_ntp_servers": [
+    "10.1.0.1",
+    "time.example.org"
+  ],
   "dc_backup_calendar": "*-*-* 03:30:00",
   "dc_backup_gpg_recipient": "4219F1612EC555CC419A6345031ECC8672F07AA7",
   "dc_backup_offhost_target": "backup@backup.example.org:/backups/samba-dc/",
   "dc_backup_keep_local": 14,
   "dc_role": "join",
-  "dc_join_server": "dc1.corp.example.org"
+  "dc_join_server": "dc1.corp.example.org",
+  "dc_backup_ssh_key": "/etc/samba-dc/backup_ed25519",
+  "dc_backup_ssh_opts": ""
 }

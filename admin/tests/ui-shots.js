@@ -27,12 +27,13 @@ function pw(user) { return fs.readFileSync(path.join(ROOT, "tests/lab/state/user
 const ADMIN_PAGES = [
   ["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["policy", "/policy"],
   ["permissions", "/permissions"], ["permission", "/permissions/linux-app-writers"],
-  ["servers", "/servers"], ["onboard", "/servers/onboard"], ["dcs", "/dcs"], ["jobs", "/jobs"],
-  ["job", "__latest_job__"], ["audit", "/audit"], ["help", "/help"], ["help-howto", "/help/how-to"],
+  ["servers", "/servers"], ["onboard", "/servers/onboard"], ["windows-new", "/servers/windows/new"], ["windows", "__first_windows__"],
+  ["dcs", "/dcs"], ["backups", "/dcs/backups"], ["jobs", "/jobs"],
+  ["job", "__latest_job__"], ["audit", "/audit"], ["help", "/help"], ["help-howto", "/help/how-to"], ["help-windows", "/help/windows"], ["help-backups", "/help/backups"],
   ["notfound", "/no/such/page"],
 ];
-const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["help", "/help/concepts"]];
-const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers", "permissions", "permission", "help", "help-howto"]);
+const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["backups", "/dcs/backups"], ["help", "/help/concepts"]];
+const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers", "permissions", "permission", "help", "help-howto", "windows-new", "windows", "backups"]);
 
 const VIEWPORTS = [
   ["desktop", { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }],
@@ -84,6 +85,12 @@ async function sweep(browser, user, pages) {
       let latestJob = null;
       for (const [name, url0] of pages) {
         let url = url0;
+        if (url === "__first_windows__") {
+          const r = await page.request.get(BASE + "/api/v1/windows");
+          const w = await r.json();
+          if (!w.machines.length) { continue; }
+          url = "/servers/windows/" + w.machines[0].name;
+        }
         if (url === "__latest_job__") {
           if (!latestJob) {
             const r = await page.request.get(BASE + "/api/v1/jobs");

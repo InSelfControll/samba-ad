@@ -252,8 +252,15 @@ pub fn install_packages(os: &OsInfo, python: Option<&str>, web: bool) -> Result<
     if cmd::which("git").is_none() {
         pkgs.push("git");
     }
+    // encrypted backups + off-host copy
+    if cmd::which("rsync").is_none() {
+        pkgs.push("rsync");
+    }
     match os.family {
         OsFamily::Rhel => {
+            if cmd::which("gpg").is_none() {
+                pkgs.push("gnupg2");
+            }
             if cmd::which("ping").is_none() {
                 pkgs.push("iputils");
             }
@@ -270,6 +277,9 @@ pub fn install_packages(os: &OsInfo, python: Option<&str>, web: bool) -> Result<
             }
         }
         OsFamily::Debian => {
+            if cmd::which("gpg").is_none() {
+                pkgs.push("gnupg");
+            }
             if cmd::which("ping").is_none() {
                 pkgs.push("iputils-ping");
             }

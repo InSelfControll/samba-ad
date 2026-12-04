@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Add Windows machine{% endblock %}
+{% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">Add Windows machine</li>{% endblock %}
+{% block heading %}Add a Windows machine{% endblock %}
+{% block lede %}<p class="lede">adctl pre-stages the computer account with a one-time machine password and gives you a PowerShell script to run on the Windows machine. No domain administrator credential ever reaches the machine; the script authenticates as the computer account itself and Windows rotates the password at the join.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/windows" aria-label="Help: adding a Windows machine" title="Help: adding a Windows machine"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}<a class="btn" href="/servers">Cancel</a>{% endblock %}
+{% block content %}
+
+<ol class="stepper" aria-label="Windows join steps">
+  <li class="step step-current"><span class="step-num" aria-hidden="true">1</span><span class="step-name">Pre-stage</span><span>Computer account + one-time password</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">2</span><span class="step-name">Download</span><span>The join script, exactly once</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">3</span><span class="step-name">Run on Windows</span><span>Elevated PowerShell, reboot</span></li>
+  <li class="step"><span class="step-num" aria-hidden="true">4</span><span class="step-name">Joined</span><span>adctl sees the join</span></li>
+</ol>
+
+<section class="card" aria-labelledby="h-new">
+  <div class="card-head"><h2 id="h-new">Step 1 · Computer account</h2></div>
+  {% if page.can_write %}
+  <form method="post" action="/servers/windows" class="form-grid" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="win-name">Computer name <span class="req" aria-hidden="true">*</span></label>
+      <input id="win-name" name="name" required maxlength="15" pattern="(?=.*[A-Za-z-])[A-Za-z0-9]([A-Za-z0-9\-]{0,13}[A-Za-z0-9])?" placeholder="WS-FRONT-01" autocapitalize="characters" spellcheck="false" aria-describedby="win-name-help win-name-err">
+      <span class="help" id="win-name-help">NetBIOS rules: 1–15 letters, digits or dashes, not all digits. The machine is renamed to this if its name differs (one extra reboot).</span>
+      <span class="error" id="win-name-err">1–15 letters, digits or dashes; not all digits; no dash at the ends.</span>
+    </div>
+    <div class="field">
+      <label for="win-ou">Organizational unit</label>
+      <input id="win-ou" name="ou" value="{{ default_ou }}" pattern="(OU=[A-Za-z0-9 _.\-]{1,64},)*OU=[A-Za-z0-9 _.\-]{1,64}" spellcheck="false" aria-describedby="win-ou-help win-ou-err">
+      <span class="help" id="win-ou-help">Relative to the domain. Created if missing, with the same join delegation pattern as the Linux OU. Link your workstation GPOs here.</span>
+      <span class="error" id="win-ou-err">Expected OU=Name,OU=Parent.</span>
+    </div>
+    <div class="field">
+      <label for="win-desc">Description</label>
+      <input id="win-desc" name="description" maxlength="128" placeholder="Front office PC, room 12">
+    </div>
+    <fieldset class="field span-all" aria-describedby="win-dcs-help">
+      <legend>DNS servers for the machine</legend>
+      <div class="check-group">{% for d in dcs %}<label class="check"><input type="checkbox" name="dns_dcs" value="{{ d.name }}" checked> {{ d.name }} <code>{{ d.ip }}</code></label>{% endfor %}</div>
+      <span class="help" id="win-dcs-help">The script sets these as the DNS client servers of the active adapter (the previous values are recorded on the machine). Windows must resolve the domain through a DC.</span>
+    </fieldset>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Pre-stage account and generate script</button>
+      <span class="muted small">Valid for {{ expiry_hours }} hours: an account that has not joined by then is removed automatically.</span>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">Read-only: viewers cannot add machines.</p>
+  {% endif %}
+</section>
+
+<details class="disclosure">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>What the script does on the machine<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body muted small">
+    <ol>
+      <li>Requires an elevated PowerShell.</li>
+      <li>Sets the DNS client servers of the active adapter to the DC IPs chosen above and records the previous values in <code>%ProgramData%\adctl</code>.</li>
+      <li>Preflight: <code>_ldap._tcp.dc._msdcs.{{ domain }}</code> SRV lookup, TCP 88/389/445/464 to every DC, clock offset under 5 minutes (<code>w32tm /stripchart</code>). Stops with a clear message if anything fails.</li>
+      <li>Renames the computer first if the name differs (restart, then continues through RunOnce or when you run it again).</li>
+      <li>Joins with the one-time machine password (<code>JoinDomainOrWorkgroup</code> with <code>JOIN_UNSECURE | MACHINE_PASSWORD_PASSED</code>; <code>Add-Computer -Options UnsecuredJoin,PasswordPass</code> as fallback).</li>
+      <li>Sets the Windows Time service to the domain hierarchy (<code>NT5DS</code>).</li>
+      <li>Prints the next steps and restarts.</li>
+    </ol>
+  </div>
+</details>
+{% endblock %}

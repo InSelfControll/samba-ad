@@ -465,6 +465,94 @@ impl Client {
         Ok(j.job)
     }
 
+    // --------------------------------------------------------------- backups --
+
+    pub async fn backups(&self) -> Result<BackupSettings> {
+        self.get("api/v1/backups").await
+    }
+    pub async fn backups_update(
+        &self,
+        req: &UpdateBackupSettingsRequest,
+    ) -> Result<BackupSettings> {
+        self.put("api/v1/backups/settings", req).await
+    }
+    pub async fn backups_generate_key(&self, req: &GenerateKeyRequest) -> Result<KeyGenerated> {
+        self.post("api/v1/backups/key/generate", Some(req)).await
+    }
+    pub async fn backups_import_key(&self, req: &ImportKeyRequest) -> Result<KeyImported> {
+        self.post("api/v1/backups/key/import", Some(req)).await
+    }
+    pub async fn backups_test_connection(&self, target: &str) -> Result<TestConnectionResult> {
+        self.post(
+            "api/v1/backups/test-connection",
+            Some(&serde_json::json!({ "offhost_target": target })),
+        )
+        .await
+    }
+    /// The generated private key, armored: works exactly once per token.
+    pub async fn backups_download_key(&self, token: &str) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("api/v1/backups/key/{}", enc(token)))
+            .await
+    }
+    pub async fn backups_run(&self) -> Result<JobSummary> {
+        let j: JobStarted = self
+            .post::<JobStarted, ()>("api/v1/backups/run", None)
+            .await?;
+        Ok(j.job)
+    }
+    pub async fn backups_verify(&self) -> Result<JobSummary> {
+        let j: JobStarted = self
+            .post::<JobStarted, ()>("api/v1/backups/verify", None)
+            .await?;
+        Ok(j.job)
+    }
+
+    // --------------------------------------------------------------- windows --
+
+    pub async fn windows(&self) -> Result<WindowsOverview> {
+        self.get("api/v1/windows").await
+    }
+    pub async fn windows_create(&self, req: &AddWindowsRequest) -> Result<WindowsCreated> {
+        self.post("api/v1/windows", Some(req)).await
+    }
+    pub async fn windows_regenerate(&self, name: &str) -> Result<WindowsCreated> {
+        self.post::<WindowsCreated, ()>(&format!("api/v1/windows/{}/regenerate", enc(name)), None)
+            .await
+    }
+    pub async fn windows_cancel(&self, name: &str) -> Result<Ok> {
+        self.post::<Ok, ()>(&format!("api/v1/windows/{}/cancel", enc(name)), None)
+            .await
+    }
+    pub async fn windows_remove(&self, name: &str) -> Result<Ok> {
+        self.delete(&format!("api/v1/windows/{}", enc(name))).await
+    }
+    /// The join script (contains the one-time password): once per token.
+    pub async fn windows_script(&self, name: &str, token: &str) -> Result<String> {
+        let b = self
+            .get_bytes(&format!(
+                "api/v1/windows/{}/script/{}",
+                enc(name),
+                enc(token)
+            ))
+            .await?;
+        Ok(String::from_utf8_lossy(&b).into_owned())
+    }
+
+    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let res = self
+            .request(Method::GET, path, true)?
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| self.transport_error(&e))?;
+        let status = res.status();
+        let body = res.bytes().await.map_err(|e| self.transport_error(&e))?;
+        if !status.is_success() {
+            return Err(api_error(status, &body));
+        }
+        Ok(body.to_vec())
+    }
+
     // ------------------------------------------------------------------ jobs --
 
     pub async fn jobs(&self) -> Result<Vec<JobSummary>> {

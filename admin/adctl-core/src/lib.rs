@@ -11,6 +11,7 @@ pub mod permissions;
 pub mod policy;
 pub mod types;
 pub mod validate;
+pub mod windows_script;
 
 pub use login_messages::LoginMessages;
 pub use policy::{EffectivePolicy, PolicyFile};

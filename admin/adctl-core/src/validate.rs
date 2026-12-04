@@ -170,6 +170,122 @@ pub fn short_text(s: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Windows (NetBIOS) computer name: 1–15 characters, letters, digits and
+/// `-`, not all digits, not starting or ending with `-`. Compared case-
+/// insensitively; adctl stores it upper case.
+pub fn is_netbios_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 15
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.chars().all(|c| c.is_ascii_digit())
+}
+
+pub fn netbios_name(s: &str) -> Result<()> {
+    if is_netbios_name(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid computer name {s:?}: 1-15 letters, digits or '-', not all digits, no '-' at the ends"
+        ))
+    }
+}
+
+/// A relative OU path like `OU=Windows,OU=Computers` (no DC= part): one or
+/// more `OU=<name>` components, names of letters, digits, spaces, `_ . -`.
+pub fn is_ou_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.split(',').all(|part| {
+            part.strip_prefix("OU=").is_some_and(|n| {
+                !n.is_empty()
+                    && n.len() <= 64
+                    && !n.starts_with(' ')
+                    && !n.ends_with(' ')
+                    && n.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-'))
+            })
+        })
+}
+
+pub fn ou_path(s: &str) -> Result<()> {
+    if is_ou_path(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid OU {s:?}: expected OU=Name,OU=Parent (letters, digits, space, _ . -)"
+        ))
+    }
+}
+
+/// OpenPGP v4 fingerprint: 40 hex digits (v5: 64).
+pub fn is_gpg_fingerprint(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Off-host backup target for rsync over SSH: `[user@]host:/absolute/path`.
+/// Returns (user, host, path).
+pub fn parse_offhost_target(s: &str) -> Result<(String, String, String)> {
+    let (login, path) = s.split_once(':').ok_or_else(|| {
+        ValidationError(format!("off-host target {s:?} must be [user@]host:/path"))
+    })?;
+    let (user, host) = match login.rsplit_once('@') {
+        Some((u, h)) => (u.to_string(), h.to_string()),
+        None => ("root".to_string(), login.to_string()),
+    };
+    if ssh_user(&user).is_err() {
+        return err(format!("off-host target {s:?}: invalid user {user:?}"));
+    }
+    if !is_address(&host) {
+        return err(format!("off-host target {s:?}: invalid host {host:?}"));
+    }
+    if !path.starts_with('/')
+        || path.len() > 255
+        || path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '"')
+    {
+        return err(format!(
+            "off-host target {s:?}: the path must be absolute, without spaces or quotes"
+        ));
+    }
+    Ok((user, host, path.to_string()))
+}
+
+/// Backup schedule time of day `HH:MM` (24 h).
+pub fn parse_time_of_day(s: &str) -> Result<(u8, u8)> {
+    let bad = || ValidationError(format!("time {s:?} must be HH:MM (24-hour clock)"));
+    let (h, m) = s.split_once(':').ok_or_else(bad)?;
+    if h.len() != 2 || m.len() != 2 {
+        return Err(bad());
+    }
+    let h: u8 = h.parse().map_err(|_| bad())?;
+    let m: u8 = m.parse().map_err(|_| bad())?;
+    if h > 23 || m > 59 {
+        return Err(bad());
+    }
+    Ok((h, m))
+}
+
+/// Local backup retention: 1..=365 bundles.
+pub fn keep_local(n: u32) -> Result<()> {
+    if (1..=365).contains(&n) {
+        Ok(())
+    } else {
+        err("keep N local bundles: N must be between 1 and 365")
+    }
+}
+
+/// Passphrase protecting the exported backup private key.
+pub fn passphrase(s: &str) -> Result<()> {
+    password(s)?;
+    if s.chars().count() < 12 {
+        return err("passphrase must have at least 12 characters");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +340,77 @@ mod tests {
                 && !is_address("a b")
         );
         assert!(ssh_user("onboard").is_ok() && ssh_user("Root").is_err() && port(0).is_err());
+    }
+
+    #[test]
+    fn netbios_names() {
+        for ok in [
+            "PC01",
+            "win10-lab",
+            "A",
+            "ADPILOT-WIN10B",
+            "x1-2-3",
+            "ABCDEFGHIJKLMNO",
+        ] {
+            assert!(is_netbios_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "ABCDEFGHIJKLMNOP",
+            "12345",
+            "-pc",
+            "pc-",
+            "pc 1",
+            "pc.lan",
+            "pc_1",
+            "pc$",
+            "pc\n",
+        ] {
+            assert!(!is_netbios_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ou_paths() {
+        assert!(is_ou_path("OU=Windows,OU=Computers"));
+        assert!(is_ou_path("OU=Front Office,OU=Workstations"));
+        assert!(!is_ou_path("CN=Computers"));
+        assert!(!is_ou_path("OU=Windows,DC=ad,DC=example,DC=com"));
+        assert!(!is_ou_path("OU=,OU=x"));
+        assert!(!is_ou_path("OU=a;b"));
+        assert!(!is_ou_path(""));
+    }
+
+    #[test]
+    fn backup_settings() {
+        assert_eq!(
+            parse_offhost_target("backup@10.0.11.14:/var/lib/adpilot-offhost").unwrap(),
+            (
+                "backup".into(),
+                "10.0.11.14".into(),
+                "/var/lib/adpilot-offhost".into()
+            )
+        );
+        assert_eq!(
+            parse_offhost_target("backup.example.com:/srv/x").unwrap().0,
+            "root"
+        );
+        for bad in [
+            "nohost",
+            "u@h:relative",
+            "u@h:/a b",
+            "Bad User@h:/x",
+            "u@h h:/x",
+            "u@h:/x'",
+        ] {
+            assert!(parse_offhost_target(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_time_of_day("02:17").unwrap(), (2, 17));
+        assert!(parse_time_of_day("2:17").is_err());
+        assert!(parse_time_of_day("24:00").is_err());
+        assert!(parse_time_of_day("02:60").is_err());
+        assert!(keep_local(7).is_ok() && keep_local(0).is_err() && keep_local(400).is_err());
+        assert!(is_gpg_fingerprint(&"A".repeat(40)) && !is_gpg_fingerprint("abc"));
+        assert!(passphrase("correct horse battery").is_ok() && passphrase("short").is_err());
     }
 }

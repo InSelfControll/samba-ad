@@ -14,6 +14,20 @@
 
 ## Domain join
 
+**Preferred: adctl.** *Servers → Add Windows machine* pre-stages the computer
+account (`OU=Windows,OU=Computers` by default) with a one-time machine
+password and gives you `join-<NAME>.ps1` to run once in an elevated
+PowerShell on the machine: it sets DNS to the DCs, runs the preflight
+(SRV, ports, time), renames if needed, joins with the unsecured-join
+mechanism (`JOIN_UNSECURE | MACHINE_PASSWORD_PASSED`, i.e. the machine
+authenticates as its own pre-created account; no admin credential leaves
+adctl), sets `w32time` to `NT5DS` and restarts. adctl then shows *joined*
+with the OS version, and *Remove from domain* deletes account + DNS record.
+Details and troubleshooting: the in-app help page *Add a Windows machine*
+(`docs/admin-app.md#windows-machines`).
+
+**Manual alternative.**
+
 1. `Settings → System → About → Domain or workgroup` (or `sysdm.cpl` →
    *Change*) → Domain `ad.example.com`. Use a delegated join account for
    workstations (same delegation pattern as `svc-linux-join`, on

@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use crate::audit::AuditLog;
 use crate::auth::{LoginCsrf, RateLimiter, SessionStore};
+use crate::backup::BackupStore;
 use crate::config::Config;
 use crate::jobs::JobRunner;
 use crate::onboard::OnboardStore;
 use crate::ssh::Ssh;
+use crate::windows::WindowsStore;
 
 pub struct AppState {
     pub config: Config,
@@ -19,6 +21,8 @@ pub struct AppState {
     pub jobs: Arc<JobRunner>,
     pub ssh: Ssh,
     pub onboard: OnboardStore,
+    pub windows: WindowsStore,
+    pub backup: BackupStore,
     /// Serializes read-modify-write cycles on the policy and inventory files.
     pub files_lock: tokio::sync::Mutex<()>,
 }
@@ -37,6 +41,8 @@ impl AppState {
             jobs: Arc::new(JobRunner::new(state_dir.join("jobs"))?),
             ssh: Ssh::ensure(&state_dir, config.askpass())?,
             onboard: OnboardStore::default(),
+            windows: WindowsStore::load(state_dir.join("windows.json")),
+            backup: BackupStore::default(),
             files_lock: tokio::sync::Mutex::new(()),
             config,
         })

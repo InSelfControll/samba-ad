@@ -5,8 +5,11 @@
 {% block lede %}<p class="lede">Health, replication, FSMO roles and backup bundles of every configured DC, read live with <code>dc-health</code> and <code>samba-tool</code>.</p>{% endblock %}
 {% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/how-to#check-dc-health-and-run-a-backup" aria-label="Help: domain controllers" title="Help: domain controllers"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
-  {% if page.can_write %}
+  <a class="btn" href="/dcs/backups"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Backup settings</a>
+  {% if page.can_write && backups.configured %}
   <form method="post" action="/dcs/backup"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button></form>
+  {% else if page.can_write %}
+  <a class="btn btn-primary" href="/dcs/backups#key"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Set up backups</a>
   {% else %}
   <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot start backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Run backup now</button>
   {% endif %}
@@ -52,9 +55,11 @@
 
 <section class="card card-flush" aria-labelledby="h-backups">
   <div class="card-head">
-    <h2 id="h-backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Backups</h2>
+    <h2 id="h-backups"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Backups {% if backups.configured %}<span class="badge badge-ok">configured</span>{% else %}<span class="badge badge-warn">not configured</span>{% endif %}{% if backups.configured && backups.offhost_target.is_empty() %}<span class="badge badge-warn">not copied off-host</span>{% endif %}</h2>
     <span class="muted small mono">{{ overview.backup_dir }}</span>
   </div>
+  {% if !backups.configured %}<div class="alert alert-warn" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">No encryption key is configured, so no backup can run. <a href="/dcs/backups#key">Set up backups</a>: generate a key or paste your public key, optionally an off-host target and a schedule.</div></div>{% endif %}
+  {% if let Some(r) = backups.last_run %}<div class="meta" id="last-run"><span>Last run {% if r.status == "ok" %}<span class="badge badge-ok">ok</span>{% else %}<span class="badge badge-danger">failed</span>{% endif %}</span><span>{{ r.finished }}</span><span>{{ r.offhost }}</span>{% if !r.error.is_empty() %}<span class="text-danger">{{ r.error }}</span>{% endif %}</div>{% endif %}
   {% if let Some(b) = overview.latest_backup %}
   <div class="meta" id="latest-backup">
     <span>Latest <code>{{ b.file }}</code></span>
@@ -75,7 +80,7 @@
   </table>
   </div>
   {% else %}
-  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg><strong>No backup bundle found</strong>Run a backup to create the first encrypted bundle.</div>
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg><strong>No backup bundle found</strong>{% if backups.configured %}Run a backup to create the first encrypted bundle.{% else %}Set up backups first (encryption key), then run the first backup.{% endif %}</div>
   {% endif %}
 </section>
 {% endblock %}

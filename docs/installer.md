@@ -25,7 +25,7 @@ Everything the installer needs is compiled into the binary with `rust-embed`
 | Embedded | From | Used for |
 |---|---|---|
 | Containerfile, `versions.env`, `bin/*` | `image/` | `podman build` with exactly the pins of `image/build.sh` |
-| `quadlet/*.j2`, `dc-provision.sh`, `dc-backup.sh`, `sysvol-sync.sh` | `podman/` | units rendered with **minijinja** (Ansible's Jinja settings), scripts installed to `/usr/local/sbin` |
+| `quadlet/*.j2`, `dc-provision.sh`, `dc-backup.sh`, `dc-restore-test.sh`, `sysvol-sync.sh` | `podman/` | units rendered with **minijinja** (Ansible's Jinja settings), scripts installed to `/usr/local/sbin` |
 | `roles/samba_dc_podman/templates/*.j2` | `ansible/` | `/etc/samba-dc/dc.env`, `backup.env` |
 | the whole `ansible/` tree (minus the lab inventory) | `ansible/` | the managed repository under `/var/lib/adctl/repo` |
 | `askpass-file`, `seed_join_delegation.py` | `admin/deploy`, `admin/adctl/assets` | adctl-server SSH onboarding; join-account delegation (same SDDL as `lab.sh seed`) |
@@ -123,7 +123,7 @@ Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
 | `/etc/adctl/` | `answers.toml`, `adctl.env`, `secrets/join_password` (0700/0600) |
 | `/opt/adctl/` | `venv/`, `bin/adctl-ansible`, `bin/askpass-file` |
 | `/var/lib/adctl/` | `repo/` (ansible tree + prod inventory, git), `state/` (TLS cert/key, SSH key, audit log, job logs) |
-| `/usr/local/sbin/` | `adctl`, `samba-dc-provision`, `samba-dc-backup`, `samba-dc-sysvol-sync` |
+| `/usr/local/sbin/` | `adctl`, `samba-dc-provision`, `samba-dc-backup`, `samba-dc-restore-test`, `samba-dc-sysvol-sync` |
 
 ## Answers
 
@@ -133,11 +133,27 @@ Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
 and `lan_gateway`), `lan_gateway`, `dns_forwarders` (never the DC itself),
 `web_bind`, `admin_user`. Optional: `data_root`, `uid_range`/`gid_range`,
 `other_dc_ips`, `join_server`, `image`, `ntp_servers`, `ad_site`,
-`backup_*`, `join_account`, `ansible_core_spec`, `network_driver`
+`backup_*` (below), `join_account`, `ansible_core_spec`, `network_driver`
 (`macvlan`, or `bridge` for isolated test hosts), `skip_time_check`,
 `no_package_install`. Every field has a `--flag`; flags override the file;
 missing answers are asked interactively (with defaults guessed from the
 host's default route) or fail with `--non-interactive`.
+
+**Backups** (`backup.*` answers; the step *Backup encryption key* runs on the
+first DC): `backup_generate_key = true` generates the OpenPGP key pair during
+install — the passphrase is asked twice, or read from
+`--backup-passphrase-file FILE` (0600) or line 3 of `--password-stdin`; only
+the public key goes into `/etc/samba-dc/gnupg`, the private key is written to
+`backup_private_key_out` (default `/root/adctl-backup-key-<domain>.asc`,
+0600) and **must be moved off-host**. Or `backup_public_key_file = "/path.asc"`
+imports your own public key (`backup_gpg_recipient` may pin its fingerprint).
+`backup_offhost_target = "[user@]host:/path"` (rsync over SSH with adctl's key
+and pinned host keys; empty = local only), `backup_keep_local` (1–365),
+`backup_calendar = "*-*-* HH:MM:00"`. The timer is enabled as soon as a key is
+configured; the summary prints **WARNING: BACKUPS ARE NOT CONFIGURED** (or
+*not copied off-host*) otherwise. Re-runs keep settings made later on the web
+admin's Backups page. Host packages `gnupg2`/`gnupg` and `rsync` are installed
+in preflight.
 
 **Passwords** are never accepted in argv or environment:
 

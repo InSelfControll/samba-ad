@@ -98,4 +98,4 @@ management network only.
 - It does not grant Linux rights by itself: everything a group gets comes from
   the policy file, which is versioned in git with the user name in each commit.
 - It does not manage Windows GPOs or Windows/macOS clients; see
-  [Limits](/help/limits#windows-and-macos-are-not-managed-here).
+  [Limits](/help/limits#windows-joined-by-adctl-governed-by-group-policy).

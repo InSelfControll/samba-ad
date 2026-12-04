@@ -28,10 +28,10 @@
       <span class="stat-value">{% if let Some(ok) = repl_ok %}{% if ok %}OK{% else %}Problems{% endif %}{% else %}Unknown{% endif %}</span>
       <span class="stat-foot">{% if dcs_total > 1 %}{{ dcs_total }} DCs, <code>drs showrepl</code>{% else %}single DC{% endif %}</span>
     </a>
-    <a class="stat {% if backup_stale %}stat-warn{% else %}stat-ok{% endif %}" href="/dcs">
+    <a class="stat {% if !backup_configured || backup_stale %}stat-warn{% else %}stat-ok{% endif %}" href="/dcs/backups">
       <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-backup"></use></svg>Last backup</span>
-      <span class="stat-value">{{ backup_age }}</span>
-      <span class="stat-foot">{% if let Some(b) = backup %}<code>{{ b.file }}</code>{% else %}no bundle found{% endif %}</span>
+      <span class="stat-value">{% if backup_configured %}{{ backup_age }}{% else %}not set up{% endif %}</span>
+      <span class="stat-foot">{% if !backup_configured %}<span class="badge badge-warn">set up backups</span>{% else if let Some(b) = backup %}<code>{{ b.file }}</code>{% if !backup_offhost %}<span class="badge badge-warn">local only</span>{% endif %}{% else %}no bundle found{% endif %}</span>
     </a>
     <a class="stat stat-info" href="/users">
       <span class="stat-label"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-users"></use></svg>Users</span>

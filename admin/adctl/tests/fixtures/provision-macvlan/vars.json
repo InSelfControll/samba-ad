@@ -3,22 +3,32 @@
   "ad_realm": "AD.EXAMPLE.COM",
   "ad_domain": "ad.example.com",
   "ad_netbios": "EXAMPLE",
-  "ad_dns_forwarders": ["192.0.2.1", "192.0.2.2"],
+  "ad_dns_forwarders": [
+    "192.0.2.1",
+    "192.0.2.2"
+  ],
   "dc_fqdn": "dc1.ad.example.com",
   "dc_host_ip": "192.0.2.10",
-  "dc_resolvers": ["192.0.2.10", "192.0.2.11"],
+  "dc_resolvers": [
+    "192.0.2.10",
+    "192.0.2.11"
+  ],
   "dc_data_root": "/srv/samba-dc",
   "dc_image": "localhost/samba-ad-dc@sha256:0123456789abcdef",
   "dc_parent_iface": "eth0",
   "dc_network_driver": "macvlan",
   "dc_lan_subnet": "192.0.2.0/24",
   "dc_lan_gateway": "192.0.2.1",
-  "dc_ntp_allow": ["192.0.2.0/24"],
+  "dc_ntp_allow": [
+    "192.0.2.0/24"
+  ],
   "dc_ntp_servers": [],
   "dc_backup_calendar": "*-*-* 02:17:00",
   "dc_backup_gpg_recipient": "",
   "dc_backup_offhost_target": "",
   "dc_backup_keep_local": 7,
   "dc_role": "provision",
-  "dc_join_server": ""
+  "dc_join_server": "",
+  "dc_backup_ssh_key": "/etc/samba-dc/backup_ed25519",
+  "dc_backup_ssh_opts": ""
 }

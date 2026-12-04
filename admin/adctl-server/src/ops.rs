@@ -353,6 +353,7 @@ pub fn start_job(
         JobKind::PolicyApply => files::policy_apply_steps(state, &user.username),
         JobKind::HostJoin => files::host_join_steps(state, target, &user.username),
         JobKind::DcBackup => files::backup_steps(state),
+        JobKind::BackupVerify => crate::backup::verify_steps(state)?,
     };
     let res = state.jobs.start(
         kind,

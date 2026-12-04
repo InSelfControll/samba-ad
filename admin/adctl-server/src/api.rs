@@ -57,6 +57,31 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/dcs", get(dc_overview))
         .route("/api/v1/dcs/audit", get(posix_audit))
         .route("/api/v1/dcs/backup", post(backup))
+        .route("/api/v1/backups", get(backup_settings))
+        .route(
+            "/api/v1/backups/settings",
+            axum::routing::put(backup_update),
+        )
+        .route("/api/v1/backups/key/generate", post(backup_key_generate))
+        .route("/api/v1/backups/key/import", post(backup_key_import))
+        .route("/api/v1/backups/key/{token}", get(backup_key_download))
+        .route(
+            "/api/v1/backups/test-connection",
+            post(backup_test_connection),
+        )
+        .route("/api/v1/backups/run", post(backup))
+        .route("/api/v1/backups/verify", post(backup_verify))
+        .route("/api/v1/windows", get(windows_list).post(windows_create))
+        .route(
+            "/api/v1/windows/{name}",
+            get(windows_get).delete(windows_remove),
+        )
+        .route(
+            "/api/v1/windows/{name}/regenerate",
+            post(windows_regenerate),
+        )
+        .route("/api/v1/windows/{name}/cancel", post(windows_cancel))
+        .route("/api/v1/windows/{name}/script/{token}", get(windows_script))
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/events", get(job_events))
@@ -430,12 +455,179 @@ async fn backup(
     State(state): State<SharedState>,
     Admin(user): Admin,
 ) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    crate::backup::ensure_configured(&state).await?;
     Ok(started(ops::start_job(
         &state,
         &user,
         JobKind::DcBackup,
         state.config.primary_dc(),
     )?))
+}
+
+// ----------------------------------------------------------------- backups --
+
+async fn backup_settings(State(state): State<SharedState>, Auth(_): Auth) -> Json<BackupSettings> {
+    Json(crate::backup::settings(&state).await)
+}
+
+async fn backup_update(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<UpdateBackupSettingsRequest>,
+) -> ApiResult<Json<BackupSettings>> {
+    Ok(Json(
+        crate::backup::update_settings(&state, &user, &req).await?,
+    ))
+}
+
+async fn backup_key_generate(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<GenerateKeyRequest>,
+) -> ApiResult<(StatusCode, Json<KeyGenerated>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::backup::generate_key(&state, &user, &req).await?),
+    ))
+}
+
+async fn backup_key_import(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<ImportKeyRequest>,
+) -> ApiResult<Json<KeyImported>> {
+    Ok(Json(crate::backup::import_key(&state, &user, &req).await?))
+}
+
+/// One-time download of a generated private key (armored).
+async fn backup_key_download(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(token): Path<String>,
+) -> ApiResult<Response> {
+    let (name, data) = crate::backup::download_key(&state, &user, &token)?;
+    Ok(attachment(&name, "application/pgp-keys", data))
+}
+
+pub fn attachment(name: &str, content_type: &'static str, body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct TargetBody {
+    #[serde(default)]
+    offhost_target: String,
+}
+
+async fn backup_test_connection(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<TargetBody>,
+) -> ApiResult<Json<TestConnectionResult>> {
+    Ok(Json(
+        crate::backup::test_connection(&state, &user, &req.offhost_target).await?,
+    ))
+}
+
+async fn backup_verify(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    Ok(started(ops::start_job(
+        &state,
+        &user,
+        JobKind::BackupVerify,
+        state.config.primary_dc(),
+    )?))
+}
+
+// ----------------------------------------------------------------- windows --
+
+async fn windows_list(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> ApiResult<Json<WindowsOverview>> {
+    Ok(Json(crate::windows::overview(&state).await?))
+}
+
+async fn windows_get(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(name): Path<String>,
+) -> ApiResult<Json<WindowsMachine>> {
+    Ok(Json(crate::windows::get(&state, &name).await?.0))
+}
+
+async fn windows_create(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<AddWindowsRequest>,
+) -> ApiResult<(StatusCode, Json<WindowsCreated>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::windows::create(&state, &user, &req).await?),
+    ))
+}
+
+async fn windows_regenerate(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<WindowsCreated>> {
+    Ok(Json(
+        crate::windows::regenerate(&state, &user, &name).await?,
+    ))
+}
+
+async fn windows_cancel(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    let messages = crate::windows::remove(&state, &user, &name, "windows.cancel").await?;
+    Ok(Json(Ok {
+        ok: true,
+        messages,
+        changed: true,
+    }))
+}
+
+async fn windows_remove(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    let messages = crate::windows::remove(&state, &user, &name, "windows.remove").await?;
+    Ok(Json(Ok {
+        ok: true,
+        messages,
+        changed: true,
+    }))
+}
+
+/// One-time download of the join script (contains the one-time password).
+async fn windows_script(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path((name, token)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let (file, text) = crate::windows::script(&state, &user, &name, &token).await?;
+    Ok(attachment(
+        &file,
+        "text/plain; charset=utf-8",
+        text.into_bytes(),
+    ))
 }
 
 // -------------------------------------------------------------------- jobs --

@@ -332,6 +332,252 @@ pub struct PosixAudit {
     pub raw: String,
 }
 
+// ---------------------------------------------------------- Windows machines --
+
+/// Where a Windows computer account stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsStatus {
+    /// Pre-staged by adctl; the machine has not joined yet (the one-time
+    /// password is still the machine password).
+    Pending,
+    /// The machine joined: it changed the machine password and/or set its
+    /// `dNSHostName` / `operatingSystem`.
+    Joined,
+    /// The pre-staged account was not used before its expiry; it is removed
+    /// on the next refresh.
+    Expired,
+    /// A computer account adctl did not pre-stage (joined by other means).
+    Unknown,
+}
+
+impl WindowsStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            WindowsStatus::Pending => "pending",
+            WindowsStatus::Joined => "joined",
+            WindowsStatus::Expired => "expired",
+            WindowsStatus::Unknown => "account only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddWindowsRequest {
+    /// NetBIOS computer name (1-15 chars; stored upper case).
+    pub name: String,
+    /// Relative OU, default `OU=Windows,OU=Computers`.
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    /// DCs (container names as in `GET /dcs`) whose IPs the script sets as
+    /// DNS servers; empty = all.
+    #[serde(default)]
+    pub dns_dcs: Vec<String>,
+}
+
+/// One Windows computer account (AD is the source of truth; adctl adds the
+/// pending/expiry bookkeeping for accounts it pre-staged).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsMachine {
+    /// NetBIOS name, upper case (sAMAccountName without the `$`).
+    pub name: String,
+    pub dn: String,
+    pub ou: String,
+    pub status: WindowsStatus,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub dns_host_name: String,
+    #[serde(default)]
+    pub operating_system: String,
+    #[serde(default)]
+    pub operating_system_version: String,
+    pub pwd_last_set: Option<DateTime<Utc>>,
+    pub last_logon: Option<DateTime<Utc>>,
+    pub when_created: Option<DateTime<Utc>>,
+    /// A records of `<name>.<domain>` in the AD DNS zone.
+    #[serde(default)]
+    pub dns_a: Vec<String>,
+    pub enabled: bool,
+    /// Pending pre-staging details (adctl bookkeeping).
+    pub pending: Option<WindowsPending>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsPending {
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub created_by: String,
+    /// DC container names whose IPs the join script configures as DNS.
+    pub dns_dcs: Vec<String>,
+    /// The join script (with the one-time password) can still be downloaded
+    /// once with the token in `script_token`.
+    pub script_available: bool,
+    /// Present only in the answer of the request that generated it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_token: Option<String>,
+    /// Times the script has been downloaded (each download is audited).
+    pub downloads: u32,
+}
+
+/// Answer of `POST /windows` and `/windows/{name}/regenerate`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsCreated {
+    pub machine: WindowsMachine,
+    /// `GET /api/v1/windows/{name}/script/{token}` — works exactly once.
+    pub script_url: String,
+    /// PowerShell one-liner that downloads and runs the script (needs the
+    /// admin's session; the browser does the download, so this is for the
+    /// copy button next to it).
+    pub one_liner: String,
+}
+
+/// DC name → IP, for the join script and the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DcAddress {
+    pub name: String,
+    pub fqdn: String,
+    pub ip: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsOverview {
+    pub machines: Vec<WindowsMachine>,
+    pub dcs: Vec<DcAddress>,
+    pub domain: String,
+    /// NetBIOS domain name as the DC reports it.
+    #[serde(default)]
+    pub netbios: String,
+    pub default_ou: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+// ------------------------------------------------------------------ backups --
+
+/// How the last run of the backup script ended (`<backup dir>/last-run.json`,
+/// written by `samba-dc-backup`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupRun {
+    #[serde(default)]
+    pub started: String,
+    #[serde(default)]
+    pub finished: String,
+    /// `ok` or `failed`
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub bundle: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    /// `copied to <target>`, `local only (no off-host target configured)`,
+    /// or `failed: …`
+    #[serde(default)]
+    pub offhost: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupTimer {
+    pub installed: bool,
+    pub enabled: bool,
+    pub active: bool,
+    #[serde(default)]
+    pub next_run: String,
+    #[serde(default)]
+    pub on_calendar: String,
+}
+
+/// Everything the Backups settings page shows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupSettings {
+    /// `GPG_RECIPIENT` set and the public key present in the keyring.
+    pub configured: bool,
+    pub env_file: String,
+    pub gnupg_home: String,
+    #[serde(default)]
+    pub recipient: String,
+    /// User id of the recipient key, when the key is in the keyring.
+    #[serde(default)]
+    pub recipient_uid: String,
+    #[serde(default)]
+    pub offhost_target: String,
+    pub keep_local: u32,
+    /// `HH:MM` of the daily timer (from `OnCalendar`).
+    #[serde(default)]
+    pub schedule_time: String,
+    pub schedule_enabled: bool,
+    pub timer: BackupTimer,
+    pub last_run: Option<BackupRun>,
+    pub backup_dir: String,
+    pub latest_backup: Option<BackupInfo>,
+    pub backups: Vec<BackupInfo>,
+    /// adctl's SSH public key, to authorize on the off-host target.
+    #[serde(default)]
+    pub ssh_public_key: String,
+    /// Things the admin should act on (`Backups are not copied off-host`, …).
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Backups are supported on this installation (an env file and a backup
+    /// command exist); false in setups without the backup script.
+    pub supported: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GenerateKeyRequest {
+    pub passphrase: String,
+    pub passphrase_confirm: String,
+}
+
+/// Answer of `POST /backups/key/generate`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyGenerated {
+    pub fingerprint: String,
+    pub uid: String,
+    /// `GET /api/v1/backups/key/{token}` — the armored private key, once.
+    pub download_url: String,
+    pub download_token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportKeyRequest {
+    /// Armored OpenPGP public key block.
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyImported {
+    pub fingerprint: String,
+    pub uid: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateBackupSettingsRequest {
+    /// `[user@]host:/path`; empty = local only.
+    #[serde(default)]
+    pub offhost_target: String,
+    pub keep_local: u32,
+    /// `HH:MM`
+    #[serde(default)]
+    pub schedule_time: String,
+    pub schedule_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestConnectionResult {
+    pub ok: bool,
+    pub target: String,
+    pub detail: String,
+    /// Host key fingerprints pinned on first use by this test (empty when the
+    /// host was already known).
+    #[serde(default)]
+    pub pinned_fingerprints: Vec<String>,
+}
+
 // -------------------------------------------------------------------- jobs --
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,6 +595,10 @@ pub enum JobKind {
     PolicyApply,
     HostJoin,
     DcBackup,
+    /// Checksum + encryption check of the newest bundle (`sha256sum -c`,
+    /// `gpg --list-packets`): the bundle is intact and encrypted to the
+    /// configured recipient. Not a restore test.
+    BackupVerify,
 }
 
 impl JobKind {
@@ -358,13 +608,14 @@ impl JobKind {
             JobKind::PolicyApply => "policy_apply",
             JobKind::HostJoin => "host_join",
             JobKind::DcBackup => "dc_backup",
+            JobKind::BackupVerify => "backup_verify",
         }
     }
     /// Only one Ansible run at a time: previews, applies and joins share a lane.
     pub fn lane(self) -> &'static str {
         match self {
             JobKind::PolicyPreview | JobKind::PolicyApply | JobKind::HostJoin => "ansible",
-            JobKind::DcBackup => "backup",
+            JobKind::DcBackup | JobKind::BackupVerify => "backup",
         }
     }
 }

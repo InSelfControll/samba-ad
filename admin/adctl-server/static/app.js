@@ -214,6 +214,20 @@
     }
   }
 
+  // ------------------------------------------------------------ copy button
+  // <button data-copy="#id"> copies the text content of the referenced element.
+  $$("button[data-copy]").forEach(function (b) {
+    var src = $(b.getAttribute("data-copy"));
+    if (!src || !navigator.clipboard) { b.hidden = true; return; }
+    var label = b.textContent;
+    b.addEventListener("click", function () {
+      navigator.clipboard.writeText(src.textContent.trim()).then(function () {
+        b.textContent = "Copied"; b.classList.add("btn-primary");
+        window.setTimeout(function () { b.textContent = label; b.classList.remove("btn-primary"); }, 1500);
+      }, function () { b.textContent = "Copy failed"; });
+    });
+  });
+
   // ------------------------------------------------------------ live filter
   // <input data-filter="[row selector]"> narrows rows by their data-name as
   // the user types. The surrounding GET form still works without JavaScript;

@@ -230,6 +230,8 @@ impl App {
             .show(ui, |ui| {
                 self.ui_host_table(ui, can_write, &mut actions);
                 ui.add_space(8.0);
+                self.ui_windows(ui, can_write);
+                ui.add_space(8.0);
                 ui.add_enabled_ui(can_write, |ui| {
                     egui::CollapsingHeader::new("Add a lab container")
                         .default_open(false)

@@ -15,4 +15,6 @@ dc_backup_gpg_recipient: ""  # fingerprint; public key file in dc_backup_gpg_pub
 dc_backup_gpg_pubkey: ""
 dc_backup_offhost_target: "" # e.g. backup@backup.example.com:/backups/samba-dc/
 dc_backup_keep_local: 7
+dc_backup_ssh_key: /etc/samba-dc/backup_ed25519   # key for the rsync-over-ssh copy
+dc_backup_ssh_opts: ""                              # extra ssh -o options (known_hosts pinning)
 dc_join_server: "{{ groups['samba_dcs'] | first }}"

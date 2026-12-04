@@ -65,8 +65,9 @@ the lab `alice` is an admin and `carol` a viewer (created with
 | Policy | `access_policy.yml` per inventory group + effective policy per host (Rust port of the `effective_access_policy` filter) | edit login groups / sudo rules / directories, add/remove sections, **Preview** (`lab.sh ansible --check --diff` as a job), **Apply + commit** (`lab.sh ansible`, then `git commit -- access_policy.yml`) |
 | Group permissions | per AD group (every group named in the policy, every `linux-*` group, the two adctl role groups): members with nested groups, login access per inventory group resolved to hosts (direct vs via `linux_clients`), sudo rules with hosts, directories with owner/group/mode, ACL perms, access vs default ACL and hosts, adctl role, the exact `access_policy.yml` keys; **missing in AD** badge for groups the policy names but AD lacks; `?q=` filter (JS live filter on top). `/permissions`, `/permissions/{group}`; computed by `adctl_core::permissions::compute`, cross-checked against `policy::effective` in the test suite | read-only for everyone |
 | Help | in-app documentation (`/help`, `/help/{page}`): getting started with the narrated tour video, concepts, how-to guides, security model, limits and known issues, troubleshooting, glossary; sidebar with pages + in-page TOC; every page header has a **?** link to its topic | — |
-| Servers | inventory hosts, join state (`adcli testjoin` over SSH or `podman exec`, DC health for `samba_dcs`; see [Join-state probe](#join-state-probe)), effective login/sudo groups, last job | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group |
-| DCs | `dc-health`, `samba-tool drs showrepl --summary`, FSMO owners, backup bundles (latest + age), `adposix audit` | run `podman/dc-backup.sh --lab` as a job |
+| Servers | inventory hosts, join state (`adcli testjoin` over SSH or `podman exec`, DC health for `samba_dcs`; see [Join-state probe](#join-state-probe)), effective login/sudo groups, last job; a separate **Windows machines** table (type badge, pending/joined, OS, DNS, OU) | add a lab container to a group + run the playbook `--limit host`; **Add a real machine over SSH** (below); remove from group; **Add Windows machine** ([below](#windows-machines)) |
+| DCs | `dc-health`, `samba-tool drs showrepl --summary`, FSMO owners, backup bundles (latest + age), last backup run, `adposix audit` | run the backup as a job — only once backups are configured; otherwise a **Set up backups** call to action |
+| Backups | `/dcs/backups`: configured/not, recipient key, off-host target, retention, timer, last run, bundles ([below](#backups)) | generate a key (one-time private-key download), import a public key, off-host target + test connection, retention, schedule, verify newest bundle |
 | Jobs | job history with live output (SSE) | |
 | Audit | who did what, when, result | |
 
@@ -99,7 +100,16 @@ POST /api/v1/hosts/{n}/join
 POST /api/v1/onboard {name,address,port,user,auth:"password"|"key",password?,groups[]}
 POST /api/v1/onboard/{id}/confirm   POST /api/v1/onboard/{id}/join   GET /api/v1/onboard[/{id}]
 GET  /api/v1/ssh/public_key
-GET  /api/v1/dcs | /dcs/audit  POST /api/v1/dcs/backup → 202 {job}
+GET  /api/v1/dcs | /dcs/audit  POST /api/v1/dcs/backup → 202 {job}   (400 until backups are configured)
+GET  /api/v1/backups           PUT /api/v1/backups/settings {offhost_target,keep_local,schedule_time,schedule_enabled}
+POST /api/v1/backups/key/generate {passphrase,passphrase_confirm} → 201 {fingerprint,uid,download_url,download_token,expires_at}
+GET  /api/v1/backups/key/{token}   (armored private key; exactly once, 15 min)
+POST /api/v1/backups/key/import {public_key} → {fingerprint,uid}
+POST /api/v1/backups/test-connection {offhost_target} → {ok,detail,pinned_fingerprints}
+POST /api/v1/backups/run | /backups/verify → 202 {job}
+GET  /api/v1/windows | /windows/{name}      POST /api/v1/windows {name,ou?,description,dns_dcs[]} → 201 {machine,script_url,one_liner}
+GET  /api/v1/windows/{name}/script/{token}  (join-NAME.ps1 with the one-time password; exactly once)
+POST /api/v1/windows/{name}/regenerate | /cancel      DELETE /api/v1/windows/{name}
 GET  /api/v1/jobs | /jobs/{id} | /jobs/{id}/events (SSE: `line` events, final `done`)
 GET  /api/v1/audit?limit=
 ```
@@ -250,6 +260,80 @@ For real machines also set `ad_client_packages_offline: false` (it is `true`
 in the lab inventory because the lab network has no egress) and make sure the
 join account password is available to Ansible as `ad_join_password`.
 
+## Windows machines
+
+Windows has no SSH and is managed over RDP, so Windows machines are not
+Ansible targets and never enter `hosts.yml`. adctl joins them with a
+**pre-staged computer account and a one-time machine password**
+(`adctl-server/src/windows.rs`, `adwin.py` inside the primary DC, script text
+in `adctl-core/src/windows_script.rs` with a golden-file test):
+
+1. *Servers → Add Windows machine*: NetBIOS name (≤ 15 chars, letters/digits/
+   dashes, not all digits; stored upper case), OU (default
+   `OU=Windows,OU=Computers`, created if missing; the create-computer
+   delegation ACEs of the Linux OU are applied for `svc-win-join` if that
+   account exists), description, DCs to use as DNS servers. The server runs
+   `SamDB.newcomputer` + `SamDB.setpassword` in one transaction with a random
+   40-character password passed on stdin; a record goes to
+   `<state>/windows.json` (creator, expiry 24 h, `pwdLastSet` after staging,
+   download count). Password and download token live in memory only.
+2. The detail page offers `join-<NAME>.ps1` **once** (`windows.script_download`
+   audited; a second request is `404`; *Regenerate script* sets a new password
+   and token). The script: elevation check → DNS client servers of the
+   default-route adapter set to the DC IPs (old values recorded) → preflight
+   (`_ldap._tcp.dc._msdcs` SRV, TCP 88/389/445/464 per DC, `w32tm /stripchart`
+   offset < 300 s) → rename first if the name differs (RunOnce + saved copy
+   readable by Administrators/SYSTEM, restart) → join with
+   `Win32_ComputerSystem.JoinDomainOrWorkgroup(domain, machinePassword, null,
+   null, 0x1|0x40|0x80)` (fallback `Add-Computer -Options
+   UnsecuredJoin,PasswordPass`) → `w32time` to `NT5DS` → next steps + restart.
+3. Status is read from AD on every page load: `pwdLastSet` changed from the
+   staged value or `dNSHostName`/`operatingSystem` set → **joined** (with OS
+   version); the DNS A record from the `DomainDnsZones` partition is shown.
+   Expired pending accounts are deleted on the next refresh
+   (`windows.expire`). **Remove from domain** deletes the account and its A
+   records (`samba-tool computer delete`, `samba-tool dns delete … -P`).
+
+A WinRM remote mode is not implemented (see the help page). The Group
+permissions page states that the Linux policy does not apply to Windows.
+
+## Backups
+
+`/dcs/backups` manages the backup script's environment file
+(`ADCTL_BACKUP_ENV`, `/etc/samba-dc/backup.env` on installed hosts,
+`<state>/backup.env` in the lab) and the public-key keyring (`GNUPGHOME`,
+default next to the env file):
+
+- **Generate backup key**: passphrase twice (≥ 12 chars, never logged);
+  `gpg --quick-gen-key ed25519 cert` + `--quick-add-key cv25519 encr` in a
+  temporary home on `/dev/shm` (passphrase on fd 0), public key imported into
+  the host keyring, `GPG_RECIPIENT` written, the armored private key held in
+  memory under a token for a **one-time download** (15 min), temporary home
+  removed (agent killed). `adctl-server/src/gpg.rs` is shared with the
+  installer.
+- **Use my own public key**: armored text → temporary import → must be a
+  public key with a valid encryption subkey → imported, fingerprint shown.
+- **Off-host target** `[user@]host:/path`, copied with rsync over SSH using
+  adctl's own key (`OFFHOST_SSH_KEY`) and its pinned `known_hosts`
+  (`OFFHOST_SSH_OPTS`); **Test connection** pins the host key on first use
+  and copies an empty `.adctl-connection-test` marker. Empty target = local
+  only, with a persistent *Backups are not copied off-host* badge.
+- **Retention** (`KEEP_LOCAL`) and **schedule**: drop-in
+  `samba-dc-backup.timer.d/adctl.conf` with the `OnCalendar` time, timer
+  enabled/disabled with `systemctl`.
+- Status: `last-run.json` written by `samba-dc-backup` (ok/failed, bundle,
+  size, off-host result), timer state, bundle list; **Verify newest bundle**
+  job (`sha256sum -c` + `gpg --list-packets` key id equals the recipient's
+  encryption subkey). A restore test needs the private key and stays a manual
+  procedure: `podman/dc-restore-test.sh` (installed as
+  `samba-dc-restore-test`).
+
+`podman/dc-backup.sh`: exits 78 with a pointer to the settings page when no
+recipient is configured, warns and continues local-only with an empty
+`OFFHOST_TARGET`, honours `OFFHOST_SSH_OPTS`, and always writes
+`last-run.json`. `admin/tests/backup-script-test.sh` exercises these paths
+with a `podman` shim.
+
 ## adctl-gui (native desktop app)
 
 `admin/adctl-gui` is the design's step 6: a Rust desktop client (egui/eframe,
@@ -302,8 +386,8 @@ a deliberate re-pin after a legitimate certificate change.
 | Groups | name, gid, members, description; member list of the selected group | create, add member (pick a user or type a name), remove member |
 | Permissions | permissions by group (`GET /api/v1/permissions`): overview table with filter (gid, members, login hosts, sudo level, directories, role; groups missing in AD highlighted) and a detail pane with members, login/sudo/filesystem grants with hosts and the policy keys | (read-only) |
 | Policy | sections per inventory group as a form (login groups, sudo rules, directories/ACLs) or raw YAML; effective policy per host | Save (`PUT /policy`, validated server-side), Preview (`--check --diff`), Apply + commit; job output streams into the screen |
-| Servers | inventory hosts, join state, effective login groups, last job | add a lab container (+ join), join/configure, remove from group; **onboard a real machine over SSH**: scan, host-key fingerprint confirmation, OS detection, python3/preflight results, join job |
-| DCs | per DC health and replication, FSMO owners, backup bundles with age/checksum | run backup; run `adposix audit` |
+| Servers | inventory hosts, join state, effective login groups, last job; **Windows machines** table (pending/joined, OS, DNS, OU) | add a lab container (+ join), join/configure, remove from group; **onboard a real machine over SSH**: scan, host-key fingerprint confirmation, OS detection, python3/preflight results, join job; **Add a Windows machine**: pre-stage, save the one-time join script to `~/Downloads` (0600), copy the run command, regenerate, cancel / remove from domain |
+| DCs | per DC health and replication, FSMO owners, backup bundles with age/checksum; **Backup settings**: key, off-host target, schedule, last run, warnings | run backup (only when configured); generate key (private key saved once to `~/Downloads`, 0600), import public key, save target/retention/schedule, test connection, verify newest bundle; run `adposix audit` |
 | Jobs | history; live output of the selected job over SSE | |
 | Audit | who/what/when/result with filter | |
 

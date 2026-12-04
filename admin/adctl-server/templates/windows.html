@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}{{ m.name }} · Windows{% endblock %}
+{% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">{{ m.name }}</li>{% endblock %}
+{% block heading %}{{ m.name }} <span class="badge badge-plain badge-info">Windows</span> <span class="badge {{ status_class }}">{{ status_label }}</span>{% endblock %}
+{% block lede %}
+<div class="meta lede">
+  <span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-server"></use></svg><code>{{ m.dn }}</code></span>
+  {% if !m.operating_system.is_empty() %}<span>{{ m.operating_system }} {{ m.operating_system_version }}</span>{% endif %}
+  {% if let Some(p) = m.pending %}<span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-clock"></use></svg>pre-staged {{ p.created_at.format("%Y-%m-%d %H:%M") }} UTC by {{ p.created_by }}, expires {{ p.expires_at.format("%Y-%m-%d %H:%M") }} UTC</span>{% endif %}
+</div>
+{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/windows" aria-label="Help: Windows machines" title="Help: Windows machines"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}
+  <a class="btn" href="/servers">Back to servers</a>
+  {% if page.can_write %}
+  {% if m.status == WindowsStatus::Pending || m.status == WindowsStatus::Expired %}
+  <form method="post" action="/servers/windows/{{ m.name }}/cancel" data-confirm="Cancel the pre-staged account {{ m.name }}? The computer account and its one-time password are deleted; the machine cannot join with the script any more." data-confirm-action="Cancel pre-staging">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <button class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>Cancel pre-staging</button>
+  </form>
+  {% else %}
+  <form method="post" action="/servers/windows/{{ m.name }}/remove" data-confirm="Remove {{ m.name }} from the domain? Its computer account and DNS A record are deleted on the DC; the machine itself is not touched (it will fail to log on domain users until it is joined again)." data-confirm-action="Remove from domain">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <button class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>Remove from domain</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <button type="button" class="btn btn-danger" disabled title="Read-only: viewers cannot remove machines"><svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>Remove from domain</button>
+  {% endif %}
+{% endblock %}
+{% block content %}
+
+<ol class="stepper" aria-label="Windows join steps">
+  <li class="step step-done"><span class="step-num" aria-hidden="true">1</span><span class="step-name">Pre-stage</span><span>Account in AD</span></li>
+  <li class="step {{ step2 }}"><span class="step-num" aria-hidden="true">2</span><span class="step-name">Download</span><span>Join script, once</span></li>
+  <li class="step {{ step3 }}"><span class="step-num" aria-hidden="true">3</span><span class="step-name">Run on Windows</span><span>Elevated PowerShell</span></li>
+  <li class="step {{ step4 }}"><span class="step-num" aria-hidden="true">4</span><span class="step-name">Joined</span><span>{% if m.status == WindowsStatus::Joined %}Seen by adctl{% else %}Waiting{% endif %}</span></li>
+</ol>
+
+{% if let Some(p) = m.pending %}
+<section class="card" aria-labelledby="h-script">
+  <div class="card-head"><h2 id="h-script"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Step 2 · Join script</h2>
+    {% if p.script_available %}<span class="badge badge-warn">download available once</span>{% else %}<span class="badge badge-plain">downloaded {{ p.downloads }}×</span>{% endif %}</div>
+  {% if m.status == WindowsStatus::Expired %}
+  <div class="alert alert-warn" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">This pre-staged account expired without a join. It is removed on the next refresh; regenerate the script to extend it, or cancel it.</div></div>
+  {% endif %}
+  {% if page.can_write && p.script_available && !token.is_empty() %}
+  <div class="alert alert-warn" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body"><strong>The script contains the one-time machine password and can be downloaded exactly once.</strong> Save it, transfer it to the Windows machine, delete it after the join. The download is audited.</div></div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="/servers/windows/{{ m.name }}/script/{{ token }}" download="join-{{ m.name }}.ps1"><svg class="icon" aria-hidden="true"><use href="#i-backup"></use></svg>Download join-{{ m.name }}.ps1</a>
+    <span class="muted small">Then, in an elevated PowerShell on the machine (copy):</span>
+  </div>
+  <div class="cluster">
+    <pre class="fp" id="one-liner">{{ one_liner }}</pre>
+    <button type="button" class="btn btn-sm" data-copy="#one-liner" aria-label="Copy the command">Copy</button>
+  </div>
+  {% else if page.can_write && p.script_available %}
+  <p class="muted small">A download link was issued when the account was pre-staged (shown once, in that browser). If you lost it, regenerate the script below.</p>
+  {% else %}
+  <p class="muted small">{% if p.downloads > 0 %}The script was downloaded; run it on the machine as a local administrator. This page shows <strong>joined</strong> once the machine has changed its password or registered its name.{% else %}No script is available (the service restarted or the download was never issued).{% endif %}</p>
+  {% endif %}
+  {% if page.can_write %}
+  <form method="post" action="/servers/windows/{{ m.name }}/regenerate" class="form-actions" data-confirm="Set a new one-time password for {{ m.name }} and issue a new download? A previously downloaded script stops working." data-confirm-action="Regenerate">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <button class="btn"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>Regenerate script (new one-time password)</button>
+    <span class="muted small">Also extends the expiry by {{ expiry_hours }} hours.</span>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="h-attrs">
+  <div class="card-head"><h2 id="h-attrs">Computer account</h2></div>
+  <dl class="kv">
+    <dt>Status</dt><dd><span class="badge {{ status_class }}">{{ status_label }}</span> {% if m.status == WindowsStatus::Pending %}<span class="muted small">the one-time password is still the machine password; the machine has not joined</span>{% endif %}</dd>
+    <dt>OU</dt><dd><code>{{ m.ou }}</code></dd>
+    <dt>Description</dt><dd>{% if m.description.is_empty() %}<span class="muted">—</span>{% else %}{{ m.description }}{% endif %}</dd>
+    <dt>DNS host name</dt><dd>{% if m.dns_host_name.is_empty() %}<span class="muted">not set (set by Windows at the join)</span>{% else %}<code>{{ m.dns_host_name }}</code>{% endif %}</dd>
+    <dt>Operating system</dt><dd>{% if m.operating_system.is_empty() %}<span class="muted">not reported yet</span>{% else %}{{ m.operating_system }} <span class="muted">{{ m.operating_system_version }}</span>{% endif %}</dd>
+    <dt>DNS A record</dt><dd>{% if m.dns_a.is_empty() %}<span class="badge badge-warn">none</span> <span class="muted small">Windows registers it after the join (secure dynamic update)</span>{% else %}{% for ip in m.dns_a %}<code>{{ ip }}</code> {% endfor %}<span class="badge badge-ok">registered</span>{% endif %}</dd>
+    <dt>Password last set</dt><dd>{% if let Some(t) = m.pwd_last_set %}{{ t.format("%Y-%m-%d %H:%M:%S") }} UTC{% else %}<span class="muted">—</span>{% endif %}</dd>
+    <dt>Last logon</dt><dd>{% if let Some(t) = m.last_logon %}{{ t.format("%Y-%m-%d %H:%M:%S") }} UTC{% else %}<span class="muted">never</span>{% endif %}</dd>
+    <dt>Created</dt><dd>{% if let Some(t) = m.when_created %}{{ t.format("%Y-%m-%d %H:%M:%S") }} UTC{% else %}<span class="muted">—</span>{% endif %}</dd>
+    <dt>Account</dt><dd>{% if m.enabled %}<span class="badge badge-ok">enabled</span>{% else %}<span class="badge badge-danger">disabled</span>{% endif %}</dd>
+  </dl>
+</section>
+
+<details class="disclosure" {% if m.status != WindowsStatus::Joined %}open{% endif %}>
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>Verify on the machine<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body muted small">
+    <p>After the restart, log on as <code>{{ netbios }}\&lt;user&gt;</code> and run in PowerShell: <code>nltest /sc_verify:{{ domain }}</code> (secure channel), <code>gpupdate /force</code> then <code>gpresult /r</code> (GPOs linked to <code>{{ m.ou }}</code>), <code>w32tm /query /source</code> (a DC). Linux access policy does not apply to Windows machines; use Group Policy. See <a href="/help/windows#troubleshooting">troubleshooting</a> if the join fails.</p>
+  </div>
+</details>
+{% endblock %}

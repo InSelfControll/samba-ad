@@ -30,6 +30,7 @@ pub fn service_env(a: &Answers) -> String {
          ADCTL_ANSIBLE_CMD={ansible}\n\
          ADCTL_BACKUP_CMD={sbin}/samba-dc-backup\n\
          ADCTL_BACKUP_DIR={data}/backup\n\
+         ADCTL_BACKUP_ENV={samba_etc}/backup.env\n\
          ADCTL_ASKPASS={askpass}\n\
          ADCTL_GIT_EMAIL=adctl@{fqdn}\n\
          RUST_LOG=info\n\
@@ -47,6 +48,7 @@ pub fn service_env(a: &Answers) -> String {
         ansible = layout::ansible_wrapper().display(),
         sbin = layout::SBIN,
         data = a.data_root.display(),
+        samba_etc = layout::SAMBA_ETC,
         askpass = layout::askpass().display(),
         fqdn = a.dc_fqdn(),
     )
@@ -177,6 +179,7 @@ mod tests {
         assert!(e.contains("ADCTL_DCS=samba-dc\n"));
         assert!(e.contains("ADCTL_ASKPASS=/opt/adctl/bin/askpass-file\n"));
         assert!(e.contains("ADCTL_BACKUP_DIR=/srv/samba-dc/backup\n"));
+        assert!(e.contains("ADCTL_BACKUP_ENV=/etc/samba-dc/backup.env\n"));
         assert!(!e.to_ascii_lowercase().contains("password"));
         let u = unit();
         assert!(u.contains("ExecStart=/usr/local/sbin/adctl serve\n"));

@@ -35,6 +35,8 @@ pub struct DcVars {
     pub dc_backup_gpg_recipient: String,
     pub dc_backup_offhost_target: String,
     pub dc_backup_keep_local: u32,
+    pub dc_backup_ssh_key: String,
+    pub dc_backup_ssh_opts: String,
     pub dc_role: String,
     pub dc_join_server: String,
 }
@@ -65,6 +67,24 @@ impl DcVars {
             dc_backup_gpg_recipient: a.backup_gpg_recipient.clone(),
             dc_backup_offhost_target: a.backup_offhost_target.clone(),
             dc_backup_keep_local: a.backup_keep_local,
+            // the off-host copy uses adctl's own SSH key and its pinned known_hosts
+            // (Backups page -> Test connection pins the target's host key)
+            dc_backup_ssh_key: if a.backup_offhost_target.is_empty() {
+                "/etc/samba-dc/backup_ed25519".into()
+            } else {
+                crate::layout::state()
+                    .join("ssh/id_ed25519")
+                    .display()
+                    .to_string()
+            },
+            dc_backup_ssh_opts: if a.backup_offhost_target.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "-o UserKnownHostsFile={} -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ConnectTimeout=15",
+                    crate::layout::state().join("ssh/known_hosts").display()
+                )
+            },
             dc_role: if join { "join" } else { "provision" }.into(),
             dc_join_server: a.join_server.clone().unwrap_or_default(),
         }
@@ -199,7 +219,7 @@ mod tests {
             "DC_IMAGE=localhost/samba-ad-dc@sha256:0123\nJOIN_SERVER=dc1.ad.example.com\n"
         ));
         let b = render("backup.env", &v).unwrap();
-        assert!(b.contains("DATA_ROOT=/srv/samba-dc\nGPG_RECIPIENT=\nGNUPGHOME=/etc/samba-dc/gnupg\nOFFHOST_TARGET=\nOFFHOST_SSH_KEY=/etc/samba-dc/backup_ed25519\nKEEP_LOCAL=7\n"));
+        assert!(b.contains("DATA_ROOT=/srv/samba-dc\nGPG_RECIPIENT=\nGNUPGHOME=/etc/samba-dc/gnupg\nOFFHOST_TARGET=\nOFFHOST_SSH_KEY=/etc/samba-dc/backup_ed25519\nOFFHOST_SSH_OPTS=\"\"\nKEEP_LOCAL=7\n"));
         let t = render("samba-dc-backup.timer", &v).unwrap();
         assert!(t.contains("OnCalendar=*-*-* 02:17:00\n"));
     }

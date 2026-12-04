@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod autopilot;
+pub mod backups;
 pub mod dcs;
 pub mod groups;
 pub mod jobs;
@@ -14,6 +15,7 @@ pub mod policy;
 pub mod servers;
 pub mod users;
 pub mod widgets;
+pub mod windows;
 
 use std::sync::Arc;
 
@@ -32,6 +34,7 @@ pub enum Refresh {
     Users,
     Groups,
     Hosts,
+    Windows,
 }
 
 /// Which screen started a job (to show its output in place).
@@ -75,6 +78,16 @@ pub enum Msg {
         result: Result<JobSummary, Error>,
     },
     Audit(Result<Vec<AuditEntry>, Error>),
+    Windows(Result<WindowsOverview, Error>),
+    WindowsCreated(Box<Result<WindowsCreated, Error>>),
+    /// (file name, script text) of a one-time download.
+    WindowsScript(Result<(String, String), Error>),
+    Backups(Box<Result<BackupSettings, Error>>),
+    KeyGenerated(Box<Result<KeyGenerated, Error>>),
+    /// (suggested file name, armored private key)
+    KeyDownloaded(Result<(String, Vec<u8>), Error>),
+    KeyImported(Result<KeyImported, Error>),
+    ConnectionTest(Result<TestConnectionResult, Error>),
     Mutated {
         what: String,
         result: Result<Ok, Error>,
@@ -164,6 +177,8 @@ pub struct App {
     pub policy: policy::PolicyState,
     pub servers: servers::ServersState,
     pub dcs: dcs::DcsState,
+    pub windows: windows::WindowsState,
+    pub backups: backups::BackupsState,
     pub jobs: jobs::JobsState,
     pub audit: audit::AuditState,
     pub autopilot: Option<autopilot::Autopilot>,
@@ -205,6 +220,8 @@ impl App {
             policy: Default::default(),
             servers: Default::default(),
             dcs: Default::default(),
+            windows: Default::default(),
+            backups: Default::default(),
             jobs: Default::default(),
             audit: Default::default(),
             autopilot,
@@ -313,6 +330,14 @@ impl App {
             Msg::JobStreamEnded { id, error } => self.on_job_stream_ended(&id, error),
             Msg::JobStarted { origin, result } => self.on_job_started(origin, result),
             Msg::Audit(res) => self.on_audit(res),
+            Msg::Windows(res) => self.on_windows(res),
+            Msg::WindowsCreated(res) => self.on_windows_created(*res),
+            Msg::WindowsScript(res) => self.on_windows_script(res),
+            Msg::Backups(res) => self.on_backups(*res),
+            Msg::KeyGenerated(res) => self.on_key_generated(*res),
+            Msg::KeyDownloaded(res) => self.on_key_downloaded(res),
+            Msg::KeyImported(res) => self.on_key_imported(res),
+            Msg::ConnectionTest(res) => self.on_connection_test(res),
             Msg::Mutated {
                 what,
                 result,
@@ -343,6 +368,7 @@ impl App {
                     Refresh::Users => self.load_users(),
                     Refresh::Groups => self.load_groups(),
                     Refresh::Hosts => self.load_hosts(),
+                    Refresh::Windows => self.load_windows(),
                 }
             }
         }
@@ -371,6 +397,8 @@ impl App {
         self.policy = Default::default();
         self.servers = Default::default();
         self.dcs = Default::default();
+        self.windows = Default::default();
+        self.backups = Default::default();
         self.jobs = Default::default();
         self.audit = Default::default();
     }
@@ -414,10 +442,16 @@ impl App {
                 if self.servers.onboardings.is_none() {
                     self.load_onboardings();
                 }
+                if self.windows.overview.is_none() && !self.windows.loading {
+                    self.load_windows();
+                }
             }
             Tab::Dcs => {
                 if self.dcs.overview.is_none() && !self.dcs.loading {
                     self.load_dcs();
+                }
+                if self.backups.settings.is_none() && !self.backups.loading {
+                    self.load_backups();
                 }
             }
             Tab::Jobs => {
