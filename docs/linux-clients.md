@@ -16,7 +16,7 @@ Playbook `ansible/playbooks/linux-clients.yml` runs, in order:
    directories with access and default ACLs, never recursive.
 
 Tested on Rocky Linux 9 (SSSD 2.9), Debian 13 (SSSD 2.10), Ubuntu 20.04
-(SSSD 2.2) and openSUSE Leap 15.6 (__SUSE__). A second run
+(SSSD 2.2) and openSUSE Leap 15.6 (SSSD 2.10, `pam-config`, AppArmor enforcing). A second run
 produces `changed=0` (test B09).
 
 ## Login access policy: decision
@@ -122,7 +122,7 @@ With the settings above, for a host that **can reach a DC**:
 
 | What | Bound | Measured after the change |
 |---|---|---|
-| A **new session** (SSH, console) | reflects AD **at that login**; if the same user logged in to the host less than `pam_id_timeout` (5 s) before, by the next login after those 5 s | lab: 0.3–0.7 s, 88 trials on Rocky 9 and Debian 13, with and without an open session; pilot: __PILOT_AFTER__ |
+| A **new session** (SSH, console) | reflects AD **at that login**; if the same user logged in to the host less than `pam_id_timeout` (5 s) before, by the next login after those 5 s | lab: 0.3–0.7 s, 88 trials on Rocky 9 and Debian 13, with and without an open session; pilot (Rocky 9 SSSD 2.9.9, Ubuntu 20.04 SSSD 2.2.3): **0–1 s in all 80 trials** (10 add + 10 remove per host, idle and with an open session), against 6–302 s before |
 | Lookups without a login (`id user`, sudo's group check, `ls -l`) | ≤ `sssd_revocation_window` (300 s) | lab (window 60 s): B06 |
 | Change made **through adctl** | on every reachable DC before adctl answers (it runs `samba-tool drs replicate` to each DC and reports the result per DC) | smoke test: dc2 has the change when the request returns |
 | Change made with other tools | + AD replication: normally ≤ 6 s, worst case the 5-minute schedule, unbounded while a DC is unreachable or replication is broken | 0.5–5.4 s (80 changes) |
@@ -184,7 +184,7 @@ SSSD on both clients, log in at once; 10 iterations, 20 logins each):
 | after | **4.9–5.2 s** | 0.3–0.4 s | 0.3–3.7 s | 0 of 20 |
 
 Pilot (real VMs, `samba-dc` stopped on adpilot-dc1, SSSD restarted on the
-client, login at once): __PILOT_FAILOVER__.
+client, login at once): 3 iterations, **6 of 6 logins succeeded**, Rocky 9 4.7–5.0 s, Ubuntu 20.04 0.2–6.7 s (`tests/results/vm-pilot-failover-after-20261204.log`).
 
 Not changed, and still slow while the first name server is down: everything
 else on the host that resolves names through glibc, including the SSH
@@ -312,6 +312,19 @@ Lab note: `adposix` writes to dc1; a client whose SSSD is bound to dc2 sees a
 disable/enable only after DRS replication (seconds). B11 waits for dc2 before
 testing (`wait_uac`). Two unrelated-looking results during development (an
 enabled user shown as disabled, a disabled user logging in) were this lag.
+
+<a name="sudo-on-suse"></a>
+## sudo on openSUSE/SLES
+
+openSUSE's stock `/etc/sudoers` has `Defaults targetpw` (sudo asks for the
+**root** password) and `ALL ALL=(ALL) ALL` (anyone may run anything with it).
+Measured on Leap 15.6 before the fix: a member of `linux-admins-production`
+got `sudo: a password is required` with her own password, and `sudo -S` with
+the AD password ended in `PAM authentication error`, because sudo was
+authenticating root. The `access_policy` role comments both lines out on the
+SUSE family (`visudo -cf` validated), so the group rules work with the user's
+own password and no rule outside the policy remains. root's own line and the
+break-glass drop-in stay.
 
 <a name="re-joining"></a>
 ## Re-joining a host

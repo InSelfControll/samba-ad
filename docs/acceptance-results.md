@@ -68,27 +68,41 @@ were removed afterwards; logs: `tests/results/adctl-*.log`.
 
 ## Open issues before production
 
-1. **SSSD membership propagation timing.** Removal latency varied 0–109 s with
-   `entry_cache_timeout = 60`. Once, a re-granted membership was missing from
-   new SSH sessions for > 10 min (NSS showed it) until SSSD restarted. That
-   caused the B05 re-run failure. It didn't reproduce on a deliberate retry.
-   Investigate on pilot VMs (SSSD debug level 6, memcache, PAC) before you
-   commit to a revocation window.
+1. ~~**SSSD membership propagation timing.**~~ **Resolved 2026-12-04**: root
+   causes were `pac_lifetime` (first login after a change served from the
+   previous login's PAC), `pam_initgroups_scheme = no_session` (no refresh
+   while the user has a session; 281–302 s measured on the pilot) and AD
+   replication lag for clients bound to the other DC. One variable
+   `sssd_revocation_window` now derives every cache timeout; adctl pushes its
+   changes to all DCs and offers **Revoke now**. New sessions follow a change
+   in 0–1 s on both pilot VMs (80 trials) and 0.3–0.7 s in the lab (88); bound
+   documented in [linux-clients.md](linux-clients.md#revocation). B06 asserts
+   it. Still true by design: open sessions keep their groups; offline hosts
+   keep cached credentials.
 2. ~~**Windows (W01)** not executed.~~ Done on the VM pilot (2026-12-03/04):
-   join, RSAT, GPO applied via either DC after the SYSVOL state-dir fix.
-3. **SELinux enforcing** hosts not covered (the lab host and client containers
-   have no SELinux). Re-run A02/A07 on an enforcing DC host and B02–B05 on an
-   enforcing RHEL VM.
+   join, RSAT, GPO applied via either DC after the SYSVOL state-dir fix;
+   2026-12-04 also joined over WinRM (remote mode).
+3. **SELinux enforcing** hosts: covered on the pilot for a client
+   (adpilot-rocky, B02–B05, revocation and failover measurements) and the DC
+   hosts (Rocky 9.9 enforcing). A02/A07 were not repeated on an enforcing DC
+   host specifically.
 4. **`samba_dc_podman` role** is linted and syntax-checked and its parts are
    exercised (Quadlet template under systemd, provision/backup/sync scripts),
    but the role wasn't run end to end. It would have installed packages and
-   units on the lab host.
-5. **Real network:** macvlan on two physical hosts, OPNsense conditional
-   forwarding, firewall scans ([network-and-firewall.md](network-and-firewall.md))
-   are untested; the lab used one host and an internal network.
-6. **Kubernetes** manifests are not deployed to a cluster.
-7. `tests/acceptance.sh` B06 threshold (window + 30 s) may be too tight until
-   issue 1 is understood.
+   units on the lab host. (`adctl install` covers the same ground and has run
+   on the pilot DCs repeatedly.)
+5. **Real network:** two physical DC hosts, OPNsense conditional forwarding
+   and firewall scans ([network-and-firewall.md](network-and-firewall.md))
+   are untested; the pilot runs two DC VMs on one host.
+6. **Kubernetes** manifests: see [kubernetes.md](kubernetes.md).
+7. ~~`tests/acceptance.sh` B06 threshold~~ now derived from
+   `sssd_revocation_window` (see 1); C03 logs in immediately after the SSSD
+   restart with a 20 s limit (lab 20/20 and pilot 6/6 passed).
+8. **macOS**: built, never run on a Mac ([macos-clients.md](macos-clients.md)).
+9. **WinRM remote mode**: HTTPS/NTLM path verified on the pilot; HTTP-5985
+   (message encryption) and Kerberos authentication to the machine were not
+   exercised against a real Windows host.
+10. **`adctl install` seeds no break-glass vault** (pilot created one by hand).
 
 ## Final combined run (2026-12-03, redesign + login messages, binaries rebuilt from HEAD)
 
@@ -238,3 +252,26 @@ Phase D is now tested; phase A gains NixOS as a third tested Linux client
 family. Open: Windows against the K8s-hosted domain, a container registry and
 off-cluster backup copies for production, sops-nix/agenix for the NixOS join
 secret.
+
+## Revocation bound, DC failover, Revoke now, WinRM, contacts, host OU, openSUSE, macOS (2026-12-04, evening)
+
+Full evidence: [vm-pilot-2026-12-04-revocation-winrm-suse.md](../tests/results/vm-pilot-2026-12-04-revocation-winrm-suse.md).
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | clean |
+| `cargo test` | core 42 (new: host variable set/clear/`host: {}`, contact names, OU paths with the Organization character set, macOS detection), server 35 (new: replication messages, WinRM address/user/fingerprint rules, helper never offers Basic and pins HTTPS, request Debug hides the password, macOS/`nc` probes), adctl 32, gui 14 |
+| `ansible-lint roles playbooks` | clean (production profile); new role `macos_client`, playbook `revoke-now.yml` |
+| `ansible/roles/macos_client/tests/run.sh` | 46 passed (stubbed macOS tools; **not** a macOS test) |
+| `admin/tests/smoke.sh` (`tests/results/smoke-20261204-revoke-winrm.log`) | **461 passed, 0 failed** |
+| `cargo test -p adctl-gui --test live -- --ignored` | passed |
+| `admin/tests/ui-shots.js` | __UISHOTS__ |
+| `tests/acceptance.sh all` (B06 and C03 stricter) | __ACCEPT__ |
+| Lab failover (`tests/failover-measure.sh`, 10 iterations, 20 logins, SSSD restarted with one DC down, immediate login) | before 0 failures but 29.8–31.8 s with DC1 down on Rocky; after **0 failures, 4.9–5.2 s** |
+| Lab revocation (`tests/revocation-measure.sh`, window 60 s) | after: 0.3–0.7 s, 88 trials, idle and with an open session |
+| Pilot revocation (`tests/vm-pilot/revoke_measure.sh`) | before 6–302 s; after **0–1 s in 80 trials** on Rocky 9 and Ubuntu 20.04 |
+| Pilot failover (`samba-dc` stopped on dc1, SSSD restarted, immediate login) | **6/6 OK**, ≤ 6.7 s |
+| Pilot DC upgrade (`adctl install` re-run with the new binary, dc1 + `--join` dc2) | binary + ansible tree + `pypsrp` updated, service restarted, `dc-health ready`, `drs showrepl` `[ALL GOOD]` |
+| WinRM remote join of `adpilot-win10b` (unjoined and renamed first) | **PASS**: pinned HTTPS, rename → restart → join → restart, `nltest` ok, GPO `Pilot-Test-Banner` applied, machine left joined |
+| openSUSE Leap 15.6 client onboarded through the web app | **PASS** after 4 role fixes (compat NSS, home umask, `Defaults targetpw`/`ALL ALL` sudoers, `/etc/sssd` 0750 root:sssd); uid/gid, allowed/denied logins, sudo, homes, ACLs, AppArmor enforcing with 0 denials; idempotent run: __SUSE4__ |
+| macOS | built, unit-tested with stubs, **unverified** |

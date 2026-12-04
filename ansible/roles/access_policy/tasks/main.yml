@@ -9,6 +9,24 @@
             + effective_policy.directories | map(attribute='acl') | flatten | map(attribute='group') | list) | unique }}"
   changed_when: false
 
+# openSUSE/SLES ship /etc/sudoers with `Defaults targetpw` (sudo asks for the
+# ROOT password) and `ALL ALL=(ALL) ALL` (every user may run everything with
+# it). Both contradict "sudo rules come from access_policy only": with
+# targetpw the group rules below would ask for root's password instead of the
+# user's, and the ALL rule is a second mechanism. Comment both out
+# (docs/linux-clients.md#sudo-on-suse). The break-glass rule and root's own
+# line stay.
+- name: SUSE default sudoers (targetpw, ALL ALL=(ALL) ALL) do not override the policy
+  ansible.builtin.replace:
+    path: /etc/sudoers
+    regexp: "{{ item }}"
+    replace: '# disabled by Ansible (access_policy): \\1'
+    validate: visudo -cf %s
+  loop:
+    - '^(Defaults\s+targetpw.*)$'
+    - '^(ALL\s+ALL\s*=\s*\(ALL\)\s+ALL.*)$'
+  when: ansible_facts.os_family == 'Suse'
+
 - name: Sudo rules derived from access_policy (validated with visudo)
   ansible.builtin.template:
     src: sudoers.j2

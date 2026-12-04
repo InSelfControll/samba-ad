@@ -43,6 +43,7 @@ sssd_default_shell: /bin/bash
 # are only fallbacks for when detection has not run.
 sssd_conf_mode: "0600"
 sssd_dir_mode: "0700"
+sssd_conf_group: root
 
 # ---- login messages (docs/linux-clients.md#login-messages) -----------------
 # Inventory sets `login_messages` (group_vars/all/login_messages.yml); missing

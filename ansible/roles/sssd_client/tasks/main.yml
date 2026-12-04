@@ -63,14 +63,20 @@
 - name: SSSD file/dir modes follow the unit's own g+r chmod behaviour
   ansible.builtin.set_fact:
     sssd_conf_mode: "{{ '0640' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0600' }}"
-    sssd_dir_mode: "{{ '0740' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0700' }}"
+    # openSUSE's unit also does `chown -R root:sssd /etc/sssd`; writing root:root
+    # would flip the group on every run
+    sssd_conf_group: "{{ 'sssd' if (_sssd_unit.stdout is search('chown.*root:sssd.*/etc/sssd')) else 'root' }}"
+    # openSUSE's unit additionally does `chmod g+x /etc/sssd` (sssd reads its
+    # config as user sssd there): the directory then has to be 0750, or the
+    # mode flips on every run
+    sssd_dir_mode: "{{ '0750' if (_sssd_unit.stdout is search('chmod.*g\\+x /etc/sssd')) else ('0740' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0700') }}"
 
 - name: Ensure /etc/sssd and conf.d exist with the mode this host's SSSD keeps
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     owner: root
-    group: root
+    group: "{{ sssd_conf_group }}"
     mode: "{{ sssd_dir_mode }}"
   loop: [/etc/sssd, /etc/sssd/conf.d]
 
@@ -169,7 +175,7 @@
     src: sssd.conf.j2
     dest: /etc/sssd/sssd.conf
     owner: root
-    group: root
+    group: "{{ sssd_conf_group }}"
     mode: "{{ sssd_conf_mode }}"
     validate: "{{ 'sssctl config-check -c %s -s /etc/sssd/conf.d' if _sssctl_has_c.rc == 0 else omit }}"
   notify: Restart sssd
