@@ -1,0 +1,6 @@
+secrets/
+tmp/
+logs/
+seeds/*.iso
+known_hosts
+images/

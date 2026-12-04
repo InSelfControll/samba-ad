@@ -3,7 +3,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: samba-ad
 nameSuffix: -dc1
-resources: [../base/dc-statefulset.yaml]
+resources: [../dc-template]
 images:
   - name: DC_IMAGE
     newName: registry.example.com/infra/samba-ad-dc
@@ -13,7 +13,7 @@ patches:
     patch: |-
       - {op: replace, path: /spec/selector/matchLabels/samba-ad~1dc, value: dc1}
       - {op: replace, path: /spec/template/metadata/labels/samba-ad~1dc, value: dc1}
-      - {op: replace, path: /spec/template/metadata/annotations/k8s.v1.cni.cncf.io~1networks, value: '[{"name":"samba-lan","interface":"lan0","ips":["192.0.2.10/24"]}]'}
+      - {op: replace, path: /spec/template/metadata/annotations/v1.multus-cni.io~1default-network, value: samba-ad/samba-lan-dc1}
       - {op: replace, path: /spec/template/spec/hostname, value: dc1}
       - {op: replace, path: /spec/template/spec/dnsConfig/nameservers, value: [192.0.2.10, 192.0.2.11]}
       - {op: replace, path: /spec/template/spec/hostAliases, value: [{ip: 192.0.2.10, hostnames: [dc1.ad.example.com, dc1]}]}

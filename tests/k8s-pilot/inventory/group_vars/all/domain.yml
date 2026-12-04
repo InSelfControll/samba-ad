@@ -1,0 +1,12 @@
+ad_realm: ADK8S.INTERNAL
+ad_domain: adk8s.internal
+ad_netbios: ADK8S
+ad_base_dn: "DC=adk8s,DC=internal"
+ad_join_user: svc-linux-join
+ad_computer_ou: "OU=Linux,OU=Computers"
+sssd_offline_credentials_days: 1
+sssd_dyndns_update: true
+breakglass_user: breakglass
+# secrets live outside Git (tests/k8s-pilot/secrets, git-ignored)
+ad_join_password: "{{ lookup('ansible.builtin.file', inventory_dir ~ '/../secrets/join_password') }}"
+breakglass_password_hash: "{{ lookup('ansible.builtin.file', inventory_dir ~ '/../secrets/breakglass_hash') }}"

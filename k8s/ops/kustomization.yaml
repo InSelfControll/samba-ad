@@ -1,0 +1,4 @@
+# In-cluster operations for the DC pods: apply after both DCs are Ready.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [rbac.yaml, sysvol-sync.yaml, backup.yaml]

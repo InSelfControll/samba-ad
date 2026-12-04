@@ -1,0 +1,5 @@
+# Template for ONE DC identity; consumed by the per-DC overlays (../dc1, ../dc2).
+# Not applied on its own.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [dc-statefulset.yaml]

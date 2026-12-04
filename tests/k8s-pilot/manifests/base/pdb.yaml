@@ -1,0 +1,11 @@
+# Voluntary disruptions (drains) may take down at most one DC at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: samba-dc
+  namespace: samba-ad
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: samba-dc

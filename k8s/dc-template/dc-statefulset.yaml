@@ -21,13 +21,17 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: samba-dc, samba-ad/dc: DCNAME}
       annotations:
-        k8s.v1.cni.cncf.io/networks: '[{"name":"samba-lan","interface":"lan0","ips":["DC_IP/24"]}]'
+        # The DC's macvlan LAN attachment REPLACES the cluster pod network:
+        # one interface (eth0), one address = the DC's LAN IP. With a secondary
+        # attachment Samba would also bind and register the changing pod IP in AD DNS.
+        v1.multus-cni.io/default-network: samba-ad/samba-lan-DCNAME
     spec:
       hostname: DCNAME
       enableServiceLinks: false
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 90
       # Resolve via the DCs' own LAN IPs, not cluster DNS (no dependency on CoreDNS).
+      # Own address first: a DC must find its own records even when the peer is down.
       dnsPolicy: None
       dnsConfig:
         nameservers: [DC_IP, PEER_DC_IP]

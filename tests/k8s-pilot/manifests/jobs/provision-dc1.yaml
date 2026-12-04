@@ -1,0 +1,70 @@
+# One-shot creation of the FIRST DC's data on its PVC. Run once, before the
+# dc1 StatefulSet. The entrypoint refuses if the PVC already holds a domain.
+#
+#   kubectl -n samba-ad create secret generic samba-admin-password \
+#       --from-file=samba_admin_password=/dev/stdin    # type it, Ctrl-D; never a manifest
+#   kubectl apply -f jobs/provision-dc1.yaml && kubectl -n samba-ad wait --for=condition=complete job/provision-dc1
+#   kubectl -n samba-ad delete secret samba-admin-password
+#
+# The PVC name is the StatefulSet's claim: data-samba-dc-dc1-0. Create it by
+# applying the dc1 overlay with replicas 0 first, or let this Job create it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-samba-dc-dc1-0
+  namespace: samba-ad
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 10Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-dc1
+  namespace: samba-ad
+spec:
+  backoffLimit: 0            # never retry a half-done provision automatically
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      annotations:
+        v1.multus-cni.io/default-network: samba-ad/samba-lan-dc1
+    spec:
+      restartPolicy: Never
+      hostname: dc1
+      automountServiceAccountToken: false
+      dnsPolicy: None
+      dnsConfig: {nameservers: [10.0.11.1], searches: [adk8s.internal]}
+      hostAliases: [{ip: 10.0.11.9, hostnames: [dc1.adk8s.internal, dc1]}]
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{key: samba-ad/dc-node, operator: In, values: [dc1]}]
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: provision
+          image: localhost/samba-ad-dc@sha256:7329ca383710419b7d41f2f5900415b5610e58fcaae631af060ce69fc9d05e90
+          args: [provision]
+          env:
+            - {name: AD_REALM, value: ADK8S.INTERNAL}
+            - {name: AD_DOMAIN, value: ADK8S}
+            - {name: DC_HOST_IP, value: 10.0.11.9}
+            - {name: DNS_FORWARDERS, value: 10.0.11.1}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsUser: 0
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID, SYS_ADMIN]
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/samba, subPath: state}
+            - {name: data, mountPath: /etc/samba, subPath: etc}
+            - {name: admin-password, mountPath: /run/secrets, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: data-samba-dc-dc1-0}
+        - name: admin-password
+          secret: {secretName: samba-admin-password, defaultMode: 0400}

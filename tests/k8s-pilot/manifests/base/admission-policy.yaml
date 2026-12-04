@@ -1,0 +1,32 @@
+# Enforces "never scale a provisioned DC by replicas": any StatefulSet in the
+# samba-ad namespace (which holds nothing but DCs) is rejected with replicas > 1,
+# on create/update and through the scale subresource (kubectl scale, HPA).
+# ValidatingAdmissionPolicy is GA since Kubernetes 1.30.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: samba-dc-single-replica
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [statefulsets, statefulsets/scale]
+  validations:
+    - expression: "!has(object.spec.replicas) || object.spec.replicas <= 1"
+      message: "a Samba AD DC is one identity: replicas must be 0 or 1. Add capacity with a new independently joined DC (k8s/dc2 + join Job), never by replicas."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: samba-dc-single-replica
+spec:
+  policyName: samba-dc-single-replica
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: samba-ad

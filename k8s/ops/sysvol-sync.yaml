@@ -1,0 +1,102 @@
+# SYSVOL synchronisation between the DC pods (Samba has no DFS-R/FRS).
+# Same rule and logic as podman/sysvol-sync.sh: ONE-WAY from the PDC emulator
+# (where GPOs are edited) to every other DC, then `samba-tool ntacl
+# sysvolreset` + `sysvolcheck` on the peer. The source is found at run time
+# (`samba-tool fsmo show`), so an FSMO transfer needs no change here. A peer
+# whose SYSVOL already has the source's checksum is left untouched.
+#
+# The pod runs on the cluster network as an unprivileged user and talks only
+# to the API server (kubectl exec); it needs no AD credentials.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: samba-sysvol-sync
+  namespace: samba-ad
+data:
+  sysvol-sync.sh: |
+    #!/bin/sh
+    set -eu
+    log() { printf '%s sysvol-sync: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+    X() { p=$1; shift; kubectl -n "$NAMESPACE" exec -i "$p" -c samba -- "$@"; }
+    # the DC name is the netbios name in smb.conf (a StatefulSet pod's hostname is the pod name)
+    whoami_dc='testparm -s --parameter-name="netbios name" 2>/dev/null | tr a-z A-Z'
+    pdc_owner='samba-tool fsmo show 2>/dev/null | awk -F"CN=" "/PdcEmulationMasterRole/{print \$3}" | cut -d, -f1 | tr a-z A-Z'
+    src=""; peers=""
+    for p in $DC_PODS; do
+      me=$(X "$p" sh -c "$whoami_dc" < /dev/null) || { log "WARNING: $p not reachable"; peers="$peers $p"; continue; }
+      pdc=$(X "$p" sh -c "$pdc_owner" < /dev/null)
+      if [ -n "$me" ] && [ "$me" = "$pdc" ]; then src=$p; log "source: $p ($me, PDC emulator)"; else peers="$peers $p"; fi
+    done
+    [ -n "$src" ] || { log "ERROR: no reachable DC pod is the PDC emulator; nothing pushed"; exit 1; }
+    sum=$(X "$src" tar -C /var/lib/samba -cf - sysvol < /dev/null | sha256sum | cut -d' ' -f1)
+    rc=0
+    for p in $peers; do
+      have=$(X "$p" sh -c 'cat /var/lib/samba/.sysvol-sync.sha256 2>/dev/null || true' < /dev/null) || { log "ERROR: peer $p not reachable"; rc=1; continue; }
+      if [ "$have" = "$sum" ]; then log "peer $p: up to date ($sum)"; continue; fi
+      log "push SYSVOL $src -> $p"
+      if X "$src" tar -C /var/lib/samba -cf - sysvol < /dev/null | X "$p" sh -c '
+          set -e; cd /var/lib/samba
+          rm -rf .sysvol.new .sysvol.old; mkdir .sysvol.new
+          tar -C .sysvol.new -xf - --no-same-owner
+          mv sysvol .sysvol.old; mv .sysvol.new/sysvol sysvol
+          rm -rf .sysvol.old .sysvol.new
+          samba-tool ntacl sysvolreset
+          samba-tool ntacl sysvolcheck'
+      then
+        printf '%s\n' "$sum" | X "$p" sh -c 'cat > /var/lib/samba/.sysvol-sync.sha256'
+        log "peer $p: synced, ACLs reset and verified ($sum)"
+      else
+        log "ERROR: peer $p: sync failed"; rc=1
+      fi
+    done
+    exit $rc
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: samba-sysvol-sync
+  namespace: samba-ad
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: samba-dc-ops, samba-ad/op: sysvol-sync}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: samba-dc-ops
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: sync
+              image: KUBECTL_IMAGE
+              command: ["/bin/sh", "/scripts/sysvol-sync.sh"]
+              env:
+                - {name: NAMESPACE, value: samba-ad}
+                - {name: DC_PODS, value: "samba-dc-dc1-0 samba-dc-dc2-0"}
+                - {name: HOME, value: /tmp}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 20m, memory: 32Mi}
+                limits: {memory: 128Mi}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: scripts
+              configMap: {name: samba-sysvol-sync}
+            - name: tmp
+              emptyDir: {}

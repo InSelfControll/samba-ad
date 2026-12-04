@@ -1,0 +1,47 @@
+{
+    "directories": [
+        {
+            "acl": [
+                {
+                    "group": "linux-app-writers",
+                    "perms": "rwx"
+                },
+                {
+                    "group": "linux-app-readers",
+                    "perms": "rx"
+                }
+            ],
+            "default_acl": true,
+            "group": "linux-app-writers",
+            "mode": "2770",
+            "owner": "root",
+            "path": "/srv/app",
+            "source": "production"
+        }
+    ],
+    "login_groups": [
+        "linux-login-all",
+        "linux-login-production"
+    ],
+    "sudo": [
+        {
+            "commands": [
+                "ALL"
+            ],
+            "group": "linux-admins-production",
+            "nopasswd": false,
+            "runas": "ALL",
+            "source": "production"
+        },
+        {
+            "commands": [
+                "/usr/bin/systemctl restart app.service",
+                "/usr/bin/systemctl status app.service"
+            ],
+            "group": "linux-app-writers",
+            "nopasswd": false,
+            "runas": "root",
+            "source": "production"
+        }
+    ]
+}

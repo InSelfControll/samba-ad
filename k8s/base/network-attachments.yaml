@@ -1,0 +1,75 @@
+# One NetworkAttachmentDefinition per DC identity: macvlan on the LAN/VLAN with
+# that DC's fixed address (IPAM "static"). The DC pods use it as their ONLY
+# network (annotation v1.multus-cni.io/default-network), so a DC has exactly one
+# interface and one address — the LAN IP registered in AD DNS — and does not
+# depend on the cluster pod network at all.
+#
+# Requires Multus and the macvlan + static CNI plugins on the DC nodes
+# (docs/kubernetes.md). LAN_PARENT_IFACE = the node interface on the DC LAN.
+# A new DC identity = a new NetworkAttachmentDefinition + overlay + join Job.
+#
+# "mac": fixed per DC (convention here: 02:00 + the IPv4 address in hex). Without
+# it every pod restart gets a random MAC: LAN neighbours keep a stale ARP entry
+# for the DC IP until it expires.
+# "tuning": IPv6 off on the interface. A macvlan interface on a LAN with router
+# advertisements autoconfigures a global IPv6 address, and Samba registers it
+# as the DC's AAAA record (found in the first cluster run). The DCs are
+# addressed by their static IPv4 only; remove this block only together with a
+# static IPv6 plan.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: samba-lan-dc1
+  namespace: samba-ad
+spec:
+  config: |
+    {
+      "cniVersion": "1.0.0",
+      "name": "samba-lan-dc1",
+      "plugins": [
+        {
+          "type": "macvlan",
+          "master": "LAN_PARENT_IFACE",
+          "mode": "bridge",
+          "mac": "02:00:c0:00:02:0a",
+          "ipam": {
+            "type": "static",
+            "addresses": [{ "address": "192.0.2.10/24", "gateway": "192.0.2.1" }],
+            "routes": [{ "dst": "0.0.0.0/0" }]
+          }
+        },
+        {
+          "type": "tuning",
+          "sysctl": { "net.ipv6.conf.IFNAME.disable_ipv6": "1" }
+        }
+      ]
+    }
+---
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: samba-lan-dc2
+  namespace: samba-ad
+spec:
+  config: |
+    {
+      "cniVersion": "1.0.0",
+      "name": "samba-lan-dc2",
+      "plugins": [
+        {
+          "type": "macvlan",
+          "master": "LAN_PARENT_IFACE",
+          "mode": "bridge",
+          "mac": "02:00:c0:00:02:0b",
+          "ipam": {
+            "type": "static",
+            "addresses": [{ "address": "192.0.2.11/24", "gateway": "192.0.2.1" }],
+            "routes": [{ "dst": "0.0.0.0/0" }]
+          }
+        },
+        {
+          "type": "tuning",
+          "sysctl": { "net.ipv6.conf.IFNAME.disable_ipv6": "1" }
+        }
+      ]
+    }

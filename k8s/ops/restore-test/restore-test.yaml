@@ -1,0 +1,67 @@
+# Isolated restore check of a backup bundle (brief: "Test restore in an
+# isolated network"). A throw-away namespace whose NetworkPolicy denies ALL
+# ingress and egress, and a pod on the ordinary cluster network (NOT the DC
+# LAN attachment) with emptyDir volumes. The restored DC can reach neither the
+# production DCs nor the LAN. Driven by tests/k8s-pilot/70-backup-restore.sh /
+# docs/kubernetes.md#restore-test: the operator decrypts the bundle OFF the
+# cluster and streams ad-backup.tar.bz2 into the pod. Delete the namespace
+# afterwards. Requires a CNI that enforces NetworkPolicy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: samba-ad-restore-test
+  labels:
+    pod-security.kubernetes.io/enforce: privileged   # SYS_ADMIN for security.NTACL, as for the DCs
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: samba-ad-restore-test
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: restore-test
+  namespace: samba-ad-restore-test
+  labels: {app.kubernetes.io/name: samba-dc-restore-test}
+spec:
+  restartPolicy: Never
+  hostname: dcr
+  enableServiceLinks: false
+  automountServiceAccountToken: false
+  dnsPolicy: None
+  dnsConfig: {nameservers: [127.0.0.1]}
+  securityContext: {seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: samba
+      image: registry.example.com/infra/samba-ad-dc@sha256:REPLACE_WITH_DIGEST
+      # idle; the restore, the DC start and the checks are run with kubectl exec
+      command: ["/usr/bin/tini", "--", "sleep", "infinity"]
+      env:
+        - {name: BACKUP_FILE, value: /restore/ad-backup.tar.bz2}
+        - {name: NEW_SERVER_NAME, value: DCR}
+        - name: DC_HOST_IP
+          valueFrom: {fieldRef: {fieldPath: status.podIP}}
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsUser: 0
+        capabilities:
+          drop: [ALL]
+          add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP, NET_BIND_SERVICE, SYS_CHROOT, SYS_ADMIN]
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {memory: 1Gi}
+      volumeMounts:
+        - {name: data, mountPath: /var/lib/samba, subPath: state}
+        - {name: data, mountPath: /etc/samba, subPath: etc}
+        - {name: restore, mountPath: /restore}
+  volumes:
+    - name: data
+      emptyDir: {}
+    - name: restore
+      emptyDir: {}

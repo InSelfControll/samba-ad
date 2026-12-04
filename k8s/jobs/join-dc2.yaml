@@ -1,5 +1,5 @@
-# One-shot creation of the ADDITIONAL DC (joins via dc1)'s data on its PVC. Run once, before the
-# dc1 StatefulSet. The entrypoint refuses if the PVC already holds a domain.
+# One-shot creation of the ADDITIONAL DC dc2 (joins via dc1) on its PVC. Run once, before the
+# dc2 StatefulSet (dc1 must be Ready). The entrypoint refuses if the PVC already holds a domain.
 #
 #   kubectl -n samba-ad create secret generic samba-admin-password \
 #       --from-file=samba_admin_password=/dev/stdin    # type it, Ctrl-D; never a manifest
@@ -7,7 +7,7 @@
 #   kubectl -n samba-ad delete secret samba-admin-password
 #
 # The PVC name is the StatefulSet's claim: data-samba-dc-dc2-0. Create it by
-# applying the dc1 overlay with replicas 0 first, or let this Job create it.
+# applying the dc2 overlay with replicas 0 first, or let this Job create it.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -29,7 +29,7 @@ spec:
   template:
     metadata:
       annotations:
-        k8s.v1.cni.cncf.io/networks: '[{"name":"samba-lan","interface":"lan0","ips":["192.0.2.11/24"]}]'
+        v1.multus-cni.io/default-network: samba-ad/samba-lan-dc2
     spec:
       restartPolicy: Never
       hostname: dc2

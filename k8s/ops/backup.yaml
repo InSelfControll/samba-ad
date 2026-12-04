@@ -1,0 +1,124 @@
+# Scheduled AD backup: `samba-tool domain backup offline` inside the running DC
+# container (Samba-supported, lock-consistent; never a copy of the live
+# volume), encrypted INSIDE the DC pod to a PUBLIC key, streamed to the backup
+# volume. The private key is never in the cluster. Bundle layout is the one of
+# podman/dc-backup.sh (ad-backup.tar.bz2 + deployment-info.txt), so
+# docs/backup-restore.md and k8s/ops/restore-test apply unchanged.
+#
+#   gpg --armor --export <backup key> | kubectl -n samba-ad create secret generic \
+#       samba-backup-pubkey --from-file=backup.pub.asc=/dev/stdin
+#
+# The PVC below keeps the encrypted bundles in the cluster; that is NOT an
+# off-site copy. Use a storage class outside the DC nodes for it (encrypted
+# bundles may live on NFS/object storage — unlike DC data) and/or pull the
+# bundles off-cluster (docs/kubernetes.md#backups).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: samba-backup
+  namespace: samba-ad
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: BACKUP_STORAGE_CLASS
+  resources: {requests: {storage: 5Gi}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: samba-backup
+  namespace: samba-ad
+data:
+  backup.sh: |
+    #!/bin/sh
+    set -eu
+    umask 077
+    log() { printf '%s samba-dc-backup: %s\n' "$(date -u +%FT%TZ)" "$*"; }
+    X() { kubectl -n "$NAMESPACE" exec -i "$BACKUP_POD" -c samba -- "$@"; }
+    [ -s /keys/backup.pub.asc ] || { log "ERROR: Secret samba-backup-pubkey has no backup.pub.asc; nothing done"; exit 78; }
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    dc=$(X sh -c 'testparm -s --parameter-name="netbios name" 2>/dev/null | tr A-Z a-z' < /dev/null)
+    out=/backup/samba-dc-$dc-$stamp.tar.gpg
+    G=/tmp/.backup-gnupg S=/var/lib/samba/.backup-staging
+    log "import the public key into a throw-away keyring in $BACKUP_POD"
+    X sh -c "umask 077; rm -rf $G; mkdir $G && gpg --homedir $G --batch --quiet --import" < /keys/backup.pub.asc
+    log "samba-tool domain backup offline on $BACKUP_POD ($dc), encrypting in the DC pod"
+    # stdout of this exec is ONLY the encrypted bundle; everything else goes to stderr
+    X sh -c "
+      set -e; umask 077
+      trap 'rm -rf $S $G' EXIT
+      rm -rf $S; mkdir $S
+      samba-tool domain backup offline --targetdir=$S >&2
+      mv $S/samba-backup-*.tar.bz2 $S/ad-backup.tar.bz2
+      { echo host=$dc; echo created=$stamp; echo platform=kubernetes pod=$BACKUP_POD; samba -V; } > $S/deployment-info.txt
+      fpr=\$(gpg --homedir $G --batch --with-colons --list-keys | awk -F: '/^fpr/{print \$10; exit}')
+      echo \"recipient \$fpr\" >&2
+      tar -C $S -cf - ad-backup.tar.bz2 deployment-info.txt \
+        | gpg --homedir $G --batch --quiet --trust-model always --encrypt --recipient \"\$fpr\"
+    " < /dev/null > "$out.tmp"
+    [ -s "$out.tmp" ] || { log "ERROR: empty bundle"; rm -f "$out.tmp"; exit 1; }
+    head -c 3 "$out.tmp" | grep -q 'BZh\|ustar' && { log "ERROR: bundle is not encrypted"; rm -f "$out.tmp"; exit 1; }
+    mv "$out.tmp" "$out"
+    (cd /backup && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+    log "encrypted bundle $(basename "$out") ($(du -h "$out" | cut -f1))"
+    ls -1t /backup/samba-dc-*.tar.gpg | tail -n +$((KEEP + 1)) | while read -r old; do
+      rm -f "$old" "$old.sha256"; log "pruned $(basename "$old")"
+    done
+    log "done"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: samba-backup
+  namespace: samba-ad
+spec:
+  schedule: "17 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: samba-dc-ops, samba-ad/op: backup}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: samba-dc-ops
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: backup
+              image: KUBECTL_IMAGE
+              command: ["/bin/sh", "/scripts/backup.sh"]
+              env:
+                - {name: NAMESPACE, value: samba-ad}
+                - {name: BACKUP_POD, value: samba-dc-dc1-0}
+                - {name: KEEP, value: "7"}
+                - {name: HOME, value: /tmp}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 20m, memory: 32Mi}
+                limits: {memory: 128Mi}
+              volumeMounts:
+                - {name: scripts, mountPath: /scripts, readOnly: true}
+                - {name: pubkey, mountPath: /keys, readOnly: true}
+                - {name: backup, mountPath: /backup}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: scripts
+              configMap: {name: samba-backup}
+            - name: pubkey
+              secret: {secretName: samba-backup-pubkey, defaultMode: 0444}
+            - name: backup
+              persistentVolumeClaim: {claimName: samba-backup}
+            - name: tmp
+              emptyDir: {}

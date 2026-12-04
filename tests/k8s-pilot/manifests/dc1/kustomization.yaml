@@ -1,0 +1,21 @@
+# DC identity "dc1". Replace placeholders via docs/kubernetes.md before applying.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: samba-ad
+nameSuffix: -dc1
+resources: [../dc-template]
+images:
+  - name: DC_IMAGE
+    newName: localhost/samba-ad-dc
+    digest: sha256:7329ca383710419b7d41f2f5900415b5610e58fcaae631af060ce69fc9d05e90
+patches:
+  - target: {kind: StatefulSet}
+    patch: |-
+      - {op: replace, path: /spec/selector/matchLabels/samba-ad~1dc, value: dc1}
+      - {op: replace, path: /spec/template/metadata/labels/samba-ad~1dc, value: dc1}
+      - {op: replace, path: /spec/template/metadata/annotations/v1.multus-cni.io~1default-network, value: samba-ad/samba-lan-dc1}
+      - {op: replace, path: /spec/template/spec/hostname, value: dc1}
+      - {op: replace, path: /spec/template/spec/dnsConfig/nameservers, value: [10.0.11.9, 10.0.11.254]}
+      - {op: replace, path: /spec/template/spec/hostAliases, value: [{ip: 10.0.11.9, hostnames: [dc1.adk8s.internal, dc1]}]}
+      - {op: replace, path: /spec/template/spec/affinity/nodeAffinity/requiredDuringSchedulingIgnoredDuringExecution/nodeSelectorTerms/0/matchExpressions/0/values, value: [dc1]}
+      - {op: replace, path: /spec/volumeClaimTemplates/0/spec/storageClassName, value: local-path}
