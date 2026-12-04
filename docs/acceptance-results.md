@@ -266,7 +266,7 @@ Full evidence: [vm-pilot-2026-12-04-revocation-winrm-suse.md](../tests/results/v
 | `admin/tests/smoke.sh` (`tests/results/smoke-20261204-revoke-winrm.log`) | **461 passed, 0 failed** |
 | `cargo test -p adctl-gui --test live -- --ignored` | passed |
 | `admin/tests/ui-shots.js` (node 22, Playwright 1.63; new pages: revoke offer on Users and Groups, WinRM card in the HTTPS-new, certificate-changed and HTTP states, help macOS and limits) | **218 screenshots, no overflow, no console errors, no failed requests, all phone targets ≥ 44 px** |
-| `tests/acceptance.sh all` (B06 and C03 stricter) | __ACCEPT__ |
+| `tests/acceptance.sh all` (B06 and C03 stricter) | **26 passed, 0 failed, 1 not run** (W01, lab; `tests/results/20261204T194120Z-all.md`): B06 new session revoked in 0 s (limit 10 s), NSS lookup 1 s (limit 60 s); C03 logins 0.3–4.9 s right after the SSSD restart with either DC down |
 | Lab failover (`tests/failover-measure.sh`, 10 iterations, 20 logins, SSSD restarted with one DC down, immediate login) | before 0 failures but 29.8–31.8 s with DC1 down on Rocky; after **0 failures, 4.9–5.2 s** |
 | Lab revocation (`tests/revocation-measure.sh`, window 60 s) | after: 0.3–0.7 s, 88 trials, idle and with an open session |
 | Pilot revocation (`tests/vm-pilot/revoke_measure.sh`) | before 6–302 s; after **0–1 s in 80 trials** on Rocky 9 and Ubuntu 20.04 |
