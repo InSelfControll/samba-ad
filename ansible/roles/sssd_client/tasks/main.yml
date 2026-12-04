@@ -58,6 +58,7 @@
   register: _sssd_unit
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: SSSD file/dir modes follow the unit's own g+r chmod behaviour
   ansible.builtin.set_fact:
@@ -79,6 +80,7 @@
   ansible.builtin.command: sssd --version
   register: _sssd_version
   changed_when: false
+  check_mode: false
 
 - name: SSSD version as a fact
   ansible.builtin.set_fact:
@@ -94,6 +96,7 @@
   register: _adcli_info
   changed_when: false
   failed_when: false
+  check_mode: false
   when: sssd_ad_servers | length == 0
 
 - name: Effective DC list for ad_server
@@ -312,6 +315,7 @@
   ansible.builtin.command: ssh -V
   register: _ssh_version
   changed_when: false
+  check_mode: false
 
 - name: OpenSSH < 8.7 needs the legacy ChallengeResponseAuthentication name
   ansible.builtin.set_fact:

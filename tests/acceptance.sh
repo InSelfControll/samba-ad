@@ -294,20 +294,40 @@ t_directory_acl() {
 }
 
 t_revocation() {
-  begin B06 "Membership removal takes effect within the documented window"
-  local window; window=$(podman exec client1 sh -c "awk -F' = ' '/^entry_cache_timeout/{print \$2}' /etc/sssd/sssd.conf")
-  ev "entry_cache_timeout=$window s (documented max staleness for NEW sessions)"
+  begin B06 "Membership removal takes effect within the documented bounds"
+  # One knob (sssd_revocation_window) sets every SSSD cache time; the bounds
+  # tested here are the ones docs/linux-clients.md#revocation promises:
+  #   new session:            at the first login after the change (<= pam_id_timeout + login)
+  #   lookup without a login: <= sssd_revocation_window
+  local window pamid
+  window=$(sed -n 's/^sssd_revocation_window: *\([0-9]*\).*/\1/p' "$ROOT/ansible/inventories/lab/group_vars/all/domain.yml")
+  pamid=$(podman exec client1 sh -c "sed -n 's/^pam_id_timeout = //p' /etc/sssd/sssd.conf")
+  ev "sssd_revocation_window=${window:-?} s (inventory), pam_id_timeout=${pamid:-?} s, pac_lifetime=$(podman exec client1 sh -c "sed -n 's/^pac_lifetime = //p' /etc/sssd/sssd.conf") s, pam_initgroups_scheme=$(podman exec client1 sh -c "sed -n 's/^pam_initgroups_scheme = //p' /etc/sssd/sssd.conf")"
+  [[ -n $window && -n $pamid ]] || { fail "revocation settings missing from the inventory or sssd.conf"; return; }
+  local limit=$((pamid + 5))
+  # carol keeps a session open and has just logged in: the worst case for SSSD
+  # (it remembered her groups from that login)
+  r=$(ssh_as client3 carol client1 'cat /srv/app/bob.txt >/dev/null 2>&1 && echo HAS-ACCESS'); ev "before: new session: $r; id: $(podman exec client1 id -nG carol)"
+  ssh_as client3 carol client1 'sleep 120' >/dev/null 2>&1 & local hold=$!
+  sleep $((pamid + 2))
   adposix member remove linux-app-readers carol >/dev/null
-  local t0=$SECONDS r elapsed=-1
-  while (( SECONDS - t0 < window + 120 )); do
+  local t0=$SECONDS r elapsed=-1 first=""
+  while (( SECONDS - t0 < window + 60 )); do
     r=$(ssh_as client3 carol client1 'cat /srv/app/bob.txt >/dev/null 2>&1 && echo STILL || echo REVOKED')
+    [[ -z $first ]] && first=$(echo "$r" | tail -1)
     if [[ $r == *REVOKED* ]]; then elapsed=$((SECONDS - t0)); break; fi
-    sleep 5
+    sleep 2
   done
-  ev "last response: $(echo "$r" | tail -2 | tr '\n' ' ')"
-  ev "carol lost read access after ${elapsed}s (new SSH session)"
+  ev "first login after the removal: $first; carol lost read access in new sessions after ${elapsed}s (limit ${limit}s, while she has a session open)"
+  local t1=$SECONDS nss=-1
+  while (( SECONDS - t0 < window + 30 )); do
+    if ! podman exec client1 id -nG carol | grep -qw linux-app-readers; then nss=$((SECONDS - t0)); break; fi
+    sleep 2
+  done
+  ev "id carol (lookup without a login) stopped showing the group after ${nss}s (limit ${window}s)"
+  kill $hold 2>/dev/null; podman exec client3 pkill -f 'sleep 120' 2>/dev/null
   adposix member add linux-app-readers carol >/dev/null
-  (( elapsed >= 0 && elapsed <= window + 30 )) && pass "revoked in ${elapsed}s <= ${window}s + 30s login slack" || fail
+  (( elapsed >= 0 && elapsed <= limit && nss >= 0 && nss <= window )) && pass "new session revoked in ${elapsed}s <= ${limit}s; NSS lookup in ${nss}s <= ${window}s" || fail
 }
 
 t_disabled_online() {
@@ -507,18 +527,26 @@ t_sysvol() {
 }
 
 t_dc_failover() {
-  begin C03 "Authentication works with either DC unavailable"
-  local ok=1 r
+  begin C03 "Authentication works with either DC unavailable, immediately after an SSSD restart"
+  # Strict form: no settle time. SSSD is restarted with an emptied cache while
+  # one DC is down and the logins start at once; each must succeed, within
+  # 20 s. Targets are addressed by IP so the time is the target's SSSD, not
+  # the DNS resolver of the machine the test connects from.
+  local ok=1 r t0 dt
+  declare -A ip=([client1]=10.89.250.21 [client2]=10.89.250.22)
   for down in dc1 dc2; do
     dc_stop $down
     for c in client1 client2; do podman exec $c sh -c 'sss_cache -E; systemctl restart sssd' >/dev/null 2>&1; done
-    sleep 8
-    r=$(ssh_as client3 alice client1 'echo LOGIN-OK; klist 2>/dev/null | grep -i "krbtgt" | head -1'); ev "$down down: alice@client1: $(echo $r)"
-    [[ $r == *LOGIN-OK* ]] || ok=0
-    r=$(ssh_as client3 bob client2 'echo LOGIN-OK'); ev "$down down: bob@client2: $r"
-    [[ $r == *LOGIN-OK* ]] || ok=0
+    for pair in alice:client1 bob:client2; do
+      t0=$(date +%s.%N)
+      r=$(ssh_as client3 ${pair%%:*} ${ip[${pair##*:}]} 'echo LOGIN-OK')
+      dt=$(printf '%.1f' "$(echo "$(date +%s.%N) - $t0" | bc)")
+      ev "$down down, sssd just restarted: ${pair%%:*}@${pair##*:}: $(echo $r | tail -c 60) in ${dt}s"
+      [[ $r == *LOGIN-OK* ]] && (( $(echo "$dt <= 20" | bc) )) || ok=0
+    done
+    r=$(ssh_as client3 alice client1 'klist 2>/dev/null | grep -i "krbtgt" | head -1'); ev "$down down: alice@client1 (by name) ticket: $(echo $r)"
     ev "$down down: container state: $(podman inspect -f '{{.State.Status}}' $down 2>&1 || echo removed)"
-    r=$(ssh_as client3 erin client1 'echo LOGIN-OK'); ev "$down down: erin still denied: ${r:-denied}"
+    r=$(ssh_as client3 erin ${ip[client1]} 'echo LOGIN-OK'); ev "$down down: erin still denied: ${r:-denied}"
     [[ $r != *LOGIN-OK* ]] || ok=0
     dc_start $down
     podman exec $down sh -c 'for i in $(seq 1 40); do dc-health >/dev/null 2>&1 && exit 0; sleep 3; done; exit 1' || ok=0

@@ -15,7 +15,8 @@ Playbook `ansible/playbooks/linux-clients.yml` runs, in order:
 4. **`access_policy`**: sudoers (validated with `visudo -cf`) and managed
    directories with access and default ACLs, never recursive.
 
-Tested on Rocky Linux 9 (SSSD 2.9) and Debian 13 (SSSD 2.10). A second run
+Tested on Rocky Linux 9 (SSSD 2.9), Debian 13 (SSSD 2.10), Ubuntu 20.04
+(SSSD 2.2) and openSUSE Leap 15.6 (__SUSE__). A second run
 produces `changed=0` (test B09).
 
 ## Login access policy: decision
@@ -61,27 +62,138 @@ so SELinux labels are correct. On Debian it's `pam_mkhomedir`.
 <a name="revocation"></a>
 ## Cache, revocation and offline behaviour
 
-| Setting | Production default | Effect |
-|---|---|---|
-| `entry_cache_timeout` | 300 s | max age of cached user/group data before an online refresh |
-| `refresh_expired_interval` | 225 s | background refresh |
-| `cache_credentials` | true | allows offline password logins |
-| `offline_credentials_expiration` | 1 day | how long after the last **online** login cached passwords still work |
-| `offline_failed_login_attempts` / `_delay` | 3 / 5 min | brute-force limit while offline |
-| `krb5_store_password_if_offline` | false | don't keep plaintext passwords for later kinit |
+### One variable: `sssd_revocation_window`
 
-**Membership removal** (AD) is designed to take effect for **new sessions**
-within `entry_cache_timeout` (≤ 5 min in production). SSSD also refreshes group
-membership during login while online. Lab measurements with a 60 s timeout
-**varied**: 0 s, 6 s and 109 s for removal (109 s exceeds the 90 s test
-threshold). In one unexplained case a **re-added** membership showed in
-`id carol` but **not** in new SSH sessions for over 10 minutes, until SSSD was
-restarted. It did not reproduce on a deliberate retry (re-grant visible
-immediately). ⚠ **Open issue:** measure both directions on the pilot hosts
-before you set a revocation SLA. Suspects: SSSD's memory cache vs.
-PAC-based initgroups at login. **Existing sessions keep the supplementary groups they logged in with**
-until logout. To cut access immediately: remove membership, then on the host
+`sssd_revocation_window` (seconds; **300** by default, 60 in the lab) is the
+longest time a host that can reach a DC may keep answering from cached
+identity data after AD changed. Every SSSD cache time is derived from it in
+`roles/sssd_client/defaults/main.yml`; do not set them one by one. The old
+name `sssd_entry_cache_timeout` is still honoured as the window when the new
+variable is not set.
+
+| `sssd.conf` | Derived value | at 300 s | at 60 s | Why |
+|---|---|---|---|---|
+| `entry_cache_timeout` | window / 2 | 150 | 30 | a cached user/group entry is at most this old |
+| `[nss] memcache_timeout` | window / 2 | 150 | 30 | the in-memory copy in each process may add this much; together ≤ window |
+| `refresh_expired_interval` | ¾ of `entry_cache_timeout` | 112 | 22 | background refresh before entries expire |
+| `[pam] pam_id_timeout` | min(5, window / 4) | 5 | 5 | one login's PAM phases share one lookup |
+| `[pac] pac_lifetime` | = `pam_id_timeout` | 5 | 5 | **root cause 1**, below |
+| `[pam] pam_initgroups_scheme` | `always` (SSSD ≥ 2.5.1) | | | **root cause 2**, below |
+
+Unchanged: `cache_credentials = true`, `offline_credentials_expiration` 1 day,
+`offline_failed_login_attempts`/`_delay` 3 / 5 min,
+`krb5_store_password_if_offline = false`.
+
+### What was wrong (investigated with SSSD debug logs on the pilot VMs)
+
+The earlier measurements (0–1 s usually, 109 s, 255 s, once > 10 min) had
+three separate causes. None of them was the entry cache.
+
+1. **`pac_lifetime` (default 300 s).** When a user authenticates, SSSD's AD
+   provider stores the PAC of the Kerberos ticket. For the next 300 s it
+   answers the group lookup of a login **from that stored PAC without asking
+   a DC**. In the debug log the initgroups request of the first login after a
+   removal shows the removed group's SID and no LDAP search at all. Result:
+   the **first new session after a revocation still had the old groups** if
+   the user had logged in during the previous five minutes; the login after
+   that was correct. Measured on both pilot VMs before the fix: 6–7 s in
+   every one of 40 trials (the first login was always stale, the next one
+   outside `pam_id_timeout` was right).
+2. **`pam_initgroups_scheme = no_session`** (default since SSSD 2.5.1). While
+   the user **still has a session** on the host, a login does not refresh the
+   groups online at all; new sessions get the cached groups until the cache
+   entry expires. Measured on adpilot-rocky (SSSD 2.9.9) with one session of
+   the user open: **281 s and 288 s** until a new session lost the group (the
+   255 s of the first pilot run). Ubuntu 20.04 (SSSD 2.2.3) predates the
+   option: 7–10 s there.
+3. **AD replication.** A client bound to the other DC sees a change only after
+   that DC has it. Measured dc1 → dc2 on the pilot: 0.5–5.4 s in 80
+   membership changes (Samba checks for changes to announce every 5 s). The
+   scheduled fallback is every 5 minutes. A DC that was down or whose
+   replication is broken answers with old data for as long as that lasts;
+   nothing in `sssd.conf` can fix that. This is the most likely explanation
+   of the "> 10 min" case in the lab: it happened right after the tests that
+   stop and recreate DCs, and it ended when SSSD restarted (and reconnected).
+   It could not be reproduced afterwards.
+
+### The bound (SLA)
+
+With the settings above, for a host that **can reach a DC**:
+
+| What | Bound | Measured after the change |
+|---|---|---|
+| A **new session** (SSH, console) | reflects AD **at that login**; if the same user logged in to the host less than `pam_id_timeout` (5 s) before, by the next login after those 5 s | lab: 0.3–0.7 s, 88 trials on Rocky 9 and Debian 13, with and without an open session; pilot: __PILOT_AFTER__ |
+| Lookups without a login (`id user`, sudo's group check, `ls -l`) | ≤ `sssd_revocation_window` (300 s) | lab (window 60 s): B06 |
+| Change made **through adctl** | on every reachable DC before adctl answers (it runs `samba-tool drs replicate` to each DC and reports the result per DC) | smoke test: dc2 has the change when the request returns |
+| Change made with other tools | + AD replication: normally ≤ 6 s, worst case the 5-minute schedule, unbounded while a DC is unreachable or replication is broken | 0.5–5.4 s (80 changes) |
+| A session that is **already open** | keeps the groups it started with until it ends | by design (kernel credentials) |
+| A host that reaches **no** DC | not until it reconnects; cached password logins for `offline_credentials_expiration` (1 day) | B08 |
+
+So the promise is: **new sessions follow a revocation immediately; nothing a
+host has cached is older than `sssd_revocation_window`; open sessions and
+offline hosts are not covered.** For those two, and to not wait for the
+window at all, use **Revoke now** in adctl (Users → Revoke now): it
+replicates to every DC, runs `sss_cache -u <user>` (and `-g <group>`) on every
+Linux host through the inventory's connection, and optionally ends the user's
+sessions (`loginctl terminate-user`, then `pkill`); it reports each host and
+fails visibly when one is unreachable. By hand on one host:
 `sss_cache -u <user>` and `loginctl terminate-user <user>`.
+
+The cost of the shorter caches: each host asks a DC once per login for the
+user's groups (one LDAP search) and refreshes its cached entries about every
+two minutes instead of every four.
+
+Measurement scripts and raw logs: `tests/revocation-measure.sh` (lab),
+`tests/vm-pilot/revoke_measure.sh` (pilot), `tests/results/*revocation*`,
+summary in `tests/results/vm-pilot-2026-12-04-revocation-winrm-suse.md`.
+
+<a name="failover"></a>
+### DC failover
+
+A login right after SSSD (re)starts while one DC is down took about 30 s on
+Rocky 9 and once failed with `pam_sss … 4 (System error)` (test C03).
+Investigated in the lab with debug logs:
+
+- SSSD resolved the dead DC, failed to connect, then lost another 3 s on an
+  AAAA lookup for it.
+- Its Kerberos helpers (`ldap_child` for the machine ticket, `krb5_child` for
+  the user) call libkrb5, which resolves through **glibc**. The DCs are the
+  name servers, the dead one is listed first, and glibc waits 5 s per attempt.
+  A plain `kinit -k` took **34 s** in that state. SSSD kills a helper after
+  6–8 s (`Communication with KDC timed out`), marks the **working** DC as
+  failed and goes offline; a login in that window gets `System error` or runs
+  on cached credentials.
+
+Settings now installed by `sssd_client`:
+
+| Setting | Value | Purpose |
+|---|---|---|
+| `ad_server` | every DC by name, then `_srv_` | fixed order instead of one DNS answer. `sssd_ad_servers` in the inventory, or (default) the DCs listed in DNS when the playbook runs (`adcli info`), sorted. Put the DC adctl writes to first. |
+| `lookup_family_order` | `ipv4_only` | no AAAA lookups for dead DCs (`sssd_lookup_family_order` for IPv6 sites) |
+| `dns_resolver_server_timeout` / `_op_timeout` / `dns_resolver_timeout` | 1000 ms / 3 s / 6 s | one dead name server costs 1 s inside SSSD |
+| `ldap_network_timeout` | 3 s | TCP connect to a dead DC |
+| `krb5_auth_timeout` | 15 s | a slow Kerberos helper is a slow login, not a failed one |
+| `RES_OPTIONS=timeout:1 attempts:2` for `sssd.service` (systemd drop-in `10-ad-resolver.conf`) | | the glibc resolver **of SSSD's processes only** waits 1 s per attempt. `/etc/resolv.conf` is not touched. `sssd_resolver_options: ""` removes the drop-in. |
+
+Measured (`tests/failover-measure.sh`: stop one DC, empty the cache, restart
+SSSD on both clients, log in at once; 10 iterations, 20 logins each):
+
+| | DC1 down, Rocky 9 | DC1 down, Debian 13 | DC2 down | Failed logins |
+|---|---|---|---|---|
+| before | 29.8–31.8 s | 0.3–0.4 s | 0.3–6.5 s | 0 of 20 |
+| after | **4.9–5.2 s** | 0.3–0.4 s | 0.3–3.7 s | 0 of 20 |
+
+Pilot (real VMs, `samba-dc` stopped on adpilot-dc1, SSSD restarted on the
+client, login at once): __PILOT_FAILOVER__.
+
+Not changed, and still slow while the first name server is down: everything
+else on the host that resolves names through glibc, including the SSH
+*client* that looks up the server's name (about 5 s per lookup with the
+default `resolv.conf` options). That is host DNS configuration; the roles do
+not touch it. `options timeout:1 attempts:2 rotate` in `resolv.conf` is the
+usual remedy.
+
+### Disabled accounts and offline hosts
 
 **Disabled accounts**, measured in test B08:
 - Online: denied immediately (Kerberos rejects the account), with the configured

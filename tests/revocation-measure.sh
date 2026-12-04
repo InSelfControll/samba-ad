@@ -38,10 +38,10 @@ T=$(mktemp -d /tmp/revmeasure.XXXXXX)
 for dir in remove add; do
   for t in $(seq 1 "$N"); do
     if [[ $dir == add ]]; then adposix member remove $G $U >/dev/null; pre=0; else adposix member add $G $U >/dev/null; pre=1; fi
-    for c in client1 client2; do poll $c $pre "$(date +%s.%N)" "$T/pre.$c" & done; wait
+    P=(); for c in client1 client2; do poll $c $pre "$(date +%s.%N)" "$T/pre.$c" & P+=($!); done; wait "${P[@]}"
     sleep $(( RANDOM % 8 + 7 ))
     adposix member $dir $G $U >/dev/null; t0=$(date +%s.%N); want=0; [[ $dir == add ]] && want=1
-    for c in client1 client2; do poll $c $want "$t0" "$T/r.$c" & done; wait
+    P=(); for c in client1 client2; do poll $c $want "$t0" "$T/r.$c" & P+=($!); done; wait "${P[@]}"
     echo "$dir trial $t  client1 $(cat "$T/r.client1") s  client2 $(cat "$T/r.client2") s"
   done
 done

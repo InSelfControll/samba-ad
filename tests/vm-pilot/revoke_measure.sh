@@ -39,10 +39,10 @@ for dir in remove add; do
   for t in $(seq 1 "$TRIALS"); do
     # opposite state first, visible everywhere before the timed change
     if [[ $dir == add ]]; then member remove; pre=0; else member add; pre=1; fi
-    for h in "${HOSTS[@]}"; do poll "$h" $pre "$(date +%s)" "$OUT/pre.$h" & done; wait
+    P=(); for h in "${HOSTS[@]}"; do poll "$h" $pre "$(date +%s)" "$OUT/pre.$h" & P+=($!); done; wait "${P[@]}"
     sleep $(( RANDOM % 12 + 6 ))
     member $dir; T0=$(date +%s); want=0; [[ $dir == add ]] && want=1
-    for h in "${HOSTS[@]}"; do poll "$h" $want "$T0" "$OUT/r.$h" & done; wait
+    P=(); for h in "${HOSTS[@]}"; do poll "$h" $want "$T0" "$OUT/r.$h" & P+=($!); done; wait "${P[@]}"
     for h in "${HOSTS[@]}"; do echo "$dir trial $t $h $(cat "$OUT/r.$h") s (pre-state settled in $(cat "$OUT/pre.$h") s)"; done
   done
 done
