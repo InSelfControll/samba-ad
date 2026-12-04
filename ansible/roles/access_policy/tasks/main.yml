@@ -20,7 +20,7 @@
   ansible.builtin.replace:
     path: /etc/sudoers
     regexp: "{{ item }}"
-    replace: '# disabled by Ansible (access_policy): \\1'
+    replace: '# disabled by Ansible (access_policy): \1'
     validate: visudo -cf %s
   loop:
     - '^(Defaults\s+targetpw.*)$'
