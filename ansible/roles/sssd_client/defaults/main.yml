@@ -1,3 +1,22 @@
+# ---- login access provider (docs/linux-clients.md#access-provider) ---------
+# "ad" (default): access_provider = ad; the login groups of the access policy
+# become an ad_access_filter of nested-membership clauses, and SSSD also checks
+# the account state (disabled, accountExpires) in the PAM account phase - so a
+# disabled user is refused with an SSH *key* too, not only with a password.
+# "simple": access_provider = simple + simple_allow_groups (the previous
+# behaviour; group names, no account-state check for key logins).
+sssd_access_provider: ad
+# The filter lives in its own conf.d snippet, written by the helper below from
+# the group DNs it resolves in AD (machine credentials, ldapsearch -Y GSSAPI).
+sssd_access_filter_file: /etc/sssd/conf.d/50-ad-access-filter.conf
+sssd_access_filter_tool: /usr/local/sbin/ad-access-filter
+# A group that is moved to another OU or renamed changes its DN, which would
+# lock its members out until the filter is regenerated. adctl re-applies the
+# policy at once for such moves; this timer covers changes made with other
+# tools: every interval it re-resolves the DNs and restarts SSSD only when one
+# changed. systemd time span; "" disables the timer.
+sssd_access_filter_refresh: 1h
+
 # ---- revocation window (docs/linux-clients.md#revocation) -------------------
 # ONE knob: the longest time (seconds) a host may keep using cached identity
 # data (group membership, account attributes) after AD changed, while it can

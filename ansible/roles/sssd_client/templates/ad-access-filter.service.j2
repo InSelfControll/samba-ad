@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+# Re-resolves the DNs of the access policy's login groups in AD and rewrites
+# {{ sssd_access_filter_file }} when one changed (a group moved to another OU or
+# renamed), then restarts SSSD. Fail-closed: on a lookup failure the current
+# filter stays as it is. docs/linux-clients.md#access-provider
+[Unit]
+Description=Refresh SSSD ad_access_filter from the AD login groups
+After=network-online.target sssd.service
+ConditionPathExists={{ sssd_access_filter_file }}
+ConditionPathExists=/etc/krb5.keytab
+
+[Service]
+Type=oneshot
+ExecStart={{ ansible_facts.python.executable }} {{ sssd_access_filter_tool }} refresh --path {{ sssd_access_filter_file }} --restart

@@ -8,6 +8,12 @@
     fail_msg: "no access_policy login_groups apply to {{ inventory_hostname }} — every AD login would be denied"
     quiet: true
 
+- name: sssd_access_provider is ad or simple
+  ansible.builtin.assert:
+    that: sssd_access_provider in ['ad', 'simple']
+    fail_msg: "sssd_access_provider must be 'ad' or 'simple', not {{ sssd_access_provider | to_json }}"
+    quiet: true
+
 # ---- login messages (docs/linux-clients.md#login-messages) -----------------
 - name: Effective login messages (inventory login_messages over role defaults)
   ansible.builtin.set_fact:
@@ -112,6 +118,35 @@
          ((_adcli_info.stdout | default('') | regex_findall('(?m)^domain-controllers = (.*)$') | first | default('')).split()
           | map('lower') | unique | sort | list) }}
 
+# ---- access provider (docs/linux-clients.md#access-provider) -----------------
+# The helper resolves the login groups' DNs in AD as the machine account and
+# renders ad_access_filter; it is also what ad-access-filter.timer runs later.
+- name: Install the ad_access_filter helper
+  ansible.builtin.copy:
+    src: ad-access-filter.py
+    dest: "{{ sssd_access_filter_tool }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+# Fail here, before sssd.conf changes, when a login group is missing in AD or
+# is a distribution list. Machine keytab only; nothing secret in argv.
+- name: Resolve the login groups to DNs in AD (access_provider = ad)
+  ansible.builtin.command:
+    argv: "{{ [ansible_facts.python.executable, sssd_access_filter_tool, 'resolve',
+              '--domain', ad_domain, '--realm', ad_realm, '--base', ad_base_dn]
+              + (sssd_ad_servers_effective | map('regex_replace', '^', '--server=') | list)
+              + effective_policy.login_groups }}"
+  register: _login_group_dns
+  changed_when: false
+  check_mode: false
+  when: sssd_access_provider == 'ad'
+
+- name: Login group DNs for this host
+  ansible.builtin.debug:
+    msg: "{{ (_login_group_dns.stdout | from_json).groups | dict2items | map(attribute='value.dn') | list }}"
+  when: sssd_access_provider == 'ad'
+
 - name: Timeouts derived from sssd_revocation_window are sane
   ansible.builtin.assert:
     that:
@@ -170,6 +205,13 @@
   changed_when: false
   failed_when: false
 
+- name: No ad_access_filter snippet with the simple provider
+  ansible.builtin.file:
+    path: "{{ sssd_access_filter_file }}"
+    state: absent
+  when: sssd_access_provider != 'ad'
+  notify: Restart sssd
+
 - name: SSSD configuration (pre-validated with sssctl where supported)
   ansible.builtin.template:
     src: sssd.conf.j2
@@ -184,6 +226,70 @@
   ansible.builtin.command: sssctl config-check
   changed_when: false
   when: _sssctl_has_c.rc != 0
+
+# The snippet holds `ad_access_filter`; the helper writes it only when the
+# content differs (same group DNs -> no change, so a second run is changed=0)
+# and validates main file + conf.d with sssctl first where that is possible.
+- name: ad_access_filter from the login groups' DNs (access_provider = ad)
+  ansible.builtin.command:
+    argv: "{{ [ansible_facts.python.executable, sssd_access_filter_tool, 'write',
+              '--path', sssd_access_filter_file, '--mode', sssd_conf_mode, '--group', sssd_conf_group,
+              '--domain', ad_domain, '--realm', ad_realm, '--base', ad_base_dn]
+              + (sssd_ad_servers_effective | map('regex_replace', '^', '--server=') | list)
+              + (['--check'] if ansible_check_mode else [])
+              + effective_policy.login_groups }}"
+  register: _access_filter
+  changed_when: _access_filter.stdout_lines[-1] == 'changed'
+  check_mode: false
+  when: sssd_access_provider == 'ad'
+  notify: Restart sssd
+
+- name: The installed sssd.conf + conf.d still validate (older sssctl without -c)
+  ansible.builtin.command: sssctl config-check
+  changed_when: false
+  when: sssd_access_provider == 'ad' and _sssctl_has_c.rc != 0
+
+# Between policy runs: a moved/renamed login group gets its new DN into the
+# filter within sssd_access_filter_refresh (adctl re-applies at once for the
+# moves it makes). The timer only restarts SSSD when a DN changed.
+- name: ad-access-filter refresh service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [ad-access-filter.service, ad-access-filter.timer]
+  when: sssd_access_provider == 'ad' and sssd_access_filter_refresh | length > 0
+  notify: Reload systemd units
+
+- name: Flush handlers so the timer units are known before they are enabled
+  ansible.builtin.meta: flush_handlers
+
+- name: ad-access-filter.timer enabled
+  ansible.builtin.systemd_service:
+    name: ad-access-filter.timer
+    enabled: true
+    state: started
+  when: sssd_access_provider == 'ad' and sssd_access_filter_refresh | length > 0
+
+- name: ad-access-filter.timer absent when not wanted
+  ansible.builtin.systemd_service:
+    name: ad-access-filter.timer
+    enabled: false
+    state: stopped
+  when: not (sssd_access_provider == 'ad' and sssd_access_filter_refresh | length > 0)
+  failed_when: false
+  register: _timer_off
+  changed_when: _timer_off.changed | default(false)
+
+- name: ad-access-filter unit files absent when not wanted
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop: [ad-access-filter.service, ad-access-filter.timer]
+  when: not (sssd_access_provider == 'ad' and sssd_access_filter_refresh | length > 0)
+  notify: Reload systemd units
 
 - name: RHEL-family PAM/NSS via authselect (custom sssd profile + mkhomedir)
   when: ansible_facts.os_family == 'RedHat'

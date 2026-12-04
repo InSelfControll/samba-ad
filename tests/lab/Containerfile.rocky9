@@ -3,8 +3,10 @@
 FROM quay.io/rockylinux/rockylinux:9
 RUN dnf -y install systemd openssh-server openssh-clients python3 sudo \
       sssd sssd-ad sssd-tools adcli krb5-workstation oddjob oddjob-mkhomedir \
-      authselect samba-common-tools samba-client acl policycoreutils procps-ng bind-utils && \
+      authselect samba-common-tools samba-client acl policycoreutils procps-ng bind-utils \
+      openldap-clients cyrus-sasl-gssapi && \
     dnf clean all && dnf makecache && systemctl enable sshd && \
+    mkdir -p /etc/ssh/sshd_config.d && printf '# Lab-only: the tests fire many failing logins from one origin in a row.\nPerSourcePenalties no\n' > /etc/ssh/sshd_config.d/10-lab-no-penalties.conf && \
     rm -f /etc/ssh/ssh_host_* && systemctl mask systemd-resolved.service 2>/dev/null; true
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

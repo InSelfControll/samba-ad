@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 # Identity: AD RFC2307 attributes (uidNumber/gidNumber/unixHomeDirectory/loginShell).
-# Login access: access_provider = simple, groups from Ansible access_policy.
+# Login access: access_provider = {{ sssd_access_provider }}, groups from Ansible access_policy.
 [sssd]
 services = nss, pam
 domains = {{ ad_domain }}
@@ -40,12 +40,27 @@ use_fully_qualified_names = false
 default_shell = {{ sssd_default_shell }}
 fallback_homedir = /home/%u
 
-# Login policy: ONE mechanism — the simple access provider.
+# Login policy: ONE mechanism, the access_policy login groups
+# (docs/linux-clients.md#access-provider).
+{% if sssd_access_provider == 'ad' %}
+# access_provider = ad: the PAM account phase checks the account state
+# (userAccountControl ACCOUNTDISABLE, accountExpires) - also for SSH key
+# logins, which never reach the KDC - and ad_access_filter. The filter is the
+# nested membership of the login groups; it is kept in
+# {{ sssd_access_filter_file }} (written by {{ sssd_access_filter_tool }}
+# from the group DNs resolved in AD, so a moved or renamed group is followed).
+access_provider = ad
+# Never let an unset filter mean "everyone": the snippet must define it.
+# Login groups: {{ effective_policy.login_groups | join(', ') }}
+{% else %}
+# access_provider = simple: group names only; a disabled account is refused
+# by the KDC at password login but NOT by the account phase for key logins.
 access_provider = simple
 simple_allow_groups = {{ effective_policy.login_groups | join(', ') }}
-# GPO-based access control is only evaluated by access_provider = ad; set
-# explicitly so a future switch to the ad provider cannot silently start
-# enforcing Windows logon-rights GPOs on Linux.
+{% endif %}
+# Windows logon-rights GPOs are never evaluated on Linux (and a failing GPO
+# fetch would otherwise deny every login): the access policy is the only
+# source of login authorization, with either provider.
 ad_gpo_access_control = disabled
 
 # Cache & revocation (docs/linux-clients.md#revocation)

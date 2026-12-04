@@ -32,9 +32,35 @@ check() { if "$@"; then return 0; else return 1; fi; }
 setup_ssh_origin() { # container
   podman exec "$1" sh -c 'mkdir -p /root/pw && chmod 700 /root/pw
     printf "#!/bin/sh\ncat \"\$PWFILE\"\n" > /usr/local/bin/askpass-file && chmod 755 /usr/local/bin/askpass-file'
-  for u in alice bob carol dave erin; do
+  for u in alice bob carol dave erin gina hank; do
     podman cp "$STATE/user_$u" "$1:/root/pw/$u" && podman exec "$1" chmod 600 "/root/pw/$u"
   done
+}
+
+# One SSH key pair for the key-login tests (B13/B14): generated on client1,
+# copied to client3 (the two origins), authorized for dave/erin/gina/hank on
+# client2 and client3. alice is left out so B03 still sees her home created
+# on first login.
+setup_test_keys() {
+  podman exec client1 sh -c 'mkdir -p /root/keys && chmod 700 /root/keys && { [ -f /root/keys/testkey ] || ssh-keygen -q -t ed25519 -N "" -f /root/keys/testkey; }'
+  podman exec client1 tar -C /root -cf - keys | podman exec -i client3 tar -C /root -xf -
+  local pub; pub=$(podman exec client1 cat /root/keys/testkey.pub)
+  for c in client2 client3; do
+    for u in dave erin gina hank; do
+      podman exec "$c" sh -c "getent passwd $u >/dev/null && mkdir -p /home/$u/.ssh && printf '%s\n' '$pub' > /home/$u/.ssh/authorized_keys \
+        && chown -R $u:linux-users /home/$u && chmod 700 /home/$u /home/$u/.ssh && chmod 600 /home/$u/.ssh/authorized_keys" >/dev/null 2>&1
+    done
+  done
+}
+
+# ssh_key ORIGIN USER TARGET CMD... — public-key login only (no password, no
+# KDC involved): the account state can only be enforced by SSSD's account phase.
+ssh_key() {
+  local origin=$1 user=$2 target=$3; shift 3
+  local host=$target; [[ $target == *.* ]] || host=$target.$DOMAIN
+  podman exec "$origin" sh -c "ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i /root/keys/testkey -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no \
+      -o KbdInteractiveAuthentication=no -o GSSAPIAuthentication=no -o BatchMode=yes -o ConnectTimeout=10 $user@$host '$*'" 2>&1
 }
 
 # ssh_as ORIGIN USER TARGET CMD... — password via SSH_ASKPASS from a 0600 file;
@@ -425,6 +451,61 @@ t_login_messages() {
   (( ok )) && pass "configured text shown on Rocky 9 and Debian 13; absent for erin; dave re-enabled" || fail
 }
 
+t_key_login_states() {
+  begin B13 "Account state is enforced for SSH KEY logins too: disabled, expired and unauthorized users are refused without a password (access_provider = ad)"
+  local ok=1 r uac0
+  for c in client2 client3; do ev "$c: $(podman exec $c grep -E '^access_provider' /etc/sssd/sssd.conf) ($(podman exec $c sssd --version | sed 's/^/sssd /')); filter groups: $(podman exec $c sed -n 's/^# login_groups: //p' /etc/sssd/conf.d/50-ad-access-filter.conf 2>/dev/null)"; done
+  ev "with access_provider = simple a disabled user's KEY login succeeded (only the KDC, i.e. password auth, checked the account): the reason for the ad provider"
+  # dave: in linux-login-all, allowed on client3 (Rocky 9) and client2 (Debian 13)
+  r=$(ssh_key client1 dave client3 'echo KEYLOGIN-OK'); ev "Rocky 9  dave enabled, key: $(echo "$r" | tail -1)"; [[ $r == *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_key client3 dave client2 'echo KEYLOGIN-OK'); ev "Debian 13 dave enabled, key: $(echo "$r" | tail -1)"; [[ $r == *KEYLOGIN-OK* ]] || ok=0
+  uac0=$(dc_exec sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=dave)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'")
+  adposix user disable dave >/dev/null
+  local t0=$SECONDS; wait_uac dave $((uac0 | 2)) && ev "dave disabled; dc2 replicated after $((SECONDS - t0))s" || ev "warning: dc2 did not replicate the disable"
+  # the previous lookup of dave is younger than pam_id_timeout (5 s): SSSD may answer that one login from the cache
+  sleep 6
+  r=$(ssh_key client1 dave client3 'echo KEYLOGIN-OK'); ev "Rocky 9  dave DISABLED, key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_key client3 dave client2 'echo KEYLOGIN-OK'); ev "Debian 13 dave DISABLED, key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  ev "server side: $(podman exec client2 journalctl --no-pager -n 30 -o cat 2>/dev/null | grep -E 'pam_sss\(sshd:account\).*dave' | tail -1)"
+  r=$(ssh_kbd client3 dave client2 'echo LOGIN-OK'); ev "Debian 13 dave DISABLED, password: $(echo "$r" | grep -v '^$' | tr '\n' '|' | cut -c1-160)"; [[ $r != *LOGIN-OK* && $r == *disabled* ]] || ok=0
+  adposix user enable dave >/dev/null
+  wait_uac dave "$uac0" || ev "warning: dc2 has not replicated the enable yet"
+  # hank: linux-login-all, accountExpires in the past
+  ev "hank accountExpires: $(dc_exec sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=hank)' accountExpires 2>/dev/null | sed -n 's/^accountExpires: //p'") (2020-01-01)"
+  r=$(ssh_key client1 hank client3 'echo KEYLOGIN-OK'); ev "Rocky 9  hank EXPIRED, key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_key client3 hank client2 'echo KEYLOGIN-OK'); ev "Debian 13 hank EXPIRED, key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_kbd client3 hank client2 'echo LOGIN-OK'); ev "Debian 13 hank EXPIRED, password: $(echo "$r" | grep -v '^$' | tr '\n' '|' | cut -c1-160)"; [[ $r != *LOGIN-OK* ]] || ok=0
+  # erin: enabled, no login group
+  r=$(ssh_key client1 erin client3 'echo KEYLOGIN-OK'); ev "Rocky 9  erin (no login group), key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_key client3 erin client2 'echo KEYLOGIN-OK'); ev "Debian 13 erin (no login group), key: ${r:-denied}"; [[ $r != *KEYLOGIN-OK* ]] || ok=0
+  sleep 6
+  r=$(ssh_key client1 dave client3 'echo KEYLOGIN-OK'); ev "Rocky 9  dave re-enabled, key: $(echo "$r" | tail -1)"; [[ $r == *KEYLOGIN-OK* ]] || ok=0
+  (( ok )) && pass "key logins: disabled/expired/unauthorized refused, enabled allowed, on Rocky 9 and Debian 13" || fail
+}
+
+t_nested_group() {
+  begin B14 "Nested membership grants login: gina is only in linux-login-nested, which is a member of linux-login-all"
+  local ok=1 r
+  local mo chain
+  mo=$(dc_exec ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=gina)' memberOf 2>/dev/null | sed -n 's/^memberOf: //p')
+  ev "AD: gina memberOf $mo"
+  chain=$(dc_exec ldbsearch -H /var/lib/samba/private/sam.ldb '(memberOf:1.2.840.113556.1.4.1941:=CN=linux-login-all,CN=Users,DC=ad,DC=example,DC=com)' sAMAccountName 2>/dev/null | sed -n 's/^sAMAccountName: //p' | sort | tr '\n' ' ')
+  ev "transitive memberOf, LDAP_MATCHING_RULE_IN_CHAIN, of linux-login-all on dc1: $chain"
+  for c in client2 client3; do ev "$c id gina: $(podman exec $c id gina 2>&1 | cut -c1-160)"; done
+  r=$(ssh_as client1 gina client3 'echo LOGIN-OK $(id -un)'); ev "Rocky 9  gina password: $(echo "$r" | tail -1)"; [[ $r == *LOGIN-OK* ]] || ok=0
+  r=$(ssh_key client1 gina client3 'echo KEYLOGIN-OK'); ev "Rocky 9  gina key: $(echo "$r" | tail -1)"; [[ $r == *KEYLOGIN-OK* ]] || ok=0
+  r=$(ssh_as client3 gina client2 'echo LOGIN-OK $(id -un)'); ev "Debian 13 gina password: $(echo "$r" | tail -1)"; [[ $r == *LOGIN-OK* ]] || ok=0
+  r=$(ssh_key client3 gina client2 'echo KEYLOGIN-OK'); ev "Debian 13 gina key: $(echo "$r" | tail -1)"; [[ $r == *KEYLOGIN-OK* ]] || ok=0
+  # removing the nested group from the login group revokes gina at the next login
+  adposix member remove linux-login-all linux-login-nested >/dev/null
+  sleep 6
+  r=$(ssh_as client3 gina client2 'echo LOGIN-OK'); ev "Debian 13 gina after linux-login-nested left linux-login-all: ${r:-denied}"; [[ $r != *LOGIN-OK* ]] || ok=0
+  adposix member add linux-login-all linux-login-nested >/dev/null
+  sleep 6
+  r=$(ssh_as client3 gina client2 'echo LOGIN-OK'); ev "Debian 13 gina after re-nesting: $(echo "$r" | tail -1)"; [[ $r == *LOGIN-OK* ]] || ok=0
+  (( ok )) && pass "nested membership allows password and key logins on both distros; un-nesting revokes" || fail
+}
+
 t_ou_move() {
   begin B12 "Moving a computer account and a user to another OU keeps the Linux client working"
   local ok=1 r base=DC=ad,DC=example,DC=com ou=OU=AcceptMove uid0 uid1
@@ -627,7 +708,7 @@ report "Scope: ${1:-all}"
 
 PHASE=${1:-all}; shift || true
 A=(t_image_pinned t_privileges t_dns_srv t_password_hygiene t_linux_join t_dyndns t_no_reprovision t_container_recreate t_state_dir_selfheal t_windows)
-B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages t_ou_move)
+B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages t_ou_move t_key_login_states t_nested_group)
 C=(t_replication t_sysvol t_dc_failover t_backup_restore t_sysvol_access)
 case $PHASE in
   phaseA) T=("${A[@]}") ;; phaseB) T=("${B[@]}") ;; phaseC) T=("${C[@]}") ;;
@@ -636,6 +717,7 @@ case $PHASE in
   *) echo "usage: $0 phaseA|phaseB|phaseC|all|only t_name..." >&2; exit 2 ;;
 esac
 for c in client1 client3; do setup_ssh_origin $c >/dev/null 2>&1; done
+setup_test_keys >/dev/null 2>&1
 for t in "${T[@]}"; do "$t"; done
 
 report ""

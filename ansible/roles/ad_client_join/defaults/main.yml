@@ -1,6 +1,8 @@
-ad_client_packages_redhat: [sssd, sssd-ad, sssd-tools, adcli, krb5-workstation, oddjob, oddjob-mkhomedir, authselect, acl, bind-utils]
-ad_client_packages_debian: [sssd, sssd-ad, sssd-tools, adcli, krb5-user, libpam-sss, libnss-sss, acl, bind9-dnsutils]   # Debian and Ubuntu
-ad_client_packages_suse: [sssd, sssd-ad, sssd-tools, sssd-krb5, adcli, krb5-client, acl, bind-utils]   # openSUSE / SLES (pam/nss modules ship in sssd)
+# openldap-clients/ldap-utils + the GSSAPI SASL plugin: the sssd_client role resolves the
+# login groups' DNs for ad_access_filter with ldapsearch -Y GSSAPI (docs/linux-clients.md#access-provider).
+ad_client_packages_redhat: [sssd, sssd-ad, sssd-tools, adcli, krb5-workstation, oddjob, oddjob-mkhomedir, authselect, acl, bind-utils, openldap-clients, cyrus-sasl-gssapi]
+ad_client_packages_debian: [sssd, sssd-ad, sssd-tools, adcli, krb5-user, libpam-sss, libnss-sss, acl, bind9-dnsutils, ldap-utils, libsasl2-modules-gssapi-mit]   # Debian and Ubuntu
+ad_client_packages_suse: [sssd, sssd-ad, sssd-tools, sssd-krb5, adcli, krb5-client, acl, bind-utils, openldap2-client, cyrus-sasl-gssapi]   # openSUSE / SLES (pam/nss modules ship in sssd)
 ad_computer_ou: ""
 ad_client_hostname: "{{ inventory_hostname_short }}"
 ad_client_fqdn: "{{ ad_client_hostname }}.{{ ad_domain }}"

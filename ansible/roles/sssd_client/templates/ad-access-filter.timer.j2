@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# Interval: sssd_access_filter_refresh ({{ sssd_access_filter_refresh }}). docs/linux-clients.md#access-provider
+[Unit]
+Description=Periodic refresh of SSSD ad_access_filter group DNs
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec={{ sssd_access_filter_refresh }}
+RandomizedDelaySec=2min
+Unit=ad-access-filter.service
+
+[Install]
+WantedBy=timers.target

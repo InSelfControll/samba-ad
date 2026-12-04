@@ -55,7 +55,7 @@ up() {
   mkdir -p "$STATE"; chmod 700 "$STATE"
   podman network exists $NET || podman network create --internal --disable-dns --subnet $SUBNET $NET >/dev/null
   secret_file admin_password; secret_file join_password; secret_file breakglass_password
-  for u in alice bob carol dave erin; do secret_file "user_$u"; done
+  for u in alice bob carol dave erin gina hank; do secret_file "user_$u"; done
   # hash once: a new salt on every `up` would make Ansible (correctly) change the password
   [[ -s $STATE/breakglass_hash ]] || python3 -c 'import crypt,sys; print(crypt.crypt(open(sys.argv[1]).read().strip(), crypt.mksalt(crypt.METHOD_SHA512)))' \
     "$STATE/breakglass_password" > "$STATE/breakglass_hash" 2>/dev/null
@@ -86,15 +86,26 @@ seed() {
   for g in linux-login-all linux-login-production linux-admins-production linux-app-readers linux-app-writers; do
     $A group ensure $g
   done
-  for u in alice bob carol dave erin; do
+  # nested into linux-login-all (B14: nested membership grants login)
+  $A group ensure linux-login-nested --description "nested into linux-login-all (test)"
+  for u in alice bob carol dave erin gina hank; do
     $A user ensure $u --given "${u^}" --surname Lab --password-stdin < "$STATE/user_$u"
   done
   $A member add linux-login-production alice bob carol
   $A member add linux-admins-production alice
   $A member add linux-app-writers bob
   $A member add linux-app-readers carol
-  $A member add linux-login-all dave
+  $A member add linux-login-all dave hank linux-login-nested
+  $A member add linux-login-nested gina
   # erin: POSIX user with no login group -> must be denied everywhere
+  # hank: in a login group but accountExpires in the past (B13) - 2020-01-01 as FILETIME
+  local hdn hexp
+  hdn=$(podman exec dc1 sh -c "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=hank)' dn accountExpires 2>/dev/null")
+  hexp=$(sed -n 's/^accountExpires: //p' <<<"$hdn")
+  if [[ $hexp != 132223104000000000 ]]; then
+    printf 'dn: %s\nchangetype: modify\nreplace: accountExpires\naccountExpires: 132223104000000000\n' "$(sed -n 's/^dn: //p' <<<"$hdn")" \
+      | podman exec -i dc1 ldbmodify -H /var/lib/samba/private/sam.ldb >/dev/null && echo "changed"
+  fi
   # Delegated join account limited to OU=Linux,OU=Computers
   local py
   py=$(cat <<'PY'
