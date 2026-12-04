@@ -223,3 +223,18 @@ Not done: mail contacts as list members; a WinRM mode; editing GPOs; OU-level
 permissions other than the join delegation; a per-host change of
 `ad_computer_ou` for an existing inventory entry (set at add time or per
 group; an already joined machine is moved on the Organization page).
+
+## Kubernetes (phase D) on a real cluster and the NixOS client booted (2026-12-04)
+
+| Item | Result |
+|---|---|
+| K8s pilot: new domain `ADK8S.INTERNAL` on a two-node k3s v1.37.3 cluster (Rocky 9.9, SELinux enforcing, Multus 4.3.2 macvlan, local-path/xfs) with the repo's `k8s/` manifests | [k8s-pilot-2026-12-04.md](../tests/results/k8s-pilot-2026-12-04.md): `tests/k8s-pilot/60-verify.sh` **37 PASS, 0 FAIL** — both DCs Ready (readiness `dc-health`, no liveness), `[ALL GOOD]` both ways, SRV on the LAN IPs from the controller and from another VLAN, pod deletion / node reboot keep SID + invocationId, re-provision Job refused (exit 66), `replicas>1` denied by a ValidatingAdmissionPolicy, cordon/anti-affinity keep the DCs apart, Rocky client joined with the Ansible roles (login/sudo/deny/disabled message), authentication survives each DC pod being gone, NTP served, 11 capabilities exactly |
+| K8s SYSVOL sync + encrypted backup CronJobs + isolated restore | GPO created on dc1 appears on dc2 after the sync job; backup encrypted in the pod to a public-key Secret; `70-backup-restore.sh` **RESTORE-OK** in a deny-all namespace (same SID, users, GPOs; no TCP to the DCs/gateway/API, control pod reaches the DC) |
+| Manifest bugs fixed by the run | 9 (secondary vs default network, IPv6 AAAA leak, random MAC, static IPAM placement, kustomize layout, digest reference without a registry, Multus on k3s, sysvolcheck after gpo create, backup keyring location) — [kubernetes.md](kubernetes.md#pitfalls-found-on-the-real-cluster-all-fixed-in-k8s) |
+| NixOS client `adnix-client` (NixOS 25.11, native module, joined to `ADPILOT.INTERNAL`) | [nixos-pilot-2026-12-04.md](../tests/results/nixos-pilot-2026-12-04.md): `nixos/pilot/verify.sh` **24 PASS, 0 FAIL** — join via `samba-ad-join.service` into the delegated OU, `id` identical to Rocky/Ubuntu clients, login/deny/disabled message, sudo rules with rewritten paths, ACL inheritance identical to the Ansible host, break-glass with SSSD stopped, idempotent `nixos-rebuild switch`, reboot without the join password |
+| Module bugs fixed by the boot | 8, two of them security-relevant: NixOS' `account sufficient pam_sss.so` **ignored the SSSD access denial** (unauthorized user logged in) and `security.krb5` added a `pam_krb5` login path around SSSD; both closed, plus break-glass independence from SSSD, directories after SSSD, shell fallback, login messages ported — [nixos-client.md](nixos-client.md) |
+
+Phase D is now tested; phase A gains NixOS as a third tested Linux client
+family. Open: Windows against the K8s-hosted domain, a container registry and
+off-cluster backup copies for production, sops-nix/agenix for the NixOS join
+secret.

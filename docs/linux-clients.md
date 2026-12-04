@@ -252,8 +252,11 @@ by editing generated files:
   auth  [default=ignore]                      pam_echo.so file=/etc/security/ad-account-disabled.txt
   auth  requisite                             pam_deny.so
   ```
-- SUSE (`pam-config`) and NixOS: not implemented; the sshd drop-in and
-  `sssd.conf` options apply, the `pam_echo` step does not.
+- **NixOS**: the module adds the same `pam_echo` step and sshd setting through
+  `security.pam.services.sshd.rules` / `services.openssh.settings`
+  ([nixos-client.md](nixos-client.md)); verified on the booted pilot.
+- SUSE (`pam-config`): not implemented; the sshd drop-in and `sssd.conf`
+  options apply, the `pam_echo` step does not.
 
 Escaping: each message must be one line of 1–200 printable characters (asserted;
 `sssd.conf` is an INI file, `pam_echo` prints the file verbatim). `%` is doubled
@@ -341,7 +344,10 @@ To deliberately re-join:
 
 Import `nixos/samba-ad-client.nix` and set `services.sambaAdClient`. It uses
 native options (`services.sssd`, `security.krb5`, `security.pam`,
-`security.sudo.extraRules`, `systemd.tmpfiles`) and the same exported policy
-JSON. FHS sudo command paths are rewritten to `/run/current-system/sw/bin/`.
-Evaluated against nixpkgs 25.11 (`nixos/test/eval.nix`; the system derivation
-instantiates). Not booted.
+`security.sudo.extraRules`, `systemd.services` + `systemd-tmpfiles`) and the
+same exported policy JSON. FHS sudo command paths are rewritten to
+`/run/current-system/sw/bin/`. **Booted and tested** on NixOS 25.11
+(`adnix-client`, joined to the pilot domain next to the Rocky/Ubuntu clients:
+identical `id` output, login/deny/disabled-message, sudo, ACL inheritance,
+break-glass with SSSD stopped, idempotent rebuild, reboot). Details, options
+and the pitfalls fixed in the module: [nixos-client.md](nixos-client.md).

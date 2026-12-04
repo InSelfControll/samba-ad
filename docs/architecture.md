@@ -68,8 +68,8 @@
 
 | Phase | Scope | State |
 |---|---|---|
-| A | single DC, Linux clients, Windows client | Linux: implemented + tested in lab; Windows: procedure written, not run |
+| A | single DC, Linux clients, Windows client | Linux: implemented + tested in lab and on VMs (Rocky 9, Ubuntu 20.04, **NixOS 25.11 via the native module**); Windows: tested on the VM pilot (W01) |
 | B | POSIX identities, group policies | implemented + tested in lab |
 | C | second DC, backup/restore | implemented + tested in lab (single host; production needs two physical hosts) |
-| D | Kubernetes | manifests written and schema-validated; not run on a cluster |
+| D | Kubernetes | implemented + **tested on a real two-node k3s cluster** (new domain, both DCs, SYSVOL sync, encrypted backup, isolated restore, client join/failover): [kubernetes.md](kubernetes.md), [results](../tests/results/k8s-pilot-2026-12-04.md) |
 | E | migration of existing servers | runbook only |

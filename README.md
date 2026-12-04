@@ -22,7 +22,7 @@ get which sudo commands, and which groups own or can access which directories.
 | `podman/quadlet/` | Quadlet templates (single source, rendered by Ansible) |
 | `podman/*.sh` | provisioning wrapper, encrypted backup, SYSVOL sync |
 | `ansible/` | roles `samba_dc_podman`, `ad_client_join`, `sssd_client`, `access_policy`, `local_breakglass`; example + lab inventories; the access-policy data model |
-| `nixos/` | native NixOS client module + evaluation test |
+| `nixos/` | native NixOS client module, evaluation test, booted pilot VM config ([docs/nixos-client.md](docs/nixos-client.md)) |
 | `k8s/` | Kustomize base + one overlay per DC identity + provisioning Jobs |
 | `admin/` | `adctl` installer/operator CLI, `adctl-server` web admin + API, `adctl-core` shared logic |
 | `tests/` | Podman lab, acceptance suite, isolated restore test, results |
@@ -43,6 +43,7 @@ get which sudo commands, and which groups own or can access which directories.
 11. [High availability, replication, SYSVOL](docs/high-availability.md)
 12. [Backup and recovery](docs/backup-restore.md)
 13. [Kubernetes](docs/kubernetes.md)
+14. [NixOS client](docs/nixos-client.md)
 14. [Migration runbook](docs/migration-runbook.md) and [rollback runbook](docs/rollback-runbook.md)
 15. [Acceptance test results](docs/acceptance-results.md)
 16. [Installer: `adctl install`](docs/installer.md) and [web admin](docs/admin-app.md)
@@ -90,8 +91,8 @@ Validation that needs no lab:
 
 ```bash
 (cd ansible && ../.venv/bin/ansible-lint --offline roles/ playbooks/)
-for o in base dc1 dc2; do .venv/bin/python k8s/render.py k8s/$o; done > /tmp/k8s.yaml
-.venv/bin/kubernetes-validate -k 1.33.0 --strict /tmp/k8s.yaml k8s/jobs/*.yaml
+for o in base dc1 dc2 ops; do .venv/bin/python k8s/render.py k8s/$o; done > /tmp/k8s.yaml
+.venv/bin/kubernetes-validate -k 1.33.0 --strict /tmp/k8s.yaml k8s/jobs/*.yaml k8s/ops/restore-test/*.yaml
 podman run --rm -v $PWD/nixos:/src:ro,Z docker.io/nixos/nix nix-instantiate -E \
   '(import /src/test/eval.nix { nixpkgs = builtins.fetchTarball "https://github.com/NixOS/nixpkgs/archive/nixos-25.11.tar.gz"; }).system'
 ```
