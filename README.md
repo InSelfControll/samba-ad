@@ -98,27 +98,29 @@ podman run --rm -v $PWD/nixos:/src:ro,Z docker.io/nixos/nix nix-instantiate -E \
 
 ## Roadmap
 
-Planned, **not started** (nothing in this repository targets these platforms yet):
+**Built, UNVERIFIED on real hardware:**
 
-- **macOS clients** (Ansible role `macos_client`, same `access_policy` data model):
-  - Bind with `dsconfigad` using the AD POSIX attributes instead of generated
-    IDs: `-uid uidNumber -gid gidNumber -ggid gidNumber`, so UID/GID values match
-    Linux (`ldap_id_mapping = false` equivalent).
-  - Login policy: populate the SACL groups `com.apple.access_ssh` and
-    `com.apple.access_loginwindow` from `access_policy.login_groups` (nested AD
-    groups, `dseditgroup`), the macOS counterpart of `simple_allow_groups`.
-  - Sudo: `/etc/sudoers.d/50-ad-access-policy` rendered from the same sudo rules
-    (validated with `visudo -cf`; command paths differ from Linux).
-  - Directories: `chmod +a` inheritable ACL entries (`file_inherit,directory_inherit`)
-    instead of POSIX default ACLs; owner/group/mode as on Linux, never recursive.
-  - Mobile accounts (`-mobile enable -mobileconfirm disable`) for cached offline
-    logins, with the same disabled-account-while-offline caveat as SSSD.
-  - Onboarding: OS detection in `adctl` (Darwin vs Linux) chooses the role and
-    skips Podman/SSSD probes.
-  - Caveat: the Ansible target needs Python; on macOS that means the Xcode
-    Command Line Tools (or a Homebrew/MacPorts Python) on every Mac before the
-    first run.
-  - Login messages: macOS has no SSSD; the SSH text would come from a PAM
-    `pam_echo`-style step or `sshd` configuration and needs its own measurement.
+- **macOS clients** — role `macos_client` (same `access_policy` data model),
+  onboarding detection in `adctl`, in-app help and a verification checklist.
+  **No Mac was available: nothing has run on macOS.** 46 unit checks run the
+  generated scripts against stand-ins for the macOS tools (commands, order,
+  idempotence, no password in any argument). See
+  [docs/macos-clients.md](docs/macos-clients.md) before using it.
+  - Bind with `dsconfigad`, `-uid uidNumber -gid gidNumber -ggid gidNumber` so
+    UID/GID equal the Linux hosts; `-nogroups` (no AD group becomes a local
+    administrator); mobile accounts for offline logins.
+  - Login policy: `access_policy` login groups nested into
+    `com.apple.access_ssh` and `com.apple.access_loginwindow` (`dseditgroup`),
+    local administrators first.
+  - Sudo: `/private/etc/sudoers.d/50-ad-access-policy` from the same template,
+    validated with `visudo -cf`.
+  - Directories: `chmod +a` entries with `file_inherit,directory_inherit`,
+    never recursive.
+  - No Python on the Mac (Ansible `raw` + `script` only).
+  - Not implemented: login messages, `local_breakglass` (the role only
+    requires an existing local administrator).
+
+Planned, **not started**:
+
 - **FreeBSD clients**: possible later (`sssd` from ports, `pam_sss`, `nsswitch.conf`,
   ZFS/UFS NFSv4 ACLs instead of POSIX ACLs); not evaluated.
