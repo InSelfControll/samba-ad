@@ -42,8 +42,9 @@ older bundles still need the key they were encrypted to.
 `[user@]host:/path` is an rsync-over-SSH target. adctl connects with **its own
 SSH key** (shown on the page: add it to the target user's
 `~/.ssh/authorized_keys`, ideally `command="rrsync -wo /path",restrict …` so
-the key can only write into that directory) and pins the target's host key on
-first use (`known_hosts` of adctl; the fingerprint is shown — verify it on the
+the key can only write into that directory — with `rrsync` the path in the
+target is then relative to that directory, so use `user@host:/`) and pins the
+target's host key on first use (`known_hosts` of adctl; the fingerprint is shown — verify it on the
 target). **Test connection** copies an empty marker file the same way the
 backup script will. Leave the field empty for **local only**: bundles stay in
 `<data_root>/backup` and a persistent *Backups are not copied off-host*

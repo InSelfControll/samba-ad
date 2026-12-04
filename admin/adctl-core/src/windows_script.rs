@@ -252,7 +252,8 @@ if ([math]::Abs($offset) -gt 300) {
 if ($env:COMPUTERNAME -ine $ComputerName) {
   Step ("Rename: " + $env:COMPUTERNAME + " -> " + $ComputerName + " (a restart is required before the join)")
   New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-  Copy-Item -Force $PSCommandPath $SavedScript
+  # keep a copy for the continuation after the restart (unless this already is the copy)
+  if ((Resolve-Path $PSCommandPath).Path -ine $SavedScript) { Copy-Item -Force $PSCommandPath $SavedScript }
   # only Administrators and SYSTEM may read the saved copy (it holds the one-time password)
   & icacls $SavedScript /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
   $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $SavedScript + '"'
@@ -264,9 +265,8 @@ if ($env:COMPUTERNAME -ine $ComputerName) {
   Write-Host "again as a local administrator the join continues automatically (RunOnce)." -ForegroundColor Yellow
   Write-Host ("If it does not, run the saved copy: " + $SavedScript) -ForegroundColor Yellow
   if ($NoReboot) { Write-Host "Restart now, then log on again."; exit 0 }
-  Write-Host "Restarting in 10 seconds (Ctrl+C to cancel)..."
-  Start-Sleep -Seconds 10
-  Restart-Computer -Force
+  Write-Host "Restarting in 10 seconds (shutdown /a to cancel)..."
+  & shutdown.exe /r /t 10 /f /c "adctl: applying the new computer name before the domain join"
   exit 0
 }
 
@@ -326,9 +326,9 @@ Write-Host ("  2. Verify:  nltest /sc_verify:" + $Domain + "      gpupdate /forc
 Write-Host ("  3. adctl shows the machine as joined: " + $AdctlUrl + "/servers")
 Write-Host "  4. Delete this script file: it contained the one-time password."
 if ($NoReboot) { Write-Host "Restart the computer to finish."; exit 0 }
-Write-Host "Restarting in 10 seconds (Ctrl+C to cancel)..."
-Start-Sleep -Seconds 10
-Restart-Computer -Force
+Write-Host "Restarting in 10 seconds (shutdown /a to cancel)..."
+# shutdown.exe also works from non-interactive sessions, where Restart-Computer may not
+& shutdown.exe /r /t 10 /f /c "adctl: finishing the domain join"
 "#;
 
 #[cfg(test)]

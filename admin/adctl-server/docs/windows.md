@@ -124,6 +124,16 @@ re-creating a computer* in Troubleshooting).
 **The account disappeared** — a pre-staged account that is not used within 24
 hours is deleted (audit action `windows.expire`). Pre-stage it again.
 
+**RDP logon of a domain user hangs or is logged off after two minutes** — a
+GPO with *Interactive logon: Message* (a logon banner) must be acknowledged
+with a click or Enter before the session starts; an unattended RDP client
+that never sends it is logged off. That is Windows behaviour, not a join
+problem: `nltest /sc_verify` passes and the Security log shows the logon.
+
+**The script printed JOINED but the machine did not restart** — the final
+restart uses `shutdown.exe /r /t 10`; `shutdown /a` cancels it. From an
+elevated interactive PowerShell it always runs; restart by hand otherwise.
+
 **RunOnce did not continue after the rename** — log on as a local
 administrator and run `%ProgramData%\adctl\join-<NAME>.ps1` in an elevated
 PowerShell; the saved copy is readable by Administrators and SYSTEM only and

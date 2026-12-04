@@ -1,8 +1,9 @@
 # Windows administration
 
-> **Not yet executed.** The lab has no Windows host. Run this procedure on the
-> pilot network and record the evidence in `tests/results/windows-<date>.md`.
-> Acceptance item W01 stays open until then.
+> Executed on the VM pilot: join, GPO and RDP in
+> `tests/results/vm-pilot-2026-12-03.md` (manual `Add-Computer`) and
+> `tests/results/vm-pilot-2026-12-04-windows-backups.md` (adctl's pre-staged
+> join script). The container lab has no Windows host.
 
 ## Prerequisites
 
