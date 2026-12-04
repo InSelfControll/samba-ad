@@ -30,6 +30,31 @@ pub struct WindowsState {
     pub saved_to: Option<PathBuf>,
     /// Machine awaiting a confirmed remove/cancel.
     pub confirm: Option<String>,
+    /// "Join over WinRM…" dialog.
+    pub winrm: Option<WinrmDialog>,
+}
+
+/// State of the WinRM remote-join dialog: address → probe → confirm → job.
+#[derive(Default)]
+pub struct WinrmDialog {
+    pub machine: String,
+    pub address: String,
+    pub https: bool,
+    pub username: String,
+    pub password: String,
+    pub probing: bool,
+    pub probe: Option<WinrmProbe>,
+    pub confirmed: bool,
+}
+
+impl Drop for WinrmDialog {
+    fn drop(&mut self) {
+        // best effort: do not leave the password in freed memory
+        // SAFETY: zeroing the bytes keeps the String valid UTF-8
+        unsafe { self.password.as_bytes_mut() }
+            .iter_mut()
+            .for_each(|b| *b = 0);
+    }
 }
 
 fn downloads_dir() -> PathBuf {
@@ -150,6 +175,7 @@ impl App {
         });
         let mut remove: Option<(String, bool)> = None;
         let mut regenerate: Option<String> = None;
+        let mut winrm_open: Option<String> = None;
         if let Some(o) = &self.windows.overview {
             for n in &o.notes {
                 ui.colored_label(WARN, n);
@@ -230,6 +256,15 @@ impl App {
                                     {
                                         regenerate = Some(m.name.clone());
                                     }
+                                    if pending
+                                        && m.pending.is_some()
+                                        && ui
+                                            .button("Join over WinRM…")
+                                            .on_hover_text("adctl runs the join script on the machine itself (WinRM must be enabled there)")
+                                            .clicked()
+                                    {
+                                        winrm_open = Some(m.name.clone());
+                                    }
                                     let label = if pending {
                                         "Cancel…"
                                     } else {
@@ -244,6 +279,13 @@ impl App {
                     });
             }
         }
+        if let Some(name) = winrm_open {
+            let mut d = WinrmDialog::default();
+            d.machine = name;
+            d.https = true;
+            self.windows.winrm = Some(d);
+        }
+        self.ui_winrm(ui.ctx());
         if let Some((name, pending)) = remove {
             if name.is_empty() {
                 self.windows.confirm = None;
@@ -288,6 +330,187 @@ impl App {
                 .id_salt("add_windows")
                 .default_open(self.windows.created.is_some())
                 .show(ui, |ui| self.ui_add_windows(ui));
+        }
+    }
+
+    pub fn on_winrm_probed(&mut self, res: Result<WinrmProbe, adctl_gui::Error>) {
+        match res {
+            Ok(p) => {
+                if let Some(d) = self.windows.winrm.as_mut() {
+                    d.probing = false;
+                    d.confirmed = false;
+                    d.probe = Some(p);
+                }
+            }
+            Err(e) => {
+                if let Some(d) = self.windows.winrm.as_mut() {
+                    d.probing = false;
+                }
+                self.report("checking the WinRM listener", &e);
+            }
+        }
+    }
+
+    /// Remote join over WinRM: address, then the certificate fingerprint to
+    /// confirm, then the local administrator credentials and the job.
+    fn ui_winrm(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.windows.winrm.as_mut() else {
+            return;
+        };
+        let mut close = false;
+        let mut probe: Option<(String, WinrmProbeRequest)> = None;
+        let mut join: Option<(String, WinrmJoinRequest)> = None;
+        egui::Window::new(format!("Join {} over WinRM", d.machine))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui.label("adctl connects to the machine as a local administrator, runs the join script there, handles the rename and the restarts and shows the result as a job. WinRM must be enabled on the machine first.");
+                ui.small("The password is used for this one job and is never stored or logged.");
+                ui.separator();
+                egui::Grid::new("winrm1").num_columns(2).show(ui, |ui| {
+                    ui.label("Machine address");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.address)
+                            .hint_text("10.0.11.28")
+                            .desired_width(220.0),
+                    );
+                    ui.end_row();
+                    ui.label("Connection");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut d.https, true, "HTTPS 5986 (recommended)");
+                        ui.radio_value(&mut d.https, false, "HTTP 5985");
+                    });
+                    ui.end_row();
+                });
+                let stale = d
+                    .probe
+                    .as_ref()
+                    .is_some_and(|p| p.address != d.address.trim() || p.https != d.https);
+                if stale {
+                    d.probe = None;
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !d.address.trim().is_empty() && !d.probing,
+                            egui::Button::new("Check the machine"),
+                        )
+                        .on_hover_text("Nothing secret is sent: this only looks at the listener")
+                        .clicked()
+                    {
+                        d.probing = true;
+                        probe = Some((
+                            d.machine.clone(),
+                            WinrmProbeRequest {
+                                address: d.address.trim().to_string(),
+                                port: None,
+                                https: d.https,
+                            },
+                        ));
+                    }
+                    if d.probing {
+                        ui.spinner();
+                    }
+                });
+                if let Some(p) = d.probe.clone() {
+                    ui.separator();
+                    if p.https {
+                        match p.pin {
+                            WinrmPin::Changed => {
+                                ui.colored_label(ERROR, "The certificate is NOT the one confirmed earlier for this address. Compare it on the machine before continuing.");
+                            }
+                            WinrmPin::Known => {
+                                ui.colored_label(OK, "Same certificate as confirmed before.");
+                            }
+                            _ => {
+                                ui.colored_label(WARN, "First contact: compare the fingerprint on the machine.");
+                            }
+                        }
+                        ui.label("Certificate SHA-256");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut p.fingerprint_display.clone())
+                                .font(egui::TextStyle::Monospace)
+                                .desired_rows(2)
+                                .desired_width(540.0),
+                        );
+                        if !p.subject.is_empty() {
+                            ui.small(format!("{} · valid until {}", p.subject, p.not_after));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.small("On the machine (elevated PowerShell), this prints the same value without colons:");
+                            if ui.small_button("copy command").clicked() {
+                                ui.ctx().copy_text(p.verify_command.clone());
+                            }
+                        });
+                    } else {
+                        ui.colored_label(WARN, "HTTP: the machine's identity cannot be verified. adctl uses NTLM/Kerberos with message encryption (never Basic), so the password is not sent in clear text. Prefer HTTPS.");
+                    }
+                    egui::Grid::new("winrm2").num_columns(2).show(ui, |ui| {
+                        ui.label("Local administrator");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.username)
+                                .hint_text("Administrator")
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+                        ui.label("Password");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut d.password)
+                                .password(true)
+                                .desired_width(220.0),
+                        );
+                        ui.end_row();
+                    });
+                    ui.checkbox(
+                        &mut d.confirmed,
+                        if p.https {
+                            "I compared the fingerprint with the machine"
+                        } else {
+                            "I accept that the machine's identity is not verified (HTTP)"
+                        },
+                    );
+                    let ready = d.confirmed && !d.username.trim().is_empty() && !d.password.is_empty();
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Join over WinRM"))
+                        .on_hover_text("The machine is renamed if needed and restarts once or twice")
+                        .clicked()
+                    {
+                        join = Some((
+                            d.machine.clone(),
+                            WinrmJoinRequest {
+                                address: p.address.clone(),
+                                port: Some(p.port),
+                                https: p.https,
+                                username: d.username.trim().to_string(),
+                                password: std::mem::take(&mut d.password),
+                                fingerprint: p.fingerprint.clone(),
+                            },
+                        ));
+                        close = true;
+                    }
+                }
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if close {
+            self.windows.winrm = None;
+        }
+        if let (Some((name, req)), Some(c)) = (probe, self.client()) {
+            self.spawn(async move {
+                Msg::WinrmProbed(Box::new(c.windows_winrm_probe(&name, &req).await))
+            });
+        }
+        if let (Some((name, req)), Some(c)) = (join, self.client()) {
+            self.spawn(async move {
+                Msg::JobStarted {
+                    origin: super::Origin::Servers,
+                    result: c.windows_winrm_join(&name, &req).await,
+                }
+            });
         }
     }
 

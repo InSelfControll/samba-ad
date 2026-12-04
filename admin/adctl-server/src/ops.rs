@@ -179,7 +179,22 @@ pub async fn member(
     member: &str,
     add: bool,
 ) -> Result<OkOut, AppError> {
-    let mut res = ad::member(state, group, member, add).await;
+    // A member name that is a mail contact (and not an account: the name
+    // spaces are kept disjoint at creation) takes the contact path.
+    let is_contact = adctl_core::validate::is_contact_name(member)
+        && ad::list(state)
+            .await
+            .map(|d| {
+                d.contacts.iter().any(|c| c.name == member)
+                    && !d.users.iter().any(|u| u.name == member)
+                    && !d.groups.iter().any(|g| g.name == member)
+            })
+            .unwrap_or(false);
+    let mut res = if is_contact {
+        crate::org::contact_member(state, group, member, add).await
+    } else {
+        ad::member(state, group, member, add).await
+    };
     if let Ok(o) = res.as_mut() {
         if o.changed {
             o.messages.extend(ad::replicate_now(state).await);

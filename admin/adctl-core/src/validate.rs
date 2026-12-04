@@ -193,30 +193,30 @@ pub fn netbios_name(s: &str) -> Result<()> {
 }
 
 /// A relative OU path like `OU=Windows,OU=Computers` (no DC= part): one or
-/// more `OU=<name>` components, names of letters, digits, spaces, `_ . -`.
-pub fn is_ou_path(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 200
-        && s.split(',').all(|part| {
-            part.strip_prefix("OU=").is_some_and(|n| {
-                !n.is_empty()
-                    && n.len() <= 64
-                    && !n.starts_with(' ')
-                    && !n.ends_with(' ')
-                    && n.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-'))
-            })
-        })
+/// more `OU=<name>` components. Every name follows [`is_ou_name`] — the same
+/// rule as on the Organization page — and may be written escaped (RFC 4514).
+/// Returns the normalised, escaped form that is safe to put in front of the
+/// domain DN.
+pub fn ou_path(s: &str) -> Result<String> {
+    let bad = || {
+        err(format!(
+            "invalid OU {s:?}: expected OU=Name,OU=Parent; names follow the Organization page rule (1-64 characters, no , + \" \\ < > ; = / and no leading # - or space)"
+        ))
+    };
+    if s.trim().is_empty() || s.len() > 1024 {
+        return bad();
+    }
+    let Ok(rdns) = crate::dn::parse_rel_dn(s) else {
+        return bad();
+    };
+    if rdns.is_empty() || rdns.iter().any(|r| r.attr != "OU" || !is_ou_name(&r.value)) {
+        return bad();
+    }
+    Ok(crate::dn::rel_dn_string(&rdns))
 }
 
-pub fn ou_path(s: &str) -> Result<()> {
-    if is_ou_path(s) {
-        Ok(())
-    } else {
-        err(format!(
-            "invalid OU {s:?}: expected OU=Name,OU=Parent (letters, digits, space, _ . -)"
-        ))
-    }
+pub fn is_ou_path(s: &str) -> bool {
+    ou_path(s).is_ok()
 }
 
 /// Name of one new organizational unit (a single RDN value, not a path):
@@ -295,6 +295,28 @@ pub fn mail(s: &str) -> Result<()> {
     } else {
         err(format!(
             "invalid mail address {s:?} (expected name@domain.tld)"
+        ))
+    }
+}
+
+/// Name (`cn`) of a mail contact: lower-case letters, digits and `. _ -`,
+/// starting with a letter or digit, at most 63 characters. Deliberately as
+/// plain as account names: it shares the member forms with them.
+pub fn is_contact_name(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+pub fn contact_name(s: &str) -> Result<()> {
+    if is_contact_name(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid contact name {s:?} (lower-case letters, digits, . _ -; max 63 characters)"
         ))
     }
 }
@@ -502,6 +524,24 @@ mod tests {
     }
 
     #[test]
+    fn contact_names() {
+        for ok in ["jane.doe", "acme-support", "x", "2nd_line"] {
+            assert!(is_contact_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "Jane",
+            "jane doe",
+            ".jane",
+            "a,b",
+            "jane@x",
+            &"a".repeat(64),
+        ] {
+            assert!(!is_contact_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn ou_paths() {
         assert!(is_ou_path("OU=Windows,OU=Computers"));
         assert!(is_ou_path("OU=Front Office,OU=Workstations"));
@@ -510,6 +550,21 @@ mod tests {
         assert!(!is_ou_path("OU=,OU=x"));
         assert!(!is_ou_path("OU=a;b"));
         assert!(!is_ou_path(""));
+        // the Organization page's character set, escaped where a DN needs it
+        assert_eq!(
+            ou_path("OU=R&D (Lab #2),OU=Windows").unwrap(),
+            "OU=R&D (Lab #2),OU=Windows"
+        );
+        assert_eq!(
+            ou_path("ou=Büro Zürich,ou=Windows").unwrap(),
+            "OU=Büro Zürich,OU=Windows"
+        );
+        assert_eq!(ou_path("OU=O'Brien's PCs").unwrap(), "OU=O'Brien's PCs");
+        // an escaped comma is one name with a comma, which the name rule refuses
+        assert!(!is_ou_path("OU=a\\,b,OU=Windows"));
+        assert!(!is_ou_path("OU=#first"));
+        assert!(!is_ou_path("OU=a+b"));
+        assert!(!is_ou_path("OU=x,CN=Computers"));
     }
 
     #[test]

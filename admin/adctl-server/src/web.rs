@@ -52,6 +52,8 @@ pub fn routes() -> Router<SharedState> {
         .route("/users/{name}/password", post(set_password))
         .route("/users/{name}/revoke-now", post(revoke_now))
         .route("/groups", get(groups_page).post(create_group))
+        .route("/groups/contacts", post(create_contact))
+        .route("/groups/contacts/{name}/delete", post(delete_contact))
         .route("/groups/{name}/members/add", post(add_member))
         .route("/groups/{name}/members/remove", post(remove_member))
         .route("/policy", get(policy_page))
@@ -91,6 +93,14 @@ pub fn routes() -> Router<SharedState> {
             post(windows_regenerate),
         )
         .route("/servers/windows/{name}/cancel", post(windows_cancel))
+        .route(
+            "/servers/windows/{name}/winrm/probe",
+            post(windows_winrm_probe),
+        )
+        .route(
+            "/servers/windows/{name}/winrm/join",
+            post(windows_winrm_join),
+        )
         .route("/servers/windows/{name}/remove", post(windows_remove))
         .route("/servers/{name}/join", post(join_host))
         .route("/servers/{name}/remove", post(remove_host))
@@ -107,6 +117,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/jobs/{id}", get(job_page))
         .route("/audit", get(audit_page))
         .route("/servers/computer-ou", post(set_group_computer_ou))
+        .route("/servers/host-computer-ou", post(set_host_computer_ou))
         .route("/groups/{name}/convert", post(convert_group))
         .merge(crate::web_org::routes())
 }
@@ -674,9 +685,11 @@ struct GroupsTpl {
     page: Page,
     groups: Vec<Group>,
     users: Vec<User>,
+    contacts: Vec<Contact>,
     lists: usize,
     ou_picker: OuPicker,
     move_picker: OuPicker,
+    contact_picker: OuPicker,
     mail_domain: String,
 }
 
@@ -696,10 +709,54 @@ async fn groups_page(
             .count(),
         groups: dir.groups,
         users: dir.users,
+        contacts: dir.contacts,
         ou_picker: picker(&organization, &state.config.groups_ou, Pick::Objects, true),
         move_picker: picker(&organization, &state.config.groups_ou, Pick::Objects, true),
+        contact_picker: picker(&organization, &state.config.groups_ou, Pick::Objects, false),
         mail_domain: state.config.mail_domain().to_string(),
     })
+}
+
+#[derive(Deserialize)]
+struct ContactForm {
+    name: String,
+    mail: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    ou: String,
+}
+
+async fn create_contact(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<ContactForm>,
+) -> Response {
+    let req = CreateContactRequest {
+        name: f.name.trim().to_string(),
+        mail: f.mail.trim().to_string(),
+        display_name: f.display_name,
+        description: f.description,
+        ou: Some(f.ou).filter(|s| !s.is_empty() && s != crate::web_org::ROOT),
+    };
+    flash_redirect(
+        "/groups#contacts",
+        ok_msg(org::create_contact(&state, &user, &req).await),
+    )
+}
+
+async fn delete_contact(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(_): CsrfForm<Empty>,
+) -> Response {
+    flash_redirect(
+        "/groups#contacts",
+        ok_msg(org::delete_contact(&state, &user, &name).await),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1346,6 +1403,7 @@ struct ServersTpl {
     windows_error: Option<String>,
     linux_picker: OuPicker,
     group_picker: OuPicker,
+    host_picker: OuPicker,
     win_move_picker: OuPicker,
     group_ous: Vec<GroupOuRow>,
     default_computer_ou: String,
@@ -1458,6 +1516,8 @@ async fn servers_page(
             .with_inherit(format!("Inventory default ({default_label})")),
         group_picker: picker(o, &state.config.linux_ou, Pick::OusOnly, true)
             .with_inherit("Inherit (remove the group setting)".to_string()),
+        host_picker: picker(o, &state.config.linux_ou, Pick::OusOnly, true)
+            .with_inherit("Inherit (remove the host's own setting)".to_string()),
         win_move_picker: picker(o, &state.config.windows_ou, Pick::OusOnly, true),
         group_ous,
         default_computer_ou: default_label,
@@ -1547,6 +1607,165 @@ struct WindowsQuery {
     ok: Option<String>,
     #[serde(default)]
     err: Option<String>,
+    /// Result of the WinRM probe (step 1 of the remote mode), carried in the
+    /// redirect: nothing secret, and every value is validated again.
+    #[serde(default)]
+    wa: Option<String>,
+    #[serde(default)]
+    wp: Option<u16>,
+    #[serde(default)]
+    ws: Option<String>,
+    #[serde(default)]
+    wf: Option<String>,
+    #[serde(default)]
+    wsub: Option<String>,
+    #[serde(default)]
+    wexp: Option<String>,
+    #[serde(default)]
+    wpin: Option<String>,
+}
+
+/// A probed WinRM listener, shown for confirmation.
+pub struct WinrmView {
+    pub address: String,
+    pub port: u16,
+    pub https: bool,
+    pub fingerprint: String,
+    pub fingerprint_display: String,
+    pub subject: String,
+    pub not_after: String,
+    /// `new`, `known`, `changed` or `none`
+    pub pin: String,
+    pub verify_command: &'static str,
+}
+
+fn winrm_view(q: &WindowsQuery) -> Option<WinrmView> {
+    let address = crate::winrm::check_address(q.wa.as_deref()?).ok()?;
+    let https = q.ws.as_deref() != Some("http");
+    let fingerprint = if https {
+        crate::winrm::normalize_fingerprint(q.wf.as_deref()?).ok()?
+    } else {
+        String::new()
+    };
+    let clean = |s: &Option<String>| {
+        s.clone()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+    };
+    Some(WinrmView {
+        port: q.wp.unwrap_or(if https { 5986 } else { 5985 }),
+        fingerprint_display: crate::winrm::display_fingerprint(&fingerprint),
+        fingerprint,
+        subject: clean(&q.wsub),
+        not_after: clean(&q.wexp),
+        pin: match q.wpin.as_deref() {
+            Some("known") => "known",
+            Some("changed") => "changed",
+            _ if https => "new",
+            _ => "none",
+        }
+        .to_string(),
+        verify_command: crate::winrm::VERIFY_COMMAND,
+        address,
+        https,
+    })
+}
+
+#[derive(Deserialize)]
+struct WinrmProbeForm {
+    address: String,
+    #[serde(default)]
+    port: String,
+    #[serde(default)]
+    scheme: String,
+}
+
+/// Remote mode step 1: look at the listener, come back with its fingerprint.
+async fn windows_winrm_probe(
+    State(state): State<SharedState>,
+    Admin(_): Admin,
+    Path(name): Path<String>,
+    CsrfForm(f): CsrfForm<WinrmProbeForm>,
+) -> Response {
+    let back = format!("/servers/windows/{name}");
+    let https = f.scheme != "http";
+    let port = match f.port.trim() {
+        "" => None,
+        p => match p.parse::<u16>() {
+            Ok(n) if n > 0 => Some(n),
+            _ => {
+                return flash_redirect(&back, Err(AppError::BadRequest("invalid port".into())));
+            }
+        },
+    };
+    let req = WinrmProbeRequest {
+        address: f.address,
+        port,
+        https,
+    };
+    match crate::winrm::probe(&state, &req).await {
+        Ok(p) => Redirect::to(&format!(
+            "{back}?wa={}&wp={}&ws={}&wf={}&wsub={}&wexp={}&wpin={}#winrm",
+            enc(&p.address),
+            p.port,
+            if p.https { "https" } else { "http" },
+            p.fingerprint,
+            enc(&p.subject),
+            enc(&p.not_after),
+            match p.pin {
+                WinrmPin::Known => "known",
+                WinrmPin::Changed => "changed",
+                WinrmPin::New => "new",
+                WinrmPin::None => "none",
+            }
+        ))
+        .into_response(),
+        Err(e) => flash_redirect(&back, Err(e)),
+    }
+}
+
+#[derive(Deserialize)]
+struct WinrmJoinForm {
+    address: String,
+    port: u16,
+    #[serde(default)]
+    scheme: String,
+    #[serde(default)]
+    fingerprint: String,
+    username: String,
+    password: String,
+    #[serde(default)]
+    confirmed: Option<String>,
+}
+
+/// Remote mode step 2: run the join over WinRM as a job.
+async fn windows_winrm_join(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(f): CsrfForm<WinrmJoinForm>,
+) -> Response {
+    let back = format!("/servers/windows/{name}");
+    if f.confirmed.is_none() {
+        return flash_redirect(
+            &back,
+            Err(AppError::BadRequest(
+                "confirm that you checked the machine's identity before sending credentials".into(),
+            )),
+        );
+    }
+    let req = WinrmJoinRequest {
+        address: f.address,
+        port: Some(f.port),
+        https: f.scheme != "http",
+        username: f.username,
+        password: f.password,
+        fingerprint: f.fingerprint,
+    };
+    job_redirect(crate::winrm::join(&state, &user, &name, &req).await, &back)
 }
 
 #[derive(Template)]
@@ -1564,6 +1783,7 @@ struct WindowsTpl {
     domain: String,
     netbios: String,
     expiry_hours: u64,
+    winrm: Option<WinrmView>,
 }
 
 fn token_ok(t: &str) -> bool {
@@ -1586,8 +1806,10 @@ async fn windows_page(
         WindowsStatus::Expired => ["step-failed", "", ""],
         WindowsStatus::Unknown => ["", "", ""],
     };
+    let winrm = winrm_view(&q);
     let token = q.token.filter(|t| token_ok(t)).unwrap_or_default();
     render(WindowsTpl {
+        winrm,
         page: page(
             &user,
             "servers",
@@ -1762,6 +1984,35 @@ async fn set_group_computer_ou(
             )
             .await,
         ),
+    )
+}
+
+#[derive(Deserialize)]
+struct HostOuForm {
+    host: String,
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    new_ou: String,
+    #[serde(default)]
+    move_now: Option<String>,
+}
+
+/// `ad_computer_ou` of one existing host, optionally moving its computer
+/// object now.
+async fn set_host_computer_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<HostOuForm>,
+) -> Response {
+    let req = HostComputerOuRequest {
+        ou: Some(f.ou),
+        new_ou: Some(f.new_ou),
+        move_now: f.move_now.is_some(),
+    };
+    flash_redirect(
+        "/servers",
+        ok_msg(org::set_host_computer_ou(&state, &user, &f.host, &req).await),
     )
 }
 

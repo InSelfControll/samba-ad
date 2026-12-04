@@ -176,6 +176,11 @@ pub struct Config {
     /// Hours a pre-staged Windows account stays valid before adctl removes it.
     #[arg(long, env = "ADCTL_WINDOWS_EXPIRY_HOURS", default_value_t = 24)]
     pub windows_expiry_hours: u64,
+
+    /// Python with the `pypsrp` module, for the WinRM remote join. Default:
+    /// the Ansible venv next to the repository or the installed one.
+    #[arg(long, env = "ADCTL_WINRM_PYTHON")]
+    pub winrm_python: Option<PathBuf>,
 }
 
 impl Config {
@@ -196,6 +201,22 @@ impl Config {
             });
         }
         Ok(self)
+    }
+
+    /// The interpreter that runs the WinRM helper.
+    pub fn winrm_python(&self) -> PathBuf {
+        if let Some(p) = &self.winrm_python {
+            return p.clone();
+        }
+        for c in [
+            self.repo_root.join(".venv/bin/python3"),
+            PathBuf::from("/opt/adctl/venv/bin/python3"),
+        ] {
+            if c.exists() {
+                return c;
+            }
+        }
+        PathBuf::from("python3")
     }
 
     pub fn mail_domain(&self) -> &str {

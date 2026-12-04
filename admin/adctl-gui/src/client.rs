@@ -416,6 +416,23 @@ impl Client {
         ))
         .await
     }
+    pub async fn set_host_computer_ou(
+        &self,
+        host: &str,
+        req: &HostComputerOuRequest,
+    ) -> Result<Ok> {
+        self.put(&format!("api/v1/hosts/{}/computer_ou", enc(host)), req)
+            .await
+    }
+    pub async fn contacts(&self) -> Result<Vec<Contact>> {
+        self.get("api/v1/contacts").await
+    }
+    pub async fn create_contact(&self, req: &CreateContactRequest) -> Result<Ok> {
+        self.post("api/v1/contacts", Some(req)).await
+    }
+    pub async fn delete_contact(&self, name: &str) -> Result<Ok> {
+        self.delete(&format!("api/v1/contacts/{}", enc(name))).await
+    }
     pub async fn move_objects(&self, req: &MoveObjectsRequest) -> Result<Ok> {
         self.post("api/v1/move", Some(req)).await
     }
@@ -600,6 +617,32 @@ impl Client {
     }
     pub async fn windows_create(&self, req: &AddWindowsRequest) -> Result<WindowsCreated> {
         self.post("api/v1/windows", Some(req)).await
+    }
+    /// WinRM remote mode, step 1: the listener's certificate (no credentials).
+    pub async fn windows_winrm_probe(
+        &self,
+        name: &str,
+        req: &WinrmProbeRequest,
+    ) -> Result<WinrmProbe> {
+        self.post(
+            &format!("api/v1/windows/{}/winrm/probe", enc(name)),
+            Some(req),
+        )
+        .await
+    }
+    /// WinRM remote mode, step 2: run the join script on the machine (job).
+    pub async fn windows_winrm_join(
+        &self,
+        name: &str,
+        req: &WinrmJoinRequest,
+    ) -> Result<JobSummary> {
+        let j: JobStarted = self
+            .post(
+                &format!("api/v1/windows/{}/winrm/join", enc(name)),
+                Some(req),
+            )
+            .await?;
+        Ok(j.job)
     }
     pub async fn windows_regenerate(&self, name: &str) -> Result<WindowsCreated> {
         self.post::<WindowsCreated, ()>(&format!("api/v1/windows/{}/regenerate", enc(name)), None)

@@ -27,6 +27,9 @@ users = list(db.search(base=base, scope=ldb.SCOPE_SUBTREE,
                        expression="(&(objectClass=user)(!(objectClass=computer))(uidNumber=*))",
                        attrs=["sAMAccountName", "uidNumber", "gidNumber", "unixHomeDirectory",
                               "loginShell", "userAccountControl", "memberOf", "displayName"]))
+contacts = list(db.search(base=base, scope=ldb.SCOPE_SUBTREE, expression="(&(objectClass=contact)(mail=*))",
+                          attrs=["cn", "mail", "displayName", "description", "memberOf"]))
+contact_by_dn = {str(c.dn).lower(): s(c, "cn") for c in contacts}
 name_by_dn = {str(o.dn).lower(): s(o, "sAMAccountName") for o in groups + users}
 gid_name = {int(s(g, "gidNumber")): s(g, "sAMAccountName") for g in groups if "gidNumber" in g}
 
@@ -50,7 +53,16 @@ def short(dn):
 
 
 
-out = {"users": [], "groups": []}
+out = {"users": [], "groups": [], "contacts": []}
+for c in contacts:
+    out["contacts"].append({
+        "name": s(c, "cn"),
+        "mail": s(c, "mail"),
+        "display_name": s(c, "displayName"),
+        "description": s(c, "description"),
+        "ou": ou_of(c),
+        "lists": sorted(short(str(d)) for d in c.get("memberOf", [])),
+    })
 for u in users:
     gid = int(s(u, "gidNumber", "0"))
     member_of = [name_by_dn.get(str(d).lower(), str(d)) for d in u.get("memberOf", [])]
@@ -78,9 +90,11 @@ for g in groups:
         "ou": ou_of(g),
         "name": s(g, "sAMAccountName"),
         "gid": int(s(g, "gidNumber", "0")),
-        "members": sorted(short(str(d)) for d in g.get("member", [])),
+        "members": sorted(short(str(d)) for d in g.get("member", []) if str(d).lower() not in contact_by_dn),
+        "contacts": sorted(contact_by_dn[str(d).lower()] for d in g.get("member", []) if str(d).lower() in contact_by_dn),
         "description": s(g, "description"),
     })
 out["users"].sort(key=lambda x: x["name"])
 out["groups"].sort(key=lambda x: x["name"])
+out["contacts"].sort(key=lambda x: x["name"])
 print(json.dumps(out))

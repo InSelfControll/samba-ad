@@ -156,6 +156,16 @@ impl WindowsStore {
             .contains_key(name)
     }
 
+    /// Take the password for the server's own use (WinRM remote join); the
+    /// download link stops working, exactly as after a download.
+    fn take_secret_any(&self, name: &str) -> Option<Vec<u8>> {
+        self.secrets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(name)
+            .map(|mut s| std::mem::take(&mut s.password))
+    }
+
     /// Take the password for a one-time download; the token must match.
     fn take_secret(&self, name: &str, token: &str) -> Option<Vec<u8>> {
         use subtle::ConstantTimeEq;
@@ -494,7 +504,7 @@ pub async fn create(
         .filter(|s| !s.is_empty())
         .unwrap_or(&state.config.windows_ou)
         .to_string();
-    validate::ou_path(&ou)?;
+    let ou = validate::ou_path(&ou)?;
     validate::short_text(&req.description, "description")?;
     // "create a new OU inside it": made first, with the Windows join delegation
     let ou = match req
@@ -518,7 +528,7 @@ pub async fn create(
         }
         None => ou,
     };
-    validate::ou_path(&ou)?;
+    let ou = validate::ou_path(&ou)?;
     let ov = overview(state).await?;
     for d in &req.dns_dcs {
         if !ov.dcs.iter().any(|x| x.name.eq_ignore_ascii_case(d)) {
@@ -713,6 +723,49 @@ pub async fn script(
         ),
     );
     Ok((windows_script::file_name(&name), text))
+}
+
+/// The join script for the WinRM remote mode: rendered in memory for one job,
+/// never offered as a download. A pending account whose one-time password is
+/// no longer held (already downloaded, server restarted) gets a new one first.
+/// Returns (computer name, DNS domain, script text).
+pub async fn remote_script(
+    state: &SharedState,
+    user: &CurrentUser,
+    name: &str,
+) -> Result<(String, String, String), AppError> {
+    let (m, _) = get(state, name).await?;
+    if m.status == WindowsStatus::Joined {
+        return Err(AppError::Conflict(format!(
+            "{} has already joined the domain",
+            m.name
+        )));
+    }
+    if state.windows.record(&m.name).is_none() {
+        return Err(AppError::Conflict(format!(
+            "{} was not pre-staged by adctl; add it as a Windows machine first",
+            m.name
+        )));
+    }
+    if !state.windows.script_available(&m.name) {
+        regenerate(state, user, &m.name).await?;
+    }
+    let rec = state
+        .windows
+        .record(&m.name)
+        .ok_or_else(|| AppError::Conflict(format!("{} is no longer pending", m.name)))?;
+    let raw = adwin(state, &[("ADWIN_CMD", "list")], None).await?;
+    let list: ListOut = serde_json::from_str(raw.trim())
+        .map_err(|e| AppError::Internal(format!("windows listing: {e}")))?;
+    let pw = state
+        .windows
+        .take_secret_any(&m.name)
+        .ok_or_else(|| AppError::Internal("one-time password not available".into()))?;
+    let password = String::from_utf8_lossy(&pw).into_owned();
+    let (text, _, _) = script_params(state, &list, &rec, &password);
+    drop(pw);
+    state.windows.update(&m.name, |r| r.downloads += 1);
+    Ok((m.name, list.domain, text))
 }
 
 /// Delete the computer account and its DNS A records (joined or pending).

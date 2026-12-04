@@ -463,6 +463,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            contacts: vec![],
         };
         let teams = assemble(&org, &dir);
         assert_eq!(teams.len(), 2);

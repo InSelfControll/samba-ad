@@ -72,6 +72,8 @@ pub struct ServersState {
     pub job: Option<String>,
     pub next_poll: Option<Instant>,
     pub confirm_remove: Option<(String, String)>,
+    /// "Computer OU…" dialog: (host, chosen OU, move the object now).
+    pub host_ou: Option<(String, String, bool)>,
 }
 
 enum Action {
@@ -83,6 +85,8 @@ enum Action {
     OnboardConfirm(String),
     OnboardJoin(String),
     Select(String),
+    AskHostOu(String),
+    HostOu(String, HostComputerOuRequest),
 }
 
 const POLL: Duration = Duration::from_secs(2);
@@ -250,6 +254,7 @@ impl App {
             });
 
         self.ui_confirm_remove(ui.ctx(), &mut actions);
+        self.ui_host_ou(ui.ctx(), &mut actions);
 
         for a in actions {
             let Some(c) = self.client() else { break };
@@ -319,6 +324,17 @@ impl App {
                     self.servers.onboard_busy = true;
                     self.spawn(async move { Msg::Onboarding(Box::new(c.onboard_join(&id).await)) });
                 }
+                Action::AskHostOu(host) => {
+                    self.servers.host_ou = Some((host, String::new(), false));
+                }
+                Action::HostOu(host, req) => self.spawn(async move {
+                    let result = c.set_host_computer_ou(&host, &req).await;
+                    Msg::Mutated {
+                        what: format!("computer OU of {host}"),
+                        result,
+                        refresh: Refresh::Hosts,
+                    }
+                }),
                 Action::Select(id) => {
                     self.servers.current = self
                         .servers
@@ -431,6 +447,13 @@ impl App {
                                 .clicked()
                             {
                                 actions.push(Action::Join(h.host.name.clone()));
+                            }
+                            if ui
+                                .small_button("Computer OU…")
+                                .on_hover_text("Change ad_computer_ou of this host, optionally moving its computer object now")
+                                .clicked()
+                            {
+                                actions.push(Action::AskHostOu(h.host.name.clone()));
                             }
                             for g in &h.host.groups {
                                 if ui
@@ -735,6 +758,47 @@ impl App {
             });
         if close {
             self.servers.confirm_remove = None;
+        }
+    }
+
+    /// Dialog: the host's own `ad_computer_ou`, with the optional move.
+    fn ui_host_ou(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let org = self.org.org.clone();
+        let Some((host, ou, move_now)) = self.servers.host_ou.as_mut() else {
+            return;
+        };
+        let mut close = false;
+        egui::Window::new(format!("Computer OU of {host}"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label("The OU the machine's computer account belongs in (ad_computer_ou of this host). It wins over the group value and the inventory default.");
+                ui.horizontal(|ui| {
+                    ui.label("OU");
+                    super::org::ou_combo(ui, "host_ou", org.as_ref(), false, ou, "inherit (remove the host's own setting)");
+                });
+                ui.checkbox(move_now, "Move the computer object there now")
+                    .on_hover_text("Without it, the new OU is used only when the machine (re)joins");
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        actions.push(Action::HostOu(
+                            host.clone(),
+                            HostComputerOuRequest {
+                                ou: Some(ou.clone()).filter(|s| !s.is_empty()),
+                                new_ou: None,
+                                move_now: *move_now,
+                            },
+                        ));
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.servers.host_ou = None;
         }
     }
 }

@@ -36,6 +36,11 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/users/{name}/revoke-now", post(revoke_now))
         .route("/api/v1/users/{name}/posix", post(update_user))
         .route("/api/v1/groups", get(groups).post(create_group))
+        .route("/api/v1/contacts", get(contacts).post(create_contact))
+        .route(
+            "/api/v1/contacts/{name}",
+            axum::routing::delete(delete_contact),
+        )
         .route("/api/v1/groups/{name}/members", post(add_member))
         .route(
             "/api/v1/groups/{name}/members/{member}",
@@ -65,6 +70,10 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/v1/hosts", get(hosts).post(add_host))
         .route("/api/v1/hosts/{name}", axum::routing::delete(remove_host))
         .route("/api/v1/hosts/{name}/join", post(join_host))
+        .route(
+            "/api/v1/hosts/{name}/computer_ou",
+            axum::routing::put(set_host_computer_ou),
+        )
         .route("/api/v1/onboard", get(onboard_list).post(onboard_start))
         .route("/api/v1/onboard/{id}", get(onboard_get))
         .route("/api/v1/onboard/{id}/confirm", post(onboard_confirm))
@@ -97,6 +106,14 @@ pub fn routes() -> Router<SharedState> {
             post(windows_regenerate),
         )
         .route("/api/v1/windows/{name}/cancel", post(windows_cancel))
+        .route(
+            "/api/v1/windows/{name}/winrm/probe",
+            post(windows_winrm_probe),
+        )
+        .route(
+            "/api/v1/windows/{name}/winrm/join",
+            post(windows_winrm_join),
+        )
         .route("/api/v1/windows/{name}/script/{token}", get(windows_script))
         .route("/api/v1/jobs", get(jobs))
         .route("/api/v1/jobs/{id}", get(job))
@@ -162,6 +179,34 @@ async fn users(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Jso
 
 async fn groups(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<Vec<Group>>> {
     Ok(Json(ad::list(&state).await?.groups))
+}
+
+async fn contacts(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+) -> ApiResult<Json<Vec<adctl_core::Contact>>> {
+    Ok(Json(ad::list(&state).await?.contacts))
+}
+
+async fn create_contact(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<adctl_core::CreateContactRequest>,
+) -> ApiResult<(StatusCode, Json<Ok>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::org::create_contact(&state, &user, &req).await?),
+    ))
+}
+
+async fn delete_contact(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::delete_contact(&state, &user, &name).await?,
+    ))
 }
 
 async fn create_user(
@@ -418,6 +463,17 @@ async fn set_group_computer_ou(
             req.new_ou.as_deref(),
         )
         .await?,
+    ))
+}
+
+async fn set_host_computer_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<HostComputerOuRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::set_host_computer_ou(&state, &user, &name, &req).await?,
     ))
 }
 
@@ -845,6 +901,28 @@ async fn windows_remove(
 }
 
 /// One-time download of the join script (contains the one-time password).
+/// WinRM remote mode, step 1: the listener's certificate fingerprint.
+async fn windows_winrm_probe(
+    State(state): State<SharedState>,
+    Admin(_): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<WinrmProbeRequest>,
+) -> ApiResult<Json<WinrmProbe>> {
+    crate::windows::normalize_name(&name)?;
+    Ok(Json(crate::winrm::probe(&state, &req).await?))
+}
+
+/// WinRM remote mode, step 2: run the join script on the machine (job).
+async fn windows_winrm_join(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<WinrmJoinRequest>,
+) -> ApiResult<(StatusCode, Json<JobStarted>)> {
+    let job = crate::winrm::join(&state, &user, &name, &req).await?;
+    Ok((StatusCode::ACCEPTED, Json(JobStarted { job })))
+}
+
 async fn windows_script(
     State(state): State<SharedState>,
     Admin(user): Admin,

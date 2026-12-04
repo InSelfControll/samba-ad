@@ -17,6 +17,9 @@
 #   group_create ADORG_NAME ADORG_SCOPE ADORG_MAIL [ADORG_DESCRIPTION] [ADORG_MANAGER] [ADORG_OU]
 #   group_convert ADORG_NAME ADORG_KIND [ADORG_MAIL]
 #   group_delete ADORG_NAME [ADORG_FORCE=1]
+#   contact_create ADORG_NAME ADORG_MAIL [ADORG_DISPLAY] [ADORG_DESCRIPTION] [ADORG_OU]
+#   contact_delete ADORG_NAME                  (memberships are removed with it)
+#   contact_member ADORG_NAME(list) ADORG_MEMBER(contact) ADORG_OP=add|remove
 import json
 import os
 import re
@@ -591,7 +594,83 @@ def cmd_group_delete():
                       "messages": ["group %s deleted%s" % (name, " (%d membership(s) removed)" % n if n else "")]}))
 
 
+CONTACT_RE = r"[a-z0-9][a-z0-9._-]{0,62}"
+
+
+def get_contact(name):
+    if not re.fullmatch(CONTACT_RE, name):
+        die("bad contact name %r" % name)
+    res = db.search(base=BASE, scope=ldb.SCOPE_SUBTREE,
+                    expression="(&(objectClass=contact)(cn=%s))" % ldb.binary_encode(name),
+                    attrs=["cn", "mail", "memberOf"])
+    if len(res) > 1:
+        die("more than one contact is named %s" % name)
+    return res[0] if res else None
+
+
+def cmd_contact_create():
+    name = ENV("ADORG_NAME", "")
+    if get_contact(name) is not None:
+        die("a contact named %s already exists" % name)
+    # one name space with users and groups, so a member name is never ambiguous
+    if db.search(base=BASE, scope=ldb.SCOPE_SUBTREE, expression="(sAMAccountName=%s)" % ldb.binary_encode(name),
+                 attrs=["dn"]):
+        die("a user or group named %s already exists" % name)
+    mail = ENV("ADORG_MAIL", "")
+    check_mail(mail)
+    ou = ENV("ADORG_OU", "") or "CN=Users"
+    parent = require_target(ou)
+    dn = ldb.Dn(db, str(parent))
+    if not dn.add_child("CN=X"):
+        die("bad target")
+    dn.set_component(0, "CN", name)
+    msg = {"dn": dn, "objectClass": "contact", "cn": name, "mail": mail,
+           "displayName": ENV("ADORG_DISPLAY") or name}
+    if ENV("ADORG_DESCRIPTION"):
+        msg["description"] = ENV("ADORG_DESCRIPTION")
+    db.add(msg)
+    print(json.dumps({"ok": True, "changed": True,
+                      "messages": ["created mail contact %s <%s> in %s" % (name, mail, rel_of(parent))]}))
+
+
+def cmd_contact_delete():
+    name = ENV("ADORG_NAME", "")
+    c = get_contact(name)
+    if c is None:
+        print(json.dumps({"ok": True, "changed": False, "messages": ["contact %s did not exist" % name]}))
+        return
+    n = len(c.get("memberOf", []))
+    db.delete(c.dn)
+    print(json.dumps({"ok": True, "changed": True,
+                      "messages": ["mail contact %s deleted%s" % (name, " (removed from %d list(s))" % n if n else "")]}))
+
+
+def cmd_contact_member():
+    g = get_group(ENV("ADORG_NAME", ""))
+    if g is None:
+        die("no such group: %s" % ENV("ADORG_NAME", ""))
+    if int(s(g, "groupType", "0")) & GT_SECURITY:
+        die("%s is a security group; a mail contact can only be a member of a distribution list"
+            % ENV("ADORG_NAME", ""))
+    c = get_contact(ENV("ADORG_MEMBER", ""))
+    if c is None:
+        die("no such mail contact: %s" % ENV("ADORG_MEMBER", ""))
+    add = ENV("ADORG_OP", "add") == "add"
+    present = str(c.dn).lower() in {str(v).lower() for v in g.get("member", [])}
+    if add == present:
+        print(json.dumps({"ok": True, "changed": False,
+                          "messages": ["%s is %s a member of %s" % (s(c, "cn"), "already" if add else "not", ENV("ADORG_NAME"))]}))
+        return
+    m = ldb.Message()
+    m.dn = g.dn
+    m["member"] = ldb.MessageElement([str(c.dn)], ldb.FLAG_MOD_ADD if add else ldb.FLAG_MOD_DELETE, "member")
+    db.modify(m)
+    print(json.dumps({"ok": True, "changed": True,
+                      "messages": ["mail contact %s %s %s" % (s(c, "cn"), "added to" if add else "removed from", ENV("ADORG_NAME"))]}))
+
+
 COMMANDS = {
+    "contact_create": cmd_contact_create, "contact_delete": cmd_contact_delete, "contact_member": cmd_contact_member,
     "list": cmd_list, "ou_create": cmd_ou_create, "ou_move": cmd_ou_move, "ou_describe": cmd_ou_describe,
     "ou_delete": cmd_ou_delete, "delegate": cmd_delegate, "move_objects": cmd_move_objects,
     "gplink_set": cmd_gplink_set, "group_create": cmd_group_create, "group_convert": cmd_group_convert,

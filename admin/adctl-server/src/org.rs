@@ -736,6 +736,85 @@ pub async fn create_list(
     .ok())
 }
 
+// ------------------------------------------------------------ mail contacts --
+
+/// Create a mail contact (AD `contact` object with `mail`).
+pub async fn create_contact(
+    state: &SharedState,
+    user: &CurrentUser,
+    req: &adctl_core::CreateContactRequest,
+) -> Result<OkOut, AppError> {
+    let res: Result<OkOut, AppError> = async {
+        validate::contact_name(&req.name)?;
+        let mail = req.mail.trim();
+        validate::mail(mail)?;
+        validate::short_text(&req.display_name, "display name")?;
+        validate::short_text(&req.description, "description")?;
+        let ou = match req.ou.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(o) => validate::container_path_not_root(o)?,
+            None => state.config.groups_ou.clone(),
+        };
+        Ok(mutate(
+            state,
+            &[
+                ("ADORG_CMD", "contact_create"),
+                ("ADORG_NAME", &req.name),
+                ("ADORG_MAIL", mail),
+                ("ADORG_DISPLAY", req.display_name.trim()),
+                ("ADORG_DESCRIPTION", req.description.trim()),
+                ("ADORG_OU", &ou),
+            ],
+        )
+        .await?
+        .ok())
+    }
+    .await;
+    audit(state, user, "contact.create", &req.name, &res, msgs);
+    res
+}
+
+/// Delete a mail contact; its list memberships go with it.
+pub async fn delete_contact(
+    state: &SharedState,
+    user: &CurrentUser,
+    name: &str,
+) -> Result<OkOut, AppError> {
+    let res: Result<OkOut, AppError> = async {
+        validate::contact_name(name)?;
+        Ok(mutate(
+            state,
+            &[("ADORG_CMD", "contact_delete"), ("ADORG_NAME", name)],
+        )
+        .await?
+        .ok())
+    }
+    .await;
+    audit(state, user, "contact.delete", name, &res, msgs);
+    res
+}
+
+/// Add or remove a mail contact as a member of a distribution list.
+pub async fn contact_member(
+    state: &SharedState,
+    list: &str,
+    contact: &str,
+    add: bool,
+) -> Result<OkOut, AppError> {
+    validate::posix_name(list, "group name")?;
+    validate::contact_name(contact)?;
+    Ok(mutate(
+        state,
+        &[
+            ("ADORG_CMD", "contact_member"),
+            ("ADORG_NAME", list),
+            ("ADORG_MEMBER", contact),
+            ("ADORG_OP", if add { "add" } else { "remove" }),
+        ],
+    )
+    .await?
+    .ok())
+}
+
 /// Convert security <-> distribution. Refused when the group is referenced in
 /// the access policy (a distribution list can grant nothing).
 pub async fn convert_group(
@@ -944,9 +1023,118 @@ pub async fn set_group_computer_ou(
     res
 }
 
+/// Computer account name of an inventory host: the short host name.
+pub fn computer_name_of(host: &str) -> String {
+    host.split('.').next().unwrap_or(host).to_ascii_uppercase()
+}
+
+/// Set or clear `ad_computer_ou` of ONE existing inventory host and, when
+/// asked, move its computer object there now. Without the move the value is
+/// used at the next (re)join only; a joined machine stays where it is.
+pub async fn set_host_computer_ou(
+    state: &SharedState,
+    user: &CurrentUser,
+    host: &str,
+    req: &adctl_core::HostComputerOuRequest,
+) -> Result<OkOut, AppError> {
+    let res = async {
+        validate::hostname(host)?;
+        {
+            let (_, inv) = crate::files::load_inventory(state)?;
+            let Some(h) = inv.host(host) else {
+                return Err(AppError::NotFound(format!(
+                    "host {host} is not in the inventory"
+                )));
+            };
+            if h.is_dc() {
+                return Err(AppError::BadRequest(format!(
+                    "{host} is a domain controller; its account stays in OU=Domain Controllers"
+                )));
+            }
+        }
+        let chosen = linux_computer_ou(state, user, req.ou.as_deref(), req.new_ou.as_deref()).await?;
+        let value = chosen.as_ref().map(|(r, _)| r.clone());
+        let mut messages = chosen.map(|(_, m)| m).unwrap_or_default();
+        let changed = {
+            let _g = state.files_lock.lock().await;
+            let (text, _) = crate::files::load_inventory(state)?;
+            let new =
+                adctl_core::inventory::set_host_var(&text, host, COMPUTER_OU_VAR, value.as_deref())?;
+            let changed = new != text;
+            if changed {
+                crate::files::write_hosts(state, &new)?;
+                crate::files::commit_hosts(
+                    state,
+                    &format!(
+                        "inventory: {COMPUTER_OU_VAR} of host {host} set via adctl by {}",
+                        user.username
+                    ),
+                )
+                .await;
+            }
+            changed
+        };
+        messages.push(match &value {
+            Some(v) => format!("{host}: {COMPUTER_OU_VAR} is now {v} (used when the machine joins)"),
+            None => format!("{host} uses the computer OU of its group / the inventory default again"),
+        });
+        let mut moved = false;
+        if req.move_now {
+            match &value {
+                None => messages.push(
+                    "nothing moved: choose an OU to move the computer object".into(),
+                ),
+                Some(target) => {
+                    let name = computer_name_of(host);
+                    let m = move_objects(
+                        state,
+                        user,
+                        &adctl_core::MoveObjectsRequest {
+                            kind: adctl_core::ObjectKind::Computer,
+                            names: vec![name.clone()],
+                            target: target.clone(),
+                            new_ou: None,
+                        },
+                    )
+                    .await;
+                    match m {
+                        Ok(o) => {
+                            moved = o.changed;
+                            messages.extend(o.messages);
+                        }
+                        // not joined yet: the inventory value is all there is to do
+                        Err(AppError::BadRequest(e)) | Err(AppError::NotFound(e))
+                            if e.contains("no such computer") =>
+                        {
+                            messages.push(format!(
+                                "no computer account {name} exists yet: nothing to move, the machine will join into {target}"
+                            ));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+        Ok(OkOut {
+            ok: true,
+            messages,
+            changed: changed || moved,
+        })
+    }
+    .await;
+    audit(state, user, "inventory.host_computer_ou", host, &res, msgs);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_names() {
+        assert_eq!(computer_name_of("web01.ad.example.com"), "WEB01");
+        assert_eq!(computer_name_of("client1"), "CLIENT1");
+    }
 
     #[test]
     fn error_classification() {

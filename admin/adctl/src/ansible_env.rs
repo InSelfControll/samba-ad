@@ -42,6 +42,24 @@ pub fn venv(python: &str, spec: &str) -> Result<()> {
         cmd::stream_ok(&[&pip.to_string_lossy(), "install", "--quiet", spec], None)?;
         ui::changed(&format!("venv {} with {spec}", venv.display()));
     }
+    // pypsrp: the WinRM remote mode of "Add Windows machine" (optional
+    // feature; a failed download must not stop the installation)
+    let py = venv.join("bin/python3");
+    let have_psrp = cmd::run(&[&py.to_string_lossy(), "-c", "import pypsrp"], None)
+        .map(|o| o.success())
+        .unwrap_or(false);
+    if have_psrp {
+        ui::ok("pypsrp (WinRM remote join) present in the venv");
+    } else {
+        let pip = venv.join("bin/pip");
+        match cmd::stream_ok(&[&pip.to_string_lossy(), "install", "--quiet", "pypsrp"], None) {
+            Ok(()) => ui::changed("pypsrp installed in the venv (WinRM remote join)"),
+            Err(e) => ui::info(&format!(
+                "WARNING pypsrp could not be installed ({e}); the WinRM remote join stays unavailable until `{} install pypsrp` works",
+                pip.display()
+            )),
+        }
+    }
     let galaxy = venv.join("bin/ansible-galaxy");
     let have = cmd::run(&[&galaxy.to_string_lossy(), "collection", "list"], None)
         .map(|o| o.stdout)
@@ -152,7 +170,7 @@ pub fn repo(a: &Answers, dc_image: &str) -> Result<()> {
     // wrapper used by adctl-server (ADCTL_ANSIBLE_CMD)
     fsutil::ensure_dir(&layout::opt_bin(), 0o755)?;
     let wrapper = format!(
-        "#!/bin/bash\n# Managed by adctl install. Runs the Linux client playbook with the adctl venv.\nset -euo pipefail\ncd {r}/ansible\nexport ANSIBLE_CONFIG={r}/ansible/ansible.cfg\nexec {venv}/bin/ansible-playbook -i {inv}/hosts.yml playbooks/linux-clients.yml \"$@\"\n",
+        "#!/bin/bash\n# Managed by adctl install. Runs a client playbook with the adctl venv:\n# linux-clients.yml, or the one named in ADCTL_PLAYBOOK (adctl sets it for \"Revoke now\").\nset -euo pipefail\ncd {r}/ansible\nexport ANSIBLE_CONFIG={r}/ansible/ansible.cfg\ncase \"${{ADCTL_PLAYBOOK:-linux-clients.yml}}\" in\n  linux-clients.yml|revoke-now.yml) ;;\n  *) echo \"unknown playbook ${{ADCTL_PLAYBOOK}}\" >&2; exit 2 ;;\nesac\nexec {venv}/bin/ansible-playbook -i {inv}/hosts.yml \"playbooks/${{ADCTL_PLAYBOOK:-linux-clients.yml}}\" \"$@\"\n",
         venv = layout::venv().display(),
         inv = inv.display()
     );

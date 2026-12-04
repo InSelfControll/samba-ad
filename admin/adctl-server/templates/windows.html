@@ -69,6 +69,65 @@
 </section>
 {% endif %}
 
+{% if page.can_write && m.pending.is_some() && m.status == WindowsStatus::Pending %}
+<section class="card" id="winrm" aria-labelledby="h-winrm">
+  <div class="card-head"><h2 id="h-winrm"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg>Optional · Let adctl run the join over WinRM</h2><a class="btn btn-ghost btn-sm" href="/help/windows#remote-mode-winrm">How the remote mode works<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+  <p class="muted small">Instead of carrying the script to the machine, adctl can run it there: it connects with a local administrator account, handles the rename and the restarts, and shows the result as a job. WinRM must be enabled on the machine first (<code>Enable-PSRemoting</code>, plus an HTTPS listener). The password is used for this one job and is never stored or logged.</p>
+  {% if let Some(w) = winrm %}
+  {% if w.https %}
+  {% if w.pin == "changed" %}
+  <div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body"><strong>The certificate of {{ w.address }}:{{ w.port }} is not the one confirmed earlier.</strong> Either the listener certificate was replaced on the machine or something else is answering on this address. Compare the fingerprint on the machine before you continue.</div></div>
+  {% endif %}
+  <dl class="kv">
+    <dt>Listener</dt><dd><code>https://{{ w.address }}:{{ w.port }}</code> {% if w.pin == "known" %}<span class="badge badge-ok">same certificate as before</span>{% else if w.pin == "new" %}<span class="badge badge-warn">first contact</span>{% endif %}</dd>
+    <dt>Certificate SHA-256</dt><dd><pre class="fp" id="winrm-fp">{{ w.fingerprint_display }}</pre></dd>
+    <dt>Subject / valid until</dt><dd>{% if w.subject.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ w.subject }}</code>{% endif %}{% if !w.not_after.is_empty() %} · {{ w.not_after }}{% endif %}</dd>
+  </dl>
+  <p class="muted small">Compare it on the machine, in an elevated PowerShell (the output must equal the fingerprint above, without the colons):</p>
+  <div class="cluster"><pre class="fp" id="winrm-verify">{{ w.verify_command }}</pre><button type="button" class="btn btn-sm" data-copy="#winrm-verify" aria-label="Copy the command">Copy</button></div>
+  {% else %}
+  <div class="alert alert-warn" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body"><strong>HTTP: the machine's identity cannot be verified.</strong> <code>http://{{ w.address }}:{{ w.port }}</code> answers. adctl will use NTLM or Kerberos with message encryption (never Basic authentication), so the password and the script are not sent in clear text, but nothing proves that this address is the machine you mean. Prefer HTTPS.</div></div>
+  {% endif %}
+  <form method="post" action="/servers/windows/{{ m.name }}/winrm/join" class="form-grid" autocomplete="off" data-confirm="Run the domain join on {{ w.address }} now? The machine is renamed to {{ m.name }} if needed and restarts once or twice." data-confirm-action="Join now">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="address" value="{{ w.address }}"><input type="hidden" name="port" value="{{ w.port }}"><input type="hidden" name="scheme" value="{% if w.https %}https{% else %}http{% endif %}"><input type="hidden" name="fingerprint" value="{{ w.fingerprint }}">
+    <div class="field">
+      <label for="wr-user">Local administrator <span class="req" aria-hidden="true">*</span></label>
+      <input id="wr-user" name="username" required maxlength="104" placeholder="Administrator" autocapitalize="none" spellcheck="false" autocomplete="off" aria-describedby="wr-user-help">
+      <span class="help" id="wr-user-help">An account of the machine itself, for example <code>Administrator</code> or <code>.\admin</code>.</span>
+    </div>
+    <div class="field">
+      <label for="wr-pw">Password <span class="req" aria-hidden="true">*</span></label>
+      <input id="wr-pw" name="password" type="password" required autocomplete="off" aria-describedby="wr-pw-help">
+      <span class="help" id="wr-pw-help">Held in memory for this job only.</span>
+    </div>
+    <div class="field span-all"><label class="check"><input type="checkbox" name="confirmed" value="1" required> {% if w.https %}I compared the fingerprint with the machine{% else %}I accept that the machine's identity is not verified (HTTP){% endif %}</label></div>
+    <div class="form-actions">
+      <button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Join over WinRM</button>
+      <a class="btn" href="/servers/windows/{{ m.name }}#winrm">Start over</a>
+    </div>
+  </form>
+  {% else %}
+  <form method="post" action="/servers/windows/{{ m.name }}/winrm/probe" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="wr-addr">Machine address <span class="req" aria-hidden="true">*</span></label>
+      <input id="wr-addr" name="address" required maxlength="253" placeholder="10.0.11.28" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="wr-scheme">Connection</label>
+      <select id="wr-scheme" name="scheme" aria-describedby="wr-scheme-help">
+        <option value="https" selected>HTTPS, port 5986 (recommended)</option>
+        <option value="http">HTTP, port 5985 (encrypted messages, identity not verified)</option>
+      </select>
+      <span class="help" id="wr-scheme-help">Nothing is sent yet: the next step shows the machine's certificate for you to confirm.</span>
+    </div>
+    <div class="field"><label for="wr-port">Port</label><input id="wr-port" name="port" inputmode="numeric" pattern="[0-9]{1,5}" placeholder="default"></div>
+    <div class="form-actions"><button class="btn"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>Check the machine</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="h-attrs">
   <div class="card-head"><h2 id="h-attrs">Computer account</h2></div>
   <dl class="kv">

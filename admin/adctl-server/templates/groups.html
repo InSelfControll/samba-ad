@@ -39,7 +39,18 @@
         </span>
         {% else %}<span class="tag">{{ m }}</span>{% endif %}
       {% endfor %}
-      {% if g.members.is_empty() %}<span class="muted">no members</span>{% endif %}
+      {% for m in g.contacts %}
+        {% if page.can_write %}
+        <span class="tag tag-contact" title="Mail contact"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-mail"></use></svg>{{ m }}
+          <form method="post" action="/groups/{{ g.name }}/members/remove" data-confirm="Remove the mail contact {{ m }} from {{ g.name }}?" data-confirm-action="Remove">
+            <input type="hidden" name="csrf" value="{{ page.csrf }}">
+            <input type="hidden" name="member" value="{{ m }}">
+            <button class="icon-x" aria-label="Remove contact {{ m }} from {{ g.name }}" title="Remove contact {{ m }} from {{ g.name }}"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+          </form>
+        </span>
+        {% else %}<span class="tag tag-contact" title="Mail contact"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-mail"></use></svg>{{ m }}</span>{% endif %}
+      {% endfor %}
+      {% if g.members.is_empty() && g.contacts.is_empty() %}<span class="muted">no members</span>{% endif %}
       </div>
     </td>
     {% if page.can_write %}
@@ -47,7 +58,7 @@
       <form method="post" action="/groups/{{ g.name }}/members/add" class="input-row">
         <input type="hidden" name="csrf" value="{{ page.csrf }}">
         <label class="visually-hidden" for="add-{{ g.name }}">Add a member to {{ g.name }}</label>
-        <input id="add-{{ g.name }}" name="member" list="members" placeholder="user or group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false">
+        <input id="add-{{ g.name }}" name="member" list="{% if g.kind.is_distribution() %}members-and-contacts{% else %}members{% endif %}" placeholder="{% if g.kind.is_distribution() %}user, group or contact{% else %}user or group{% endif %}" required pattern="[a-z0-9_][a-z0-9_.\-]{0,62}" autocapitalize="none" spellcheck="false">
         <button class="btn btn-sm">Add</button>
       </form>
       <details class="inline-details"><summary>{% if g.kind.is_distribution() %}Convert to security group{% else %}Convert to distribution list{% endif %}</summary>
@@ -76,6 +87,57 @@
 </table>
 </div>
 <datalist id="members">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}</datalist>
+<datalist id="members-and-contacts">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}{% for c in contacts %}<option value="{{ c.name }}" label="contact · {{ c.mail }}">{% endfor %}</datalist>
+
+<section class="card card-flush" id="contacts" aria-labelledby="h-contacts">
+  <div class="card-head"><h2 id="h-contacts">Mail contacts <span class="count">{{ contacts.len() }}</span></h2></div>
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Contact</th><th scope="col">Mail</th><th scope="col">OU</th><th scope="col">Member of</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for c in contacts %}
+    <tr id="contact-{{ c.name }}">
+      <td class="row-title" data-label="Contact"><strong>{{ c.name }}</strong>{% if !c.display_name.is_empty() && c.display_name != c.name %}<span class="sub">{{ c.display_name }}</span>{% endif %}</td>
+      <td data-label="Mail"><code>{{ c.mail }}</code></td>
+      <td data-label="OU"><a class="cell-link" href="/organization?ou={{ c.ou|urlencode }}#ou"><code>{{ c.ou }}</code></a></td>
+      <td data-label="Member of" class="cell-wide"><div class="tags">{% for l in c.lists %}<span class="tag">{{ l }}</span>{% endfor %}{% if c.lists.is_empty() %}<span class="muted">no list yet</span>{% endif %}</div></td>
+      {% if page.can_write %}
+      <td class="actions">
+        <form method="post" action="/groups/contacts/{{ c.name }}/delete" data-confirm="Delete the mail contact {{ c.name }}? It is removed from every distribution list." data-confirm-action="Delete"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm btn-danger">Delete</button></form>
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    {% if contacts.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}5{% else %}4{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-mail"></use></svg><strong>No mail contacts</strong>Create one below, then add it to a distribution list by its name.</td></tr>{% endif %}
+    </tbody>
+  </table>
+  </div>
+  <div class="card-pad"><p class="muted small">An outside mail address that can be a member of a distribution list. A contact is not an account: no password, no login, invisible on Linux. <a href="/help/distribution-lists#mail-contacts">About mail contacts</a></p></div>
+</section>
+
+{% if page.can_write %}
+<details class="disclosure" id="new-contact">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New mail contact<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/groups/contacts" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="nc-name">Name <span class="req" aria-hidden="true">*</span></label>
+      <input id="nc-name" name="name" required pattern="[a-z0-9][a-z0-9_.\-]{0,62}" maxlength="63" placeholder="jane.doe-acme" autocapitalize="none" spellcheck="false" aria-describedby="nc-name-err">
+      <span class="error" id="nc-name-err">Lower-case letters, digits, <code>_ . -</code>; must differ from every user and group name.</span>
+    </div>
+    <div class="field">
+      <label for="nc-mail">Mail address <span class="req" aria-hidden="true">*</span></label>
+      <input id="nc-mail" name="mail" type="email" required maxlength="254" placeholder="jane.doe@partner.example" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="field"><label for="nc-display">Display name</label><input id="nc-display" name="display_name" maxlength="128" placeholder="Jane Doe (Acme)"></div>
+    <div class="field"><label for="nc-desc">Description</label><input id="nc-desc" name="description" maxlength="128"></div>
+    {% call ou::picker(contact_picker, "nc-ou", "ou", "Organizational unit", "Where the contact object is created.") %}{% endcall %}
+    <div class="form-actions"><button type="submit" class="btn btn-primary">Create contact</button></div>
+  </form>
+  </div>
+</details>
+{% endif %}
 
 {% if page.can_write && !groups.is_empty() %}
 <details class="disclosure" id="move-groups-box">
@@ -128,7 +190,7 @@
           <input id="ng-manager" name="managed_by" list="members" placeholder="user or group" pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false">
         </div>
       </div>
-      <p class="muted small">A distribution list delivers mail only when a mail system reads it from the directory: Postfix with an LDAP map, Exchange, or a Microsoft 365 / Google Workspace directory sync. adctl stores the address and the members (users and groups; mail contacts are not supported); it does not send mail. <a href="/help/distribution-lists">About distribution lists</a>.</p>
+      <p class="muted small">A distribution list delivers mail only when a mail system reads it from the directory: Postfix with an LDAP map, Exchange, or a Microsoft 365 / Google Workspace directory sync. adctl stores the address and the members (users, groups and <a href="#contacts">mail contacts</a>); it does not send mail. <a href="/help/distribution-lists">About distribution lists</a>.</p>
     </fieldset>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Create group</button>

@@ -124,14 +124,16 @@ the Groups page shows the membership.
    exist for Linux. The Groups page lists exactly those; **Domain controllers →
    POSIX audit** flags members without attributes. Create the group through
    adctl (it allocates the gid) or fix it with `adposix group ensure <name>`.
-2. **Cache.** The host may still hold the old answer for up to
-   `entry_cache_timeout` (300 s in production). Force a refresh with
-   `sss_cache -E` (everything) or `sss_cache -u <user>` and look again.
+2. **Cache.** `id user` (a lookup without a login) may show the old answer
+   for up to the revocation window (300 s); a new login shows the current
+   one. To refresh every server at once use **Users → Revoke now**; on one
+   host `sss_cache -u <user>` does the same.
 3. **Which DC is the host talking to?** A host bound to the second DC sees a
    change only after replication; check **Domain controllers** for replication
    problems and compare `samba-tool group listmembers <group>` on both DCs.
 4. **Open sessions.** A user who was already logged in keeps the groups of
-   that session until logout; `loginctl terminate-user <user>` ends it.
+   that session until logout; **Revoke now** with *Also end running
+   sessions* ends them on every server.
 5. **Nested groups.** SSSD resolves nesting, but every level needs a
    `gidNumber`. The Group permissions page marks nested groups.
 6. **Not a login group after all?** Resolving a group and being allowed to log

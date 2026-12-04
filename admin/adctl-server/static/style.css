@@ -379,6 +379,8 @@ details.inline-details > .body { margin-top: var(--s-2); padding: var(--s-3); ba
 .tag { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); padding: 1px 8px; border-radius: var(--r-sm); font-size: var(--t-xs); font-family: var(--mono); white-space: nowrap; max-width: 100%; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag form { display: contents; }
+.tag-contact { border-style: dashed; }
+.tag-contact > .icon { flex: none; }
 
 /* alerts, flash and toasts */
 .alert { display: flex; gap: var(--s-3); align-items: flex-start; padding: var(--s-3) var(--s-4); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface); color: var(--text); margin-bottom: var(--s-4); }

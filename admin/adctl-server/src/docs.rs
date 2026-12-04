@@ -52,6 +52,10 @@ const SOURCES: &[Source] = &[
         markdown: include_str!("../docs/windows.md"),
     },
     Source {
+        slug: "macos",
+        markdown: include_str!("../docs/macos.md"),
+    },
+    Source {
         slug: "backups",
         markdown: include_str!("../docs/backups.md"),
     },

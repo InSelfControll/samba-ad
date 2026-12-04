@@ -70,10 +70,63 @@ ever target them.
 
 ## Remote mode (WinRM)
 
-Running the script remotely over WinRM (NTLM/HTTPS, local administrator
-credential supplied once) is not implemented in this version: the join is
-"download, run as administrator" on the machine or through your existing
-management channel (RDP). The JSON API makes scripting easy:
+Optional. Instead of carrying the script to the machine, adctl can run it
+there over WinRM. You need a local administrator account of the machine and
+WinRM enabled on it; everything else is the same join.
+
+**Once, on the machine** (elevated PowerShell):
+
+```
+Enable-PSRemoting -Force -SkipNetworkProfileCheck
+# local administrators other than the built-in "Administrator" need this
+# to be administrators over the network:
+New-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System -Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force
+# HTTPS listener with a self-signed certificate
+$cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME -CertStoreLocation Cert:\LocalMachine\My
+New-Item WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force
+New-NetFirewallRule -DisplayName 'WinRM HTTPS (adctl)' -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow
+```
+
+**In adctl**, on the page of the pre-staged machine (*Optional · Let adctl run
+the join over WinRM*):
+
+1. **Check the machine**: give its address. adctl looks at the listener and
+   shows the **SHA-256 fingerprint of its certificate**. No credential has
+   been sent yet.
+2. **Compare the fingerprint on the machine.** The page shows a PowerShell
+   command that prints it there. This is the same idea as an SSH host key: a
+   self-signed certificate proves nothing by itself, the comparison does.
+   adctl remembers the confirmed certificate per address and warns loudly if
+   a different one answers later.
+3. Enter the **local administrator** and its password, tick the confirmation
+   and **Join over WinRM**. The password is used for this one job; it is not
+   stored, not logged and not part of any command line.
+4. The job shows the script's output as it runs. If the computer name
+   differs, the machine is renamed and restarted, then joined, then restarted
+   again; adctl waits for each restart (up to 10 minutes) and finally
+   verifies the membership (`nltest /sc_verify`). The Servers page then shows
+   **joined**.
+
+What is protected and what is not:
+
+| Connection | Password and script on the wire | Is it really that machine? |
+|---|---|---|
+| **HTTPS 5986** (default) | TLS | yes, if you compared the fingerprint; every connection of the job must present exactly that certificate |
+| **HTTP 5985** | encrypted by NTLM or Kerberos message encryption | **not verified**; adctl says so and asks you to accept it |
+
+Basic authentication is never used, on either port. adctl authenticates with
+NTLM (or Kerberos where available).
+
+The copy of the script that the job writes to the machine
+(`C:\ProgramData\adctl\join-<NAME>.ps1`, readable by Administrators and
+SYSTEM only) is deleted when the join is done or has failed. After the join
+you may disable WinRM again (`Disable-PSRemoting`, remove the listener and the
+firewall rule); adctl does not need it afterwards.
+
+Requires the Python module `pypsrp` in adctl's environment; `adctl install`
+adds it. If it is missing the job says so.
+
+API:
 
 ```
 POST /api/v1/windows {"name":"WS-01","ou":null,"description":"","dns_dcs":[]}
@@ -81,9 +134,24 @@ POST /api/v1/windows {"name":"WS-01","ou":null,"description":"","dns_dcs":[]}
 GET  /api/v1/windows/{name}/script/{token}      → join-WS-01.ps1 (text/plain)
 GET  /api/v1/windows | /windows/{name}
 POST /api/v1/windows/{name}/regenerate | /cancel      DELETE /api/v1/windows/{name}
+POST /api/v1/windows/{name}/winrm/probe {"address":"10.0.0.50","https":true}
+  → {fingerprint, fingerprint_display, subject, not_after, pin, verify_command}
+POST /api/v1/windows/{name}/winrm/join
+     {"address","https":true,"fingerprint","username","password"}  → 202 {job}
 ```
 
 ## Troubleshooting
+
+**Remote mode: `WinRM connection or logon failed`** — wrong user or
+password, the account is not an administrator over the network (see
+`LocalAccountTokenFilterPolicy` above), or the WinRM service is not running.
+`the WinRM certificate changed` means a different certificate answered than
+the one you confirmed: check the machine before trying again.
+
+**Remote mode: the script says `already a member`** — the machine still
+belongs to a domain (possibly one whose computer account was deleted). Leave
+it on the machine first (`Remove-Computer -WorkgroupName WORKGROUP`, restart),
+then join.
 
 **Preflight: cannot resolve `_ldap._tcp.dc._msdcs.<domain>`** — the DNS
 servers set by the script are not the DCs, or UDP/TCP 53 to them is blocked.

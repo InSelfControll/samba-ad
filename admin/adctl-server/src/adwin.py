@@ -128,14 +128,28 @@ def computers():
 
 
 def ensure_ou(rel):
-    """Create every missing level of a relative OU path (right to left)."""
-    parts = rel.split(",")
+    """Create every missing level of a relative OU path (top down). `rel` is
+    an escaped RFC 4514 path (adctl-core validate::ou_path); ldb parses it, so
+    an escaped character can never split or extend the DN."""
+    dn = ldb.Dn(db, rel + "," + BASE)
+    if not dn.validate():
+        sys.exit("bad OU path")
+    chain = []
+    cur = ldb.Dn(db, str(dn))
+    while str(cur).lower() != BASE.lower():
+        if len(chain) > 32 or cur.get_rdn_name().upper() != "OU":
+            sys.exit("bad OU path")
+        chain.append(ldb.Dn(db, str(cur)))
+        cur = cur.parent()
     created = []
-    for i in range(len(parts) - 1, -1, -1):
-        dn = ",".join(parts[i:]) + "," + BASE
-        if not db.search(base=BASE, scope=ldb.SCOPE_SUBTREE, expression="(distinguishedName=%s)" % dn, attrs=["dn"]):
-            db.add({"dn": dn, "objectClass": "organizationalUnit"})
-            created.append(dn)
+    for d in reversed(chain):
+        try:
+            db.search(base=d, scope=ldb.SCOPE_BASE, attrs=["dn"])
+        except ldb.LdbError as e:
+            if e.args[0] != ldb.ERR_NO_SUCH_OBJECT:
+                raise
+            db.add({"dn": d, "objectClass": "organizationalUnit"})
+            created.append(str(d))
     return created
 
 

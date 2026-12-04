@@ -20,9 +20,30 @@ Active Directory has two kinds of groups:
 - optionally a description and *Managed by* (a user or group);
 - the OU.
 
-Members are added like for any group. A list can contain users and other
-groups. External mail contacts are **not** supported by adctl; create contact
-objects with the Windows tools if you need them.
+Members are added like for any group. A list can contain users, other
+groups and [mail contacts](#mail-contacts).
+
+## Mail contacts
+
+A mail contact is an address **outside** your directory (a partner, a
+customer, an external mailbox) that should receive the mail of a list. In AD
+it is a `contact` object: a name and a mail address, nothing else. It is not
+an account. It has no password, cannot log in anywhere, has no uid and is
+invisible on Linux hosts.
+
+1. **Groups → New mail contact**: a name (lower-case, like an account name;
+   it must differ from every user and group name), the mail address (unique
+   in the directory), optionally a display name and the OU.
+2. Add it to a distribution list on the **Groups** page: type the contact's
+   name into the list's *Add member* field. Contact members are shown with a
+   mail icon.
+3. **Delete** removes the contact and its memberships.
+
+A contact can only be a member of a **distribution list**; adctl refuses to
+put one into a security group, where it could never mean anything.
+
+API: `GET/POST /api/v1/contacts`, `DELETE /api/v1/contacts/{name}`; membership
+through the normal `POST /api/v1/groups/{list}/members`.
 
 ## Mail is delivered by a mail system, not by adctl
 

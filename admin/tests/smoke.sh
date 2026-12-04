@@ -562,6 +562,128 @@ for o in "OU=Groups,$OU_A_REL" "$OU_B_REL" "$OU_A_REL" "OU=Teams"; do api alice 
 api alice GET /api/v1/ous | python3 -c "import json,sys; d=json.load(sys.stdin); assert not [o for o in d['ous'] if 'Smoke' in o['rel'] or o['rel']=='OU=Teams'], [o['rel'] for o in d['ous']]" && ok "organization test OUs removed (tree as before)" || fail "organization cleanup"
 api alice GET '/api/v1/audit?limit=600' | python3 -c "import json,sys; a={e['action'] for e in json.load(sys.stdin)}; need={'ou.create','ou.update','ou.delete','ou.delegate','object.move','list.create','group.convert','group.delete','gpo.link','gpo.unlink','team.create','team.remove','inventory.computer_ou'}; assert need<=a, need-a" && ok "audit has ou.*, object.move, list.create, group.convert/delete, gpo.link/unlink, team.*, inventory.computer_ou" || fail "organization audit entries"
 
+# ---- 4e. revoke now, mail contacts, per-host computer OU, Windows OU names, WinRM --
+section "revoke now"
+RG=linux-adctl-rv-$T
+api alice POST /api/v1/groups "{\"name\":\"$RG\",\"description\":\"smoke revoke\"}" >/dev/null; [[ $CODE == 201 ]] && ok "group $RG created" || fail "create $RG -> $CODE $(cat "$TMP/out")"
+api alice POST "/api/v1/groups/$RG/members" '{"member":"dave"}' > "$TMP/rv_add.json"; [[ $CODE == 200 ]] && grep -q 'replicated to dc2' "$TMP/rv_add.json" && ok "member add reports the push to the other DC ($(jq_ 'd["messages"][-1]' < "$TMP/rv_add.json"))" || fail "member add -> $CODE $(cat "$TMP/rv_add.json")"
+podman exec dc2 samba-tool group listmembers "$RG" 2>/dev/null | grep -qx dave && ok "dc2 already has the membership when the request returns" || fail "dc2 does not have the membership yet"
+# a lookup without a login may be cached for the revocation window: drop dave's entry so the clients cache the NEW membership now
+for c in client1 client2; do podman exec $c sh -c 'sss_cache -u dave; id -nG dave' >/dev/null 2>&1; done
+podman exec client1 id -nG dave | grep -qw "$RG" && podman exec client2 id -nG dave | grep -qw "$RG" && ok "client1 and client2 have cached dave's membership of $RG" || fail "clients do not see the membership"
+podman exec -d client1 runuser -u dave -- sleep 600; podman exec -d client2 runuser -u dave -- sleep 600; sleep 1
+podman exec client1 pgrep -u dave sleep >/dev/null && ok "dave has a running process on client1 (stands for an open session)" || fail "could not start a process as dave"
+api carol POST /api/v1/users/dave/revoke-now '{}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot revoke -> 403" || fail "viewer revoke -> $CODE"
+api alice POST /api/v1/users/dave/revoke-now '{"kill_sessions":true}' >/dev/null; [[ $CODE == 400 ]] && ok "ending sessions without confirmation -> 400" || fail "unconfirmed kill -> $CODE"
+api alice POST /api/v1/users/nosuchuser/revoke-now '{}' >/dev/null; [[ $CODE == 404 ]] && ok "unknown user -> 404" || fail "unknown user -> $CODE"
+api alice POST /api/v1/users/root/revoke-now '{}' >/dev/null; [[ $CODE == 404 || $CODE == 400 ]] && ok "root is not an AD user -> $CODE" || fail "root -> $CODE"
+api alice POST /api/v1/users/dave/revoke-now '{"groups":["no-such-group"]}' >/dev/null; [[ $CODE == 404 ]] && ok "unknown group -> 404" || fail "unknown group -> $CODE"
+api alice DELETE "/api/v1/groups/$RG/members/dave" > "$TMP/rv_rm.json"; [[ $CODE == 200 ]] && grep -q 'replicated to dc2' "$TMP/rv_rm.json" && ok "membership removed and replicated" || fail "member remove -> $CODE $(cat "$TMP/rv_rm.json")"
+api alice POST /api/v1/users/dave/revoke-now "{\"groups\":[\"$RG\"],\"kill_sessions\":true,\"confirm\":\"dave\"}" > "$TMP/job.json"; [[ $CODE == 202 ]] && ok "revoke-now job started" || fail "revoke-now -> $CODE $(cat "$TMP/out")"
+RJ=$(jq_ 'd["job"]["id"]' < "$TMP/job.json"); st=$(wait_job alice "$RJ")
+# client4 (onboarded above with a sudo user whose password adctl does not keep) cannot be
+# entered without that password: it must be reported as failed, the rest still done
+if grep -q 'client4' "$ROOT/ansible/inventories/lab/hosts.yml"; then
+  api alice GET "/api/v1/jobs/$RJ" | python3 -c "import json,sys; d=json.load(sys.stdin); o='\n'.join(d['output']); assert d['status']=='failed' and 'fatal: [client4]' in o and 'Missing sudo password' in o, d['status']" && ok "revoke-now job: client4 (needs a sudo password) reported as failed, job marked failed" || { fail "revoke-now job $st"; job_tail "$RJ" 25; }
+else
+  [[ $st == succeeded ]] && ok "revoke-now job succeeded" || { fail "revoke-now job $st"; job_tail "$RJ" 25; }
+fi
+api alice GET "/api/v1/jobs/$RJ" > "$TMP/rvjob.json"
+python3 -c "import json; o='\n'.join(json.load(open('$TMP/rvjob.json'))['output']); assert 'replicated to dc2' in o, 'no replication line'; [None for c in ('client1','client2','client3') if ('REVOKE-NOW '+c) in o or (_ for _ in ()).throw(AssertionError(c))]; assert 'after ending sessions: 0' in o" && ok "job output: replication to dc2, one REVOKE-NOW line per host, sessions ended" || fail "job output incomplete"
+podman exec client1 pgrep -u dave sleep >/dev/null || podman exec client2 pgrep -u dave sleep >/dev/null && fail "dave still has processes" || ok "dave's processes are gone on client1 and client2"
+podman exec client1 id -nG dave | grep -qw "$RG" || podman exec client2 id -nG dave | grep -qw "$RG" && fail "a client still shows the removed membership right after revoke-now" || ok "id dave on client1/client2 no longer shows $RG immediately after the job (no cache wait)"
+# an unreachable host is reported and fails the job, the others are still done
+api alice POST /api/v1/hosts '{"name":"ghost9","group":"staging","join":false}' >/dev/null; [[ $CODE == 201 || $CODE == 200 || $CODE == 202 ]] && ok "inventory host ghost9 added (no such machine)" || fail "add ghost9 -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/users/dave/revoke-now '{}' > "$TMP/job.json"; RJ2=$(jq_ 'd["job"]["id"]' < "$TMP/job.json"); st=$(wait_job alice "$RJ2")
+api alice GET "/api/v1/jobs/$RJ2" > "$TMP/rvjob2.json"
+python3 -c "import json; o='\n'.join(json.load(open('$TMP/rvjob2.json'))['output']); assert 'ghost9' in o and ('UNREACHABLE' in o or 'unreachable=1' in o or 'FAILED' in o), o[-600:]; assert 'REVOKE-NOW client1' in o and 'sessions left running' in o" && [[ $st == failed ]] && ok "unreachable host: job failed, ghost9 named, reachable hosts still processed" || { fail "unreachable-host report (job $st)"; job_tail "$RJ2" 15; }
+api alice DELETE "/api/v1/hosts/ghost9?group=staging" >/dev/null; [[ $CODE == 200 ]] && ok "ghost9 removed again" || fail "remove ghost9 -> $CODE"
+grep -q ghost9 "$ROOT/ansible/inventories/lab/hosts.yml" && fail "ghost9 still in hosts.yml" || ok "hosts.yml has no ghost9"
+curl -sk -b "$TMP/cj-alice" "$BASE/users" > "$TMP/users.html"; grep -q 'action="/users/dave/revoke-now"' "$TMP/users.html" && grep -q 'Also end running sessions' "$TMP/users.html" && ok "Users page: Revoke now form with the end-sessions checkbox" || fail "Users page lacks Revoke now"
+curl -sk -b "$TMP/cj-alice" "$BASE/groups?ok=x&revoke=dave&rgroup=$RG" | grep -q 'id="revoke-offer"' && ok "offer 'Apply on all servers now?' after a removal" || fail "no revoke offer"
+curl -sk -b "$TMP/cj-alice" "$BASE/users?ok=x&revoke=%3Cscript%3E" | grep -q 'id="revoke-offer"' && fail "offer rendered for an invalid name" || ok "offer not rendered for a non-account name"
+curl -sk -b "$TMP/cj-carol" "$BASE/users?ok=x&revoke=dave" | grep -q 'id="revoke-offer"' && fail "viewer sees the revoke offer" || ok "viewer is not offered Revoke now"
+curl -sk -b "$TMP/cj-alice" "$BASE/help/how-to" | grep -q 'id="revoke-now"' && ok "help: how-to#revoke-now" || fail "help anchor revoke-now"
+podman exec dc1 samba-tool group delete "$RG" >/dev/null 2>&1
+
+section "mail contacts"
+CT=smk-contact-$T; DL=dl-smk-$T
+api alice POST /api/v1/groups "{\"name\":\"$DL\",\"kind\":\"distribution\",\"mail\":\"$DL@$DOMAIN\"}" >/dev/null; [[ $CODE == 201 ]] && ok "distribution list $DL" || fail "create list -> $CODE $(cat "$TMP/out")"
+api carol POST /api/v1/contacts "{\"name\":\"$CT\",\"mail\":\"$CT@partner.example\"}" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot create a contact -> 403" || fail "viewer contact -> $CODE"
+api alice POST /api/v1/contacts '{"name":"Bad Name","mail":"x@partner.example"}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid contact name -> 400" || fail "bad contact name -> $CODE"
+api alice POST /api/v1/contacts "{\"name\":\"$CT\",\"mail\":\"not-a-mail\"}" >/dev/null; [[ $CODE == 400 ]] && ok "invalid mail -> 400" || fail "bad mail -> $CODE"
+api alice POST /api/v1/contacts "{\"name\":\"dave\",\"mail\":\"dave@partner.example\"}" >/dev/null; [[ $CODE == 409 || $CODE == 400 ]] && ok "contact named like a user -> $CODE" || fail "contact=user name -> $CODE"
+api alice POST /api/v1/contacts "{\"name\":\"$CT\",\"mail\":\"$CT@partner.example\",\"display_name\":\"Jane Doe (Partner)\"}" >/dev/null; [[ $CODE == 201 ]] && ok "mail contact $CT created" || fail "create contact -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/contacts "{\"name\":\"$CT\",\"mail\":\"other-$T@partner.example\"}" >/dev/null; [[ $CODE == 409 ]] && ok "duplicate contact -> 409" || fail "duplicate contact -> $CODE"
+api alice POST /api/v1/contacts "{\"name\":\"$CT-2\",\"mail\":\"$CT@partner.example\"}" >/dev/null; [[ $CODE == 409 ]] && ok "mail address already used -> 409" || fail "duplicate mail -> $CODE"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb "(&(objectClass=contact)(cn=$CT))" mail objectClass 2>/dev/null > "$TMP/ct.ldif"; grep -q "^mail: $CT@partner.example" "$TMP/ct.ldif" && ! grep -qi 'objectClass: user' "$TMP/ct.ldif" && ok "AD: contact object with mail, not an account" || fail "AD contact: $(head -5 "$TMP/ct.ldif")"
+api alice POST "/api/v1/groups/$DL/members" "{\"member\":\"$CT\"}" > "$TMP/ctadd.json"; [[ $CODE == 200 ]] && grep -q "mail contact $CT added to $DL" "$TMP/ctadd.json" && ok "contact added to the distribution list" || fail "contact member add -> $CODE $(cat "$TMP/ctadd.json")"
+api alice POST "/api/v1/groups/linux-app-readers/members" "{\"member\":\"$CT\"}" >/dev/null; [[ $CODE == 400 || $CODE == 409 ]] && ok "contact refused as member of a security group -> $CODE" || fail "contact into security group -> $CODE"
+api alice GET /api/v1/groups | python3 -c "import json,sys; g=[x for x in json.load(sys.stdin) if x['name']=='$DL'][0]; assert g['contacts']==['$CT'] and g['members']==[], g" && ok "list shows the contact as a contact member" || fail "group listing"
+api alice GET /api/v1/contacts | python3 -c "import json,sys; c=[x for x in json.load(sys.stdin) if x['name']=='$CT'][0]; assert c['lists']==['$DL'] and c['mail']=='$CT@partner.example' and c['display_name']=='Jane Doe (Partner)', c" && ok "GET contacts: mail, display name, lists" || fail "contacts listing"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=$DL)" member 2>/dev/null | grep -q "^member: CN=$CT," && ok "AD: the list's member attribute names the contact" || fail "AD member attribute"
+podman exec client1 getent passwd "$CT" >/dev/null 2>&1 && fail "contact visible on Linux" || ok "contact is invisible on Linux (getent passwd)"
+curl -sk -b "$TMP/cj-alice" "$BASE/groups" > "$TMP/groups.html"; grep -q "id=\"contact-$CT\"" "$TMP/groups.html" && grep -q 'tag-contact' "$TMP/groups.html" && grep -q 'action="/groups/contacts"' "$TMP/groups.html" && ok "Groups page: contact table, contact member tag, create form" || fail "Groups page lacks contacts"
+api alice DELETE "/api/v1/groups/$DL/members/$CT" >/dev/null; [[ $CODE == 200 ]] && ok "contact removed from the list" || fail "contact member remove -> $CODE $(cat "$TMP/out")"
+api alice POST "/api/v1/groups/$DL/members" "{\"member\":\"$CT\"}" >/dev/null
+api alice DELETE "/api/v1/contacts/$CT" > "$TMP/ctdel.json"; [[ $CODE == 200 ]] && grep -q 'removed from 1 list' "$TMP/ctdel.json" && ok "contact deleted, membership removed with it" || fail "contact delete -> $CODE $(cat "$TMP/ctdel.json")"
+api alice GET /api/v1/groups | python3 -c "import json,sys; g=[x for x in json.load(sys.stdin) if x['name']=='$DL'][0]; assert g['contacts']==[], g" && ok "list no longer has the contact" || fail "list still has the contact"
+api alice DELETE "/api/v1/groups/$DL" >/dev/null; [[ $CODE == 200 ]] && ok "list deleted" || fail "delete list -> $CODE"
+curl -sk -b "$TMP/cj-alice" "$BASE/help/distribution-lists" | grep -q 'id="mail-contacts"' && ok "help: distribution-lists#mail-contacts" || fail "help anchor mail-contacts"
+
+section "computer OU of one existing host"
+HOU=HostOU$T; HOUREL="OU=$HOU,OU=Linux,OU=Computers"
+api carol PUT /api/v1/hosts/client2/computer_ou '{}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer -> 403" || fail "viewer host ou -> $CODE"
+api alice PUT /api/v1/hosts/nosuchhost/computer_ou '{"ou":"OU=Linux,OU=Computers"}' >/dev/null; [[ $CODE == 404 ]] && ok "unknown host -> 404" || fail "unknown host -> $CODE"
+api alice PUT /api/v1/hosts/client2/computer_ou '{"ou":"CN=Computers"}' >/dev/null; [[ $CODE == 400 ]] && ok "a CN= container is refused -> 400" || fail "CN container -> $CODE"
+api alice PUT /api/v1/hosts/client2/computer_ou "{\"ou\":\"OU=Linux,OU=Computers\",\"new_ou\":\"$HOU\",\"move_now\":true}" > "$TMP/hou.json"; [[ $CODE == 200 ]] && ok "client2: computer OU set to a new OU, object moved now" || fail "host ou -> $CODE $(cat "$TMP/out")"
+grep -A3 '^ *client2:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ad_computer_ou: $HOUREL" && ok "hosts.yml: client2 has its own ad_computer_ou" || fail "hosts.yml not updated: $(grep -A3 'client2:' "$ROOT/ansible/inventories/lab/hosts.yml" | tr '\n' ' ')"
+podman exec dc1 samba-tool computer show client2 2>/dev/null | grep -qi "^dn: CN=client2,$HOUREL," && ok "AD: CLIENT2 is now in $HOUREL" || fail "AD: client2 not moved: $(podman exec dc1 samba-tool computer show client2 2>/dev/null | head -1)"
+podman exec client2 adcli testjoin --domain=$DOMAIN >/dev/null 2>&1 && podman exec client2 id alice >/dev/null 2>&1 && ok "client2 still joined after the move (testjoin, id alice)" || fail "client2 broken after the move"
+git -C "$ROOT" log -1 --format=%s | grep -q 'ad_computer_ou of host client2' && ok "inventory change committed" || fail "no commit: $(git -C "$ROOT" log -1 --format=%s)"
+api alice GET /api/v1/hosts | python3 -c "import json,sys; h=[x for x in json.load(sys.stdin) if x['name']=='client2'][0]; assert h['vars']['ad_computer_ou']=='$HOUREL', h['vars']" && ok "API: client2 reports the new OU" || fail "API host vars"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers" | grep -q 'id="host-computer-ou"' && ok "Servers page: per-host computer OU form" || fail "Servers page lacks the host form"
+api alice POST /api/v1/move '{"kind":"computer","names":["client2"],"target":"OU=Linux,OU=Computers"}' >/dev/null; [[ $CODE == 200 ]] && ok "client2 moved back" || fail "move back -> $CODE $(cat "$TMP/out")"
+api alice PUT /api/v1/hosts/client2/computer_ou '{}' > "$TMP/hou2.json"; [[ $CODE == 200 ]] && ! grep -A3 '^ *client2:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ad_computer_ou: $HOUREL" && ok "client2 inherits again (own value removed from hosts.yml)" || fail "inherit -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q "$HOUREL")" >/dev/null; [[ $CODE == 200 ]] && ok "test OU deleted" || fail "delete $HOUREL -> $CODE $(cat "$TMP/out")"
+git -C "$ROOT" diff --quiet HEAD -- ansible/inventories/lab/hosts.yml && ok "hosts.yml committed state is clean" || fail "hosts.yml has uncommitted changes"
+
+section "Windows OU names (same rule as the Organization page) and WinRM remote mode"
+WIN2=SMK2-$T; WOU="OU=R&D (Lab #2) $T,OU=Windows,OU=Computers"
+python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "ou": sys.argv[2]}))' "$WIN2" "$WOU" > "$TMP/win2req.json"
+api alice POST /api/v1/windows "$(cat "$TMP/win2req.json")" > "$TMP/win3.json"; [[ $CODE == 201 ]] && ok "pre-staged $WIN2 in an OU named 'R&D (Lab #2) $T'" || fail "windows create with special OU -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool computer show "$WIN2" 2>/dev/null | grep -qF "dn: CN=$WIN2,${WOU//#/\\#}," && podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb -b "DC=ad,DC=example,DC=com" "(&(objectClass=organizationalUnit)(ou=R&D \\28Lab #2\\29 $T))" ou 2>/dev/null | grep -qxF "ou: R&D (Lab #2) $T" && ok "AD: account is in exactly that OU (ou attribute 'R&D (Lab #2) $T')" || fail "AD dn: $(podman exec dc1 samba-tool computer show "$WIN2" 2>/dev/null | head -1)"
+python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "ou": "OU=a\\,b,OU=Windows,OU=Computers"}))' "X$WIN2" > "$TMP/win2bad.json"
+api alice POST /api/v1/windows "$(cat "$TMP/win2bad.json")" >/dev/null; [[ $CODE == 400 ]] && ok "an escaped comma in an OU name is refused -> 400" || fail "escaped comma -> $CODE"
+api carol POST "/api/v1/windows/$WIN2/winrm/probe" '{"address":"10.0.11.14","port":8443}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot probe -> 403" || fail "viewer probe -> $CODE"
+api alice POST "/api/v1/windows/$WIN2/winrm/probe" '{"address":"10.0.11.14; id","port":8443}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid address -> 400" || fail "bad address -> $CODE"
+api alice POST "/api/v1/windows/$WIN2/winrm/probe" '{"address":"10.89.250.21","port":5986}' > "$TMP/pr0.json"; [[ $CODE == 400 ]] && grep -q 'no WinRM HTTPS listener' "$TMP/pr0.json" && ok "no listener -> 400 with an explanation" || fail "probe closed port -> $CODE $(cat "$TMP/pr0.json")"
+# adctl's own HTTPS port stands in for a TLS listener: the probe must return its certificate fingerprint
+api alice POST "/api/v1/windows/$WIN2/winrm/probe" '{"address":"10.0.11.14","port":8443}' > "$TMP/pr1.json"; [[ $CODE == 200 ]] && ok "probe of a TLS listener" || fail "probe -> $CODE $(cat "$TMP/out")"
+WFP=$(jq_ 'd["fingerprint"]' < "$TMP/pr1.json")
+REALFP=$(echo | openssl s_client -connect 10.0.11.14:8443 2>/dev/null | openssl x509 -outform der 2>/dev/null | sha256sum | cut -d' ' -f1)
+[[ ${#WFP} == 64 && $WFP == "$REALFP" ]] && python3 -c "import json; d=json.load(open('$TMP/pr1.json')); assert d['pin']=='new' and d['https'] and ':' in d['fingerprint_display'] and 'Get-FileHash' in d['verify_command'], d" && ok "fingerprint equals the certificate's SHA-256 (openssl), pin state 'new'" || fail "fingerprint $WFP vs $REALFP"
+python3 -c 'import json,sys; print(json.dumps({"address":"10.0.11.14","port":8443,"https":True,"fingerprint":"zz","username":"Administrator","password":open(sys.argv[1]).read().strip()}))' "$TMP/smoke_pw" > "$TMP/wj_bad.json"
+api alice POST "/api/v1/windows/$WIN2/winrm/join" "$(cat "$TMP/wj_bad.json")" >/dev/null; [[ $CODE == 400 ]] && ok "join without a valid fingerprint -> 400" || fail "bad fingerprint -> $CODE"
+python3 -c 'import json,sys; print(json.dumps({"address":"10.0.11.14","port":8443,"https":True,"fingerprint":sys.argv[2],"username":"Administrator","password":open(sys.argv[1]).read().strip()}))' "$TMP/smoke_pw" "$WFP" > "$TMP/wj.json"
+api carol POST "/api/v1/windows/$WIN2/winrm/join" "$(cat "$TMP/wj.json")" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot join -> 403" || fail "viewer join -> $CODE"
+api alice POST "/api/v1/windows/NOSUCH-$T/winrm/join" "$(cat "$TMP/wj.json")" >/dev/null; [[ $CODE == 404 ]] && ok "unknown machine -> 404" || fail "unknown machine -> $CODE"
+api alice POST "/api/v1/windows/$WIN2/winrm/join" "$(cat "$TMP/wj.json")" > "$TMP/job.json"; [[ $CODE == 202 ]] && ok "remote join job started (target is not a WinRM server)" || fail "winrm join -> $CODE $(cat "$TMP/out")"
+WJ=$(jq_ 'd["job"]["id"]' < "$TMP/job.json"); st=$(wait_job alice "$WJ"); api alice GET "/api/v1/jobs/$WJ" > "$TMP/wjob.json"
+python3 -c "import json; d=json.load(open('$TMP/wjob.json')); o='\n'.join(d['output']); assert d['status']=='failed' and d['kind']=='windows_join', d['status']; assert 'certificate pinned' in o and 'WinRM connection or logon failed' in o, o[-500:]; assert 'credentials and script on stdin' in o" && ok "job: pinned connection attempted, fails cleanly with 'WinRM connection or logon failed'" || { fail "winrm job ($st)"; job_tail "$WJ" 12; }
+grep -qF -- "$(cat "$TMP/smoke_pw")" "$ADMIN_STATE/jobs/$WJ.log" "$ADMIN_STATE/audit.jsonl" "$ADMIN_STATE/winrm_pins.json" 2>/dev/null && fail "WinRM PASSWORD LEAKED to job log/audit/pins" || ok "the WinRM password is in no job log, audit entry or pin file"
+grep -q "MachinePassword" "$ADMIN_STATE/jobs/$WJ.log" && fail "join script text in the job log" || ok "the join script (one-time machine password) is not in the job log"
+api alice POST "/api/v1/windows/$WIN2/winrm/probe" '{"address":"10.0.11.14","port":8443}' | jq_ 'd["pin"]' | grep -qx known && ok "the confirmed certificate is remembered (pin state 'known')" || fail "pin not remembered"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers/windows/$WIN2" > "$TMP/w2.html"; grep -q 'id="winrm"' "$TMP/w2.html" && grep -q 'action="/servers/windows/'"$WIN2"'/winrm/probe"' "$TMP/w2.html" && ok "machine page: WinRM card, step 1 form" || fail "machine page lacks the WinRM card"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers/windows/$WIN2?wa=10.0.11.14&wp=8443&ws=https&wf=$WFP&wpin=changed" > "$TMP/w3.html"; grep -q 'id="winrm-fp"' "$TMP/w3.html" && grep -q 'is not the one confirmed earlier' "$TMP/w3.html" && grep -q 'name="password" type="password"' "$TMP/w3.html" && ok "machine page: fingerprint, changed-certificate warning, credentials form" || fail "machine page step 2"
+curl -sk -b "$TMP/cj-alice" "$BASE/servers/windows/$WIN2?wa=10.0.11.14&wp=5985&ws=http" | grep -q "identity cannot be verified" && ok "HTTP mode states that the machine's identity is not verified" || fail "HTTP warning missing"
+curl -sk -b "$TMP/cj-carol" "$BASE/servers/windows/$WIN2" | grep -q 'id="winrm"' && fail "viewer sees the WinRM card" || ok "viewer does not get the WinRM card"
+api alice DELETE "/api/v1/windows/$WIN2" >/dev/null; [[ $CODE == 200 ]] && ok "$WIN2 removed" || fail "remove $WIN2 -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q "$WOU")" >/dev/null; [[ $CODE == 200 ]] && ok "OU 'R&D (Lab #2) $T' deleted" || fail "delete special OU -> $CODE $(cat "$TMP/out")"
+curl -sk -b "$TMP/cj-alice" "$BASE/help/macos" | grep -q 'Built, not verified' && ok "help: macOS page says built, not verified" || fail "help macos page"
+curl -sk -b "$TMP/cj-alice" "$BASE/help/windows" | grep -q 'LocalAccountTokenFilterPolicy' && ok "help: WinRM remote mode documented" || fail "help windows remote mode"
+api alice GET '/api/v1/audit?limit=400' | python3 -c "import json,sys; a={e['action'] for e in json.load(sys.stdin)}; need={'user.revoke_now','contact.create','contact.delete','inventory.host_computer_ou','windows.winrm_join'}; assert need<=a, need-a" && ok "audit has revoke_now, contact.*, host_computer_ou, winrm_join" || fail "audit incomplete for the new actions"
+
 # ---- 5. DCs and backup --------------------------------------------------------
 section "DCs"
 api alice GET /api/v1/dcs > "$TMP/dcs.json"; [[ $CODE == 200 ]] && ok "GET dcs" || fail "GET dcs -> $CODE"

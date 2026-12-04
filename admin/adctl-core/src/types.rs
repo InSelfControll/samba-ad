@@ -133,12 +133,50 @@ pub struct Group {
     pub managed_by: String,
     #[serde(default)]
     pub ou: String,
+    /// Mail contacts that are members (names of [`Contact`]s); only
+    /// distribution lists can have them.
+    #[serde(default)]
+    pub contacts: Vec<String>,
+}
+
+/// A mail contact: an AD `contact` object with a mail address. It is not an
+/// account (no password, no login, no uid) and exists so that an outside
+/// address can be a member of a distribution list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contact {
+    /// `cn`; unique among contacts and never equal to a user or group name.
+    pub name: String,
+    pub mail: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub ou: String,
+    /// Distribution lists the contact is a member of.
+    #[serde(default)]
+    pub lists: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateContactRequest {
+    pub name: String,
+    pub mail: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Relative container, default `CN=Users`.
+    #[serde(default)]
+    pub ou: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directory {
     pub users: Vec<User>,
     pub groups: Vec<Group>,
+    #[serde(default)]
+    pub contacts: Vec<Contact>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -556,6 +594,87 @@ pub struct WindowsCreated {
     /// admin's session; the browser does the download, so this is for the
     /// copy button next to it).
     pub one_liner: String,
+}
+
+/// `POST /windows/{name}/winrm/probe`: look at a WinRM listener before any
+/// credential is sent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WinrmProbeRequest {
+    /// IP address or host name of the Windows machine.
+    pub address: String,
+    /// Default 5986 (HTTPS) / 5985 (HTTP).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// `false` = HTTP with NTLM/Kerberos message encryption (no certificate,
+    /// server identity not verified). Default `true`.
+    #[serde(default = "default_true")]
+    pub https: bool,
+}
+
+/// Whether adctl has seen this listener's certificate before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WinrmPin {
+    /// HTTP: there is no certificate.
+    None,
+    /// First contact: confirm the fingerprint on the machine.
+    New,
+    /// Same certificate as the one confirmed earlier.
+    Known,
+    /// A DIFFERENT certificate than the one confirmed earlier.
+    Changed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WinrmProbe {
+    pub address: String,
+    pub port: u16,
+    pub https: bool,
+    /// SHA-256 of the listener certificate, 64 hex digits (empty for HTTP).
+    #[serde(default)]
+    pub fingerprint: String,
+    /// The same, as `AA:BB:…` for comparing with the machine.
+    #[serde(default)]
+    pub fingerprint_display: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub not_after: String,
+    pub pin: WinrmPin,
+    /// PowerShell that prints the same fingerprint on the machine.
+    #[serde(default)]
+    pub verify_command: String,
+}
+
+/// `POST /windows/{name}/winrm/join`: run the generated join script on the
+/// machine over WinRM. The password is used for this one job and never stored
+/// or logged.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WinrmJoinRequest {
+    pub address: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default = "default_true")]
+    pub https: bool,
+    /// A local administrator of the machine (`Administrator`, `.\\admin`).
+    pub username: String,
+    pub password: String,
+    /// The fingerprint the administrator confirmed (required for HTTPS).
+    #[serde(default)]
+    pub fingerprint: String,
+}
+
+impl std::fmt::Debug for WinrmJoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WinrmJoinRequest")
+            .field("address", &self.address)
+            .field("port", &self.port)
+            .field("https", &self.https)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("fingerprint", &self.fingerprint)
+            .finish()
+    }
 }
 
 /// DC name → IP, for the join script and the UI.
@@ -1118,6 +1237,20 @@ pub struct ComputerOuRequest {
     pub ou: Option<String>,
     #[serde(default)]
     pub new_ou: Option<String>,
+}
+
+/// `PUT /hosts/{name}/computer_ou`: the host's own `ad_computer_ou`; both
+/// `ou` and `new_ou` empty = inherit from the group / inventory default again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostComputerOuRequest {
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub new_ou: Option<String>,
+    /// Also move the existing computer object to that OU now. Without it the
+    /// value only matters for a (re)join.
+    #[serde(default)]
+    pub move_now: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

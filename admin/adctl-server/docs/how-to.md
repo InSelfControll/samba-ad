@@ -115,8 +115,45 @@ the *presence* of a message still differs from a wrong-password attempt, only
 the wording is neutral. A locked-out account (lockout threshold reached) gets
 the same text as a disabled one.
 
-To cut an **open** session immediately, disabling is not enough: on the host
-run `sss_cache -u <user>` and `loginctl terminate-user <user>`.
+To cut an **open** session immediately, disabling is not enough: use
+[Revoke now](#revoke-now) with *Also end running sessions*.
+
+## Revoke now
+
+Taking access away has two parts: the change in AD (disable the account,
+remove it from a group) and each Linux server noticing it. New logins follow
+at once, other lookups within the revocation window, and sessions that are
+already open keep their access until they end
+([details](/help/limits#how-fast-a-revocation-takes-effect)). **Revoke now**
+closes that gap on every server in one step.
+
+1. Make the change first: **Users → Disable**, or remove the user from the
+   group on the **Groups** page. adctl then offers *Apply on all servers
+   now?* right on that page. The same action is always available as
+   **Users →** the user → **Revoke now**.
+2. Optionally tick **Also end running sessions**. Without it only the caches
+   are refreshed; with it every session and process of that user is ended on
+   every server (`loginctl terminate-user`, then `pkill`). Unsaved work of
+   the user is lost, so adctl asks for confirmation.
+3. **Apply on all servers now** starts a job. It first replicates the change
+   to every DC, then runs on every Linux server in the inventory, over the
+   same connection the policy uses: `sss_cache -u <user>` (and `-g <group>`
+   for the group the user was removed from).
+4. **Read the job output.** Each server reports one line
+   (`REVOKE-NOW <server>: … processes of the user before: 3, after ending
+   sessions: 0`). A server that could not be reached is listed as
+   `UNREACHABLE` and the job ends as failed, so it cannot be overlooked; all
+   other servers were still processed. Such a server follows by itself when
+   it is back, or run Revoke now again.
+
+Revoke now changes nothing in AD and grants nothing: it only makes servers
+re-read what AD already says. Local accounts (root, the break-glass user)
+are refused. It is written to the audit log with the user, the groups and
+whether sessions were ended.
+
+API: `POST /api/v1/users/{name}/revoke-now` with
+`{"groups": ["<group>"], "kill_sessions": false}`; ending sessions also needs
+`"confirm": "<user name>"`. The answer is the job.
 
 ## Add a Linux server over SSH
 
@@ -182,7 +219,11 @@ live database volume is **not** a verified backup.
 See [Add a Windows machine](/help/windows): pre-stage the account on
 **Servers → Add Windows machine**, download the join script once, run it in
 an elevated PowerShell on the machine, and watch the Servers page report
-*joined*.
+*joined*. If WinRM is enabled on the machine, adctl can run the script there
+itself ([remote mode](/help/windows#remote-mode-winrm)).
+
+A Mac is added like a Linux server, over SSH; the platform is built but
+unverified, see [macOS clients](/help/macos).
 
 ## Put Linux servers into their own OU
 

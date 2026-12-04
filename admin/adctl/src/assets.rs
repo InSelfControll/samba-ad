@@ -128,6 +128,9 @@ mod tests {
         for n in [
             "ansible.cfg",
             "playbooks/linux-clients.yml",
+            "playbooks/revoke-now.yml",
+            "roles/macos_client/tasks/main.yml",
+            "roles/macos_client/templates/bind.sh.j2",
             "roles/samba_dc_podman/templates/dc.env.j2",
             "roles/samba_dc_podman/templates/backup.env.j2",
             "inventories/example/group_vars/all/access_policy.yml",

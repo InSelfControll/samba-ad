@@ -11,6 +11,7 @@ use crate::jobs::JobRunner;
 use crate::onboard::OnboardStore;
 use crate::ssh::Ssh;
 use crate::windows::WindowsStore;
+use crate::winrm::WinrmPins;
 
 pub struct AppState {
     pub config: Config,
@@ -22,6 +23,7 @@ pub struct AppState {
     pub ssh: Ssh,
     pub onboard: OnboardStore,
     pub windows: WindowsStore,
+    pub winrm: WinrmPins,
     pub backup: BackupStore,
     /// Serializes read-modify-write cycles on the policy and inventory files.
     pub files_lock: tokio::sync::Mutex<()>,
@@ -42,6 +44,7 @@ impl AppState {
             ssh: Ssh::ensure(&state_dir, config.askpass())?,
             onboard: OnboardStore::default(),
             windows: WindowsStore::load(state_dir.join("windows.json")),
+            winrm: WinrmPins::load(state_dir.join("winrm_pins.json")),
             backup: BackupStore::default(),
             files_lock: tokio::sync::Mutex::new(()),
             config,

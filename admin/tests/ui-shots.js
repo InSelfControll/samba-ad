@@ -34,6 +34,11 @@ const ADMIN_PAGES = [
   ["dcs", "/dcs"], ["backups", "/dcs/backups"], ["jobs", "/jobs"],
   ["job", "__latest_job__"], ["audit", "/audit"], ["help", "/help"], ["help-howto", "/help/how-to"], ["help-windows", "/help/windows"], ["help-backups", "/help/backups"],
   ["help-organization", "/help/organization"], ["help-teams", "/help/teams"], ["help-lists", "/help/distribution-lists"], ["help-gpo", "/help/gpo-links"],
+  ["users-revoke-offer", "/users?ok=dave%20disabled&revoke=dave"], ["groups-revoke-offer", "/groups?ok=removed&revoke=dave&rgroup=linux-app-writers"],
+  ["windows-winrm-https", "__first_windows__?wa=10.0.11.28&wp=5986&ws=https&wf=" + "bda918b15d624725de3ba4bae05fd6a710dd17bfd922a9e71223153c45117c59" + "&wsub=CN%3DW10B-FRESH&wexp=2028-12-04&wpin=new"],
+  ["windows-winrm-changed", "__first_windows__?wa=10.0.11.28&wp=5986&ws=https&wf=" + "bda918b15d624725de3ba4bae05fd6a710dd17bfd922a9e71223153c45117c59" + "&wpin=changed"],
+  ["windows-winrm-http", "__first_windows__?wa=10.0.11.28&wp=5985&ws=http"],
+  ["help-macos", "/help/macos"], ["help-limits", "/help/limits"],
   ["notfound", "/no/such/page"],
 ];
 const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["teams", "/teams"], ["organization-ou", "/organization?ou=" + encodeURIComponent("OU=Linux,OU=Computers")], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["backups", "/dcs/backups"], ["help", "/help/concepts"]];
@@ -89,11 +94,13 @@ async function sweep(browser, user, pages) {
       let latestJob = null;
       for (const [name, url0] of pages) {
         let url = url0;
-        if (url === "__first_windows__") {
+        if (url.startsWith("__first_windows__")) {
           const r = await page.request.get(BASE + "/api/v1/windows");
           const w = await r.json();
           if (!w.machines.length) { continue; }
-          url = "/servers/windows/" + w.machines[0].name;
+          // the WinRM card only exists for a pending machine
+          const m = w.machines.find((x) => x.status === "pending") || w.machines[0];
+          url = "/servers/windows/" + m.name + url.slice("__first_windows__".length);
         }
         if (url === "__first_team__") {
           const r = await page.request.get(BASE + "/api/v1/teams");

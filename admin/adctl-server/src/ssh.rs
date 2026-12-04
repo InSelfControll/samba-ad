@@ -340,7 +340,7 @@ pub struct Detected {
     pub hostname: String,
 }
 
-const DETECT: &str = "cat /etc/os-release 2>/dev/null; echo \"__UID=$(id -u)\"; echo \"__PY=$(command -v python3 2>/dev/null)\"; echo \"__SUDO=$(command -v sudo 2>/dev/null)\"; echo \"__DIG=$(command -v dig 2>/dev/null)\"; echo \"__HOST=$(hostname 2>/dev/null)\"; echo \"__UNAME=$(uname -s 2>/dev/null)\"; echo \"__SWNAME=$(sw_vers -productName 2>/dev/null)\"; echo \"__SWVER=$(sw_vers -productVersion 2>/dev/null)\"";
+const DETECT: &str = "cat /etc/os-release 2>/dev/null; echo \"__UID=$(id -u)\"; echo \"__PY=$(for p in python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do if command -v $p >/dev/null 2>&1 && $p -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then command -v $p; break; fi; done)\"; echo \"__SUDO=$(command -v sudo 2>/dev/null)\"; echo \"__DIG=$(command -v dig 2>/dev/null)\"; echo \"__HOST=$(hostname 2>/dev/null)\"; echo \"__UNAME=$(uname -s 2>/dev/null)\"; echo \"__SWNAME=$(sw_vers -productName 2>/dev/null)\"; echo \"__SWVER=$(sw_vers -productVersion 2>/dev/null)\"";
 
 pub fn parse_detect(stdout: &str) -> Detected {
     let mut os_text = String::new();
@@ -412,9 +412,12 @@ impl Ssh {
         sudo_password: Option<&[u8]>,
     ) -> Result<Output, AppError> {
         let install = match os.package_manager.as_str() {
-            "dnf" => "dnf -y -q install python3 bind-utils",
+            // Ansible needs Python >= 3.8 on the target. RHEL 8 and SLES/Leap 15
+            // ship 3.6 as `python3`; their newer interpreter is a separate package
+            // that Ansible's interpreter discovery finds by its versioned name.
+            "dnf" => "dnf -y -q install python3 bind-utils; python3 -c \"import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)\" 2>/dev/null || dnf -y -q install python3.11",
             "apt" => "export DEBIAN_FRONTEND=noninteractive; apt-get -qq update && (apt-get -y -qq install python3 bind9-dnsutils || apt-get -y -qq install python3 dnsutils)",
-            "zypper" => "zypper -n -q install python3 bind-utils",
+            "zypper" => "zypper -n -q install python3 bind-utils; python3 -c \"import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)\" 2>/dev/null || zypper -n -q install python311",
             _ => return Err(AppError::BadRequest(format!("unsupported distribution {}", os.pretty_name))),
         };
         let (remote, stdin) = if as_root {
@@ -534,6 +537,13 @@ mod tests {
         let l = parse_detect("ID=debian\nVERSION_ID=13\n__UID=0\n__PY=/usr/bin/python3\n__SUDO=\n__DIG=\n__HOST=x\n__UNAME=Linux\n__SWNAME=\n__SWVER=\n");
         assert_eq!(l.os.family, osinfo::OsFamily::Debian);
         assert_eq!(l.os.version, "13");
+    }
+
+    #[test]
+    fn detect_probe_looks_for_a_python_ansible_can_use() {
+        // SLES/Leap 15 and RHEL 8 have python3 = 3.6: "present" must mean >= 3.8
+        assert!(DETECT.contains("python3.11"));
+        assert!(DETECT.contains("sys.version_info >= (3, 8)"));
     }
 
     #[test]

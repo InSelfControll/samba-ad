@@ -105,6 +105,13 @@
     {% call ou::picker(group_picker, "go-ou", "ou", "Computer OU", "Applies to machines of this group that join from now on.") %}{% endcall %}
     <div class="form-actions"><button class="btn btn-primary">Save for the group</button></div>
   </form>
+  <form method="post" action="/servers/host-computer-ou" class="form-grid bulk-bar" id="host-computer-ou" data-confirm="Change the computer OU of this host? If the box is ticked, its computer object is moved in AD now (name, keytab and logins stay the same)." data-confirm-action="Save">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field"><label for="ho-host">One host</label><select id="ho-host" name="host">{% for h in hosts %}{% if !h.is_dc %}<option value="{{ h.name }}">{{ h.name }} ({{ h.computer_ou }})</option>{% endif %}{% endfor %}</select></div>
+    {% call ou::picker(host_picker, "ho-ou", "ou", "Computer OU", "The host's own ad_computer_ou; it wins over the group and the default.") %}{% endcall %}
+    <div class="field"><label class="check"><input type="checkbox" name="move_now" value="1"> Move the computer object there now</label><span class="help">Without it, the new OU is used only when the machine (re)joins.</span></div>
+    <div class="form-actions"><button class="btn btn-primary">Save for the host</button></div>
+  </form>
   {% endif %}
 </section>
 

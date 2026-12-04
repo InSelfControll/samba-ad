@@ -112,8 +112,17 @@ the domain, clock offset below 300 s, TCP ports 88/389/445/464 on every DC.
 **Host key / fingerprint** — the SSH server's identity. adctl pins it on first
 confirmed contact (trust on first use) and refuses a changed key later.
 
-**Cache window** — `entry_cache_timeout`, how long SSSD may serve a cached
-answer before refreshing: 300 s in production.
+**Revocation window** — `sssd_revocation_window`, the longest time a Linux
+server may keep answering from cached identity data after AD changed while it
+can reach a DC: 300 s by default. Every SSSD cache timeout is derived from it.
+A new login does not wait for it. See
+[how fast a revocation takes effect](/help/limits#how-fast-a-revocation-takes-effect).
+
+**Revoke now** — a job that makes every Linux server drop what it has cached
+about one user (and, if asked, ends the user's sessions).
+
+**Mail contact** — an AD `contact` object: an outside mail address that can
+be a member of a distribution list. Not an account.
 
 **Offline credentials** — passwords SSSD cached from earlier online logins so
 users can log in while no DC is reachable; they expire after one day by

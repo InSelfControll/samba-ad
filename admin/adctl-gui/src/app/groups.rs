@@ -20,6 +20,11 @@ pub struct GroupsState {
     pub new_mail: String,
     pub new_ou: String,
     pub convert_mail: String,
+    /// Mail contacts (AD `contact` objects), loaded with the groups.
+    pub contacts: Option<Vec<Contact>>,
+    pub new_contact: String,
+    pub new_contact_mail: String,
+    pub new_contact_display: String,
 }
 
 enum Action {
@@ -27,13 +32,89 @@ enum Action {
     Add(String, String),
     Remove(String, String),
     Convert(String, ConvertGroupRequest),
+    CreateContact(CreateContactRequest),
+    DeleteContact(String),
 }
 
 impl App {
     pub fn load_groups(&mut self) {
         let Some(c) = self.client() else { return };
         self.groups.loading = true;
+        let c2 = c.clone();
         self.spawn(async move { Msg::Groups(c.groups().await) });
+        self.spawn(async move { Msg::Contacts(c2.contacts().await) });
+    }
+
+    pub fn on_contacts(&mut self, res: Result<Vec<Contact>, adctl_gui::Error>) {
+        match res {
+            Ok(list) => self.groups.contacts = Some(list),
+            Err(e) => self.report("loading mail contacts", &e),
+        }
+    }
+
+    /// Mail contacts: list, create, delete. A contact becomes a member of a
+    /// distribution list through the ordinary "add member" field.
+    fn ui_contacts(&mut self, ui: &mut egui::Ui, can_write: bool, actions: &mut Vec<Action>) {
+        let n = self.groups.contacts.as_ref().map(|c| c.len()).unwrap_or(0);
+        egui::CollapsingHeader::new(format!("Mail contacts ({n})"))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.small("An outside mail address that can be a member of a distribution list. Not an account: no password, no login.");
+                if let Some(list) = &self.groups.contacts {
+                    egui::Grid::new("contacts").num_columns(4).striped(true).show(ui, |ui| {
+                        for c in list {
+                            ui.label(&c.name).on_hover_text(&c.display_name);
+                            ui.monospace(&c.mail);
+                            ui.label(if c.lists.is_empty() {
+                                "no list yet".to_string()
+                            } else {
+                                c.lists.join(", ")
+                            });
+                            if ui
+                                .add_enabled(can_write, egui::Button::new("Delete").small())
+                                .on_hover_text("Deletes the contact and removes it from every list")
+                                .clicked()
+                            {
+                                actions.push(Action::DeleteContact(c.name.clone()));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                }
+                ui.add_enabled_ui(can_write, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("New contact");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.groups.new_contact)
+                                .hint_text("name (jane.doe-acme)")
+                                .desired_width(170.0),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.groups.new_contact_mail)
+                                .hint_text("mail address")
+                                .desired_width(220.0),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.groups.new_contact_display)
+                                .hint_text("display name (optional)")
+                                .desired_width(200.0),
+                        );
+                        let ready = !self.groups.new_contact.trim().is_empty()
+                            && self.groups.new_contact_mail.contains('@');
+                        if ui.add_enabled(ready, egui::Button::new("Create")).clicked() {
+                            actions.push(Action::CreateContact(CreateContactRequest {
+                                name: self.groups.new_contact.trim().to_string(),
+                                mail: self.groups.new_contact_mail.trim().to_string(),
+                                display_name: self.groups.new_contact_display.trim().to_string(),
+                                ..Default::default()
+                            }));
+                            self.groups.new_contact.clear();
+                            self.groups.new_contact_mail.clear();
+                            self.groups.new_contact_display.clear();
+                        }
+                    });
+                });
+            });
     }
 
     pub fn on_groups(&mut self, res: Result<Vec<Group>, adctl_gui::Error>) {
@@ -121,6 +202,7 @@ impl App {
                     ui.small("A distribution list only delivers mail when a mail system (Postfix/LDAP, Exchange, M365/Google sync) reads it. It can never be used in the access policy.");
                 });
         });
+        self.ui_contacts(ui, can_write, &mut actions);
         ui.separator();
 
         let filter = self.groups.filter.to_lowercase();
@@ -297,7 +379,10 @@ impl App {
                     });
                 });
                 ui.add_space(6.0);
-                ui.strong(format!("Members ({})", g.members.len()));
+                ui.strong(format!(
+                    "Members ({})",
+                    g.members.len() + g.contacts.len()
+                ));
                 egui::ScrollArea::vertical()
                     .id_salt("members")
                     .auto_shrink([false, false])
@@ -312,7 +397,17 @@ impl App {
                                 });
                             });
                         }
-                        if g.members.is_empty() {
+                        for m in &g.contacts {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{m} (mail contact)"));
+                                ui.add_enabled_ui(can_write, |ui| {
+                                    if ui.small_button("Remove").clicked() {
+                                        actions.push(Action::Remove(g.name.clone(), m.clone()));
+                                    }
+                                });
+                            });
+                        }
+                        if g.members.is_empty() && g.contacts.is_empty() {
                             ui.label(egui::RichText::new("no members").color(widgets::MUTED));
                         }
                     });
@@ -340,6 +435,22 @@ impl App {
                         }
                     })
                 }
+                Action::CreateContact(req) => self.spawn(async move {
+                    let result = c.create_contact(&req).await;
+                    Msg::Mutated {
+                        what: format!("create mail contact {}", req.name),
+                        result,
+                        refresh: Refresh::Groups,
+                    }
+                }),
+                Action::DeleteContact(name) => self.spawn(async move {
+                    let result = c.delete_contact(&name).await;
+                    Msg::Mutated {
+                        what: format!("delete mail contact {name}"),
+                        result,
+                        refresh: Refresh::Groups,
+                    }
+                }),
                 Action::Convert(g, req) => self.spawn(async move {
                     let result = c.convert_group(&g, &req).await;
                     Msg::Mutated {

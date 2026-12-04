@@ -24,6 +24,7 @@ pub mod teams;
 pub mod web;
 pub mod web_org;
 pub mod windows;
+pub mod winrm;
 
 use std::net::SocketAddr;
 use std::path::Path;

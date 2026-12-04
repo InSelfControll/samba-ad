@@ -59,7 +59,7 @@ group or computer sits in the directory tree (its OU) grants nothing by
 itself; see [Organization and OUs](/help/organization).
 
 Removing someone from a group cuts their access for **new** sessions once the
-hosts refresh their cache (see [Limits](/help/limits#sssd-propagation-timing)).
+hosts refresh their cache (see [Limits](/help/limits#how-fast-a-revocation-takes-effect)).
 Sessions that are already open keep the groups they logged in with until the
 user logs out.
 

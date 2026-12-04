@@ -417,6 +417,7 @@ mod tests {
                 group("linux-identity-viewers", 200007, &["carol"]),
                 group("sales", 200008, &["erin"]),
             ],
+            contacts: vec![],
         }
     }
 

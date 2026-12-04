@@ -56,6 +56,7 @@ pub enum Msg {
     LoggedOut,
     Users(Result<Vec<User>, Error>),
     Groups(Result<Vec<Group>, Error>),
+    Contacts(Result<Vec<Contact>, Error>),
     Org(Box<Result<Organization, Error>>),
     Teams(Box<Result<TeamsView, Error>>),
     Policy(Result<PolicyView, Error>),
@@ -89,6 +90,7 @@ pub enum Msg {
     WindowsCreated(Box<Result<WindowsCreated, Error>>),
     /// (file name, script text) of a one-time download.
     WindowsScript(Result<(String, String), Error>),
+    WinrmProbed(Box<Result<WinrmProbe, Error>>),
     Backups(Box<Result<BackupSettings, Error>>),
     KeyGenerated(Box<Result<KeyGenerated, Error>>),
     /// (suggested file name, armored private key)
@@ -332,6 +334,7 @@ impl App {
             }
             Msg::Users(res) => self.on_users(res),
             Msg::Groups(res) => self.on_groups(res),
+            Msg::Contacts(res) => self.on_contacts(res),
             Msg::Org(r) => self.on_org(*r),
             Msg::Teams(r) => self.on_teams(*r),
             Msg::Policy(res) => self.on_policy(res),
@@ -352,6 +355,7 @@ impl App {
             Msg::Windows(res) => self.on_windows(res),
             Msg::WindowsCreated(res) => self.on_windows_created(*res),
             Msg::WindowsScript(res) => self.on_windows_script(res),
+            Msg::WinrmProbed(res) => self.on_winrm_probed(*res),
             Msg::Backups(res) => self.on_backups(*res),
             Msg::KeyGenerated(res) => self.on_key_generated(*res),
             Msg::KeyDownloaded(res) => self.on_key_downloaded(res),

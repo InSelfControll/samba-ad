@@ -512,6 +512,163 @@ pub fn set_group_var(text: &str, group: &str, key: &str, value: Option<&str>) ->
     Ok(result)
 }
 
+/// The value `host` itself sets for `key` in hosts.yml (not inherited from a
+/// group), from any of the places the host is listed.
+pub fn host_own_var(text: &str, host: &str, key: &str) -> Result<Option<String>> {
+    fn search(group: &Value, host: &str, key: &str) -> Option<String> {
+        if let Some(v) = group
+            .get("hosts")
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::String(host.to_string())))
+            .and_then(|h| h.get(key))
+            .and_then(scalar)
+        {
+            return Some(v);
+        }
+        group
+            .get("children")
+            .and_then(Value::as_mapping)?
+            .values()
+            .find_map(|g| search(g, host, key))
+    }
+    let doc: Value = serde_yaml::from_str(text).map_err(|e| ValidationError(e.to_string()))?;
+    Ok(doc.get("all").and_then(|all| search(all, host, key)))
+}
+
+/// Set (or with `None` remove) one variable of an existing inventory host,
+/// editing the text minimally. A host listed in several groups keeps the
+/// variable in one place: where it already is, else at its first entry; other
+/// copies are removed. The result is re-parsed and checked.
+pub fn set_host_var(text: &str, host: &str, key: &str, value: Option<&str>) -> Result<String> {
+    validate::hostname(host)?;
+    if !validate::is_inventory_group(key) {
+        return fail(format!("invalid variable name {key:?}"));
+    }
+    let before = Inventory::parse(text)?;
+    if before.host(host).is_none() {
+        return fail(format!("host {host:?} is not in the inventory"));
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    // every `host:` entry line directly under a `hosts:` mapping
+    let mut entries: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if key_of(lines[i]) == Some("hosts") {
+            let hind = indent_of(lines[i]);
+            let mut entry_indent = None;
+            let mut j = i + 1;
+            while j < lines.len() {
+                let l = lines[j];
+                if is_blank_or_comment(l) {
+                    j += 1;
+                    continue;
+                }
+                let ind = indent_of(l);
+                if ind <= hind {
+                    break;
+                }
+                let ei = *entry_indent.get_or_insert(ind);
+                if ind == ei && key_of(l) == Some(host) {
+                    entries.push((j, ei));
+                }
+                j += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    if entries.is_empty() {
+        return fail(format!("hosts.yml: no entry for host {host:?} found"));
+    }
+    // per entry: the line of `key:` among its variables, and the variable indent
+    let var_line = |&(hl, ei): &(usize, usize)| -> (Option<usize>, usize) {
+        let mut vind = ei + 2;
+        let mut first = true;
+        let mut found = None;
+        for (j, l) in lines.iter().enumerate().skip(hl + 1) {
+            if is_blank_or_comment(l) {
+                continue;
+            }
+            let ind = indent_of(l);
+            if ind <= ei {
+                break;
+            }
+            if first {
+                vind = ind;
+                first = false;
+            }
+            if ind == vind && l.trim_start().split(':').next().map(str::trim) == Some(key) {
+                found = Some(j);
+            }
+        }
+        (found, vind)
+    };
+    let located: Vec<(usize, usize, Option<usize>, usize)> = entries
+        .iter()
+        .map(|e| {
+            let (found, vind) = var_line(e);
+            (e.0, e.1, found, vind)
+        })
+        .collect();
+    let keep = located.iter().position(|l| l.2.is_some()).unwrap_or(0);
+    let mut out: Vec<Option<String>> = lines.iter().map(|s| Some(s.to_string())).collect();
+    let mut insert: Option<(usize, String)> = None;
+    for (n, &(hl, ei, found, vind)) in located.iter().enumerate() {
+        match (found, value, n == keep) {
+            (Some(j), Some(v), true) => {
+                out[j] = Some(format!("{}{}: {}", " ".repeat(vind), key, yaml_scalar(v)));
+            }
+            (Some(j), _, _) => out[j] = None,
+            (None, Some(v), true) => {
+                // `host: {}` on one line → a block
+                if lines[hl].split('#').next().unwrap_or("").contains('{') {
+                    out[hl] = Some(format!("{}{}:", " ".repeat(ei), host));
+                }
+                insert = Some((
+                    hl + 1,
+                    format!("{}{}: {}", " ".repeat(vind), key, yaml_scalar(v)),
+                ));
+            }
+            (None, _, _) => {}
+        }
+    }
+    let mut result_lines: Vec<String> = Vec::with_capacity(out.len() + 1);
+    for (idx, l) in out.into_iter().enumerate() {
+        if let Some((at, text)) = &insert {
+            if *at == idx {
+                result_lines.push(text.clone());
+            }
+        }
+        if let Some(l) = l {
+            result_lines.push(l);
+        }
+    }
+    if let Some((at, text)) = insert {
+        if at >= lines.len() {
+            result_lines.push(text);
+        }
+    }
+    let mut result = result_lines.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    let after = Inventory::parse(&result)?;
+    let names = |i: &Inventory| {
+        i.hosts
+            .iter()
+            .map(|h| (h.name.clone(), h.groups.clone()))
+            .collect::<Vec<_>>()
+    };
+    if names(&before) != names(&after) || before.groups != after.groups {
+        return fail("hosts.yml edit failed verification");
+    }
+    if host_own_var(&result, host, key)?.as_deref() != value {
+        return fail("hosts.yml edit failed verification (variable not as written)");
+    }
+    Ok(result)
+}
+
 /// Remove `host` from inventory group `group` (text edit; verified by re-parse).
 pub fn remove_host(text: &str, group: &str, host: &str) -> Result<String> {
     validate::hostname(host)?;
@@ -573,6 +730,72 @@ pub fn remove_host(text: &str, group: &str, host: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_vars_set_change_and_clear() {
+        let text = "all:\n  children:\n    linux_clients:\n      children:\n        production:\n          hosts:\n            client1:            # Rocky\n            web01:\n              ansible_host: 10.0.0.5\n        staging:\n          hosts:\n            web01:\n            client3: {}\n";
+        // a host without variables gets a block under its first entry
+        let a = set_host_var(text, "client1", COMPUTER_OU_VAR, Some("OU=Prod,OU=Linux")).unwrap();
+        assert!(a.contains("            client1:            # Rocky\n              ad_computer_ou: OU=Prod,OU=Linux\n"));
+        assert_eq!(
+            host_own_var(&a, "client1", COMPUTER_OU_VAR)
+                .unwrap()
+                .as_deref(),
+            Some("OU=Prod,OU=Linux")
+        );
+        // a host with variables keeps their indent; other variables untouched
+        let b = set_host_var(
+            &a,
+            "web01",
+            COMPUTER_OU_VAR,
+            Some("OU=R&D (Lab #2),OU=Linux"),
+        )
+        .unwrap();
+        assert!(b.contains("              ansible_host: 10.0.0.5\n"));
+        assert_eq!(
+            host_own_var(&b, "web01", COMPUTER_OU_VAR)
+                .unwrap()
+                .as_deref(),
+            Some("OU=R&D (Lab #2),OU=Linux")
+        );
+        assert_eq!(
+            b.matches("ad_computer_ou").count(),
+            2,
+            "one copy per host, also for a host in two groups"
+        );
+        // change in place
+        let c = set_host_var(&b, "web01", COMPUTER_OU_VAR, Some("OU=Web")).unwrap();
+        assert_eq!(
+            host_own_var(&c, "web01", COMPUTER_OU_VAR)
+                .unwrap()
+                .as_deref(),
+            Some("OU=Web")
+        );
+        assert_eq!(c.lines().count(), b.lines().count());
+        // `host: {}` becomes a block
+        let d = set_host_var(&c, "client3", COMPUTER_OU_VAR, Some("OU=Stage")).unwrap();
+        assert!(d.contains("            client3:\n              ad_computer_ou: OU=Stage\n"));
+        // clear: back to the original text for that host
+        let e = set_host_var(&d, "client1", COMPUTER_OU_VAR, None).unwrap();
+        assert_eq!(host_own_var(&e, "client1", COMPUTER_OU_VAR).unwrap(), None);
+        assert!(e.contains("            client1:            # Rocky\n            web01:\n"));
+        // clearing something that is not set changes nothing
+        assert_eq!(
+            set_host_var(text, "client1", COMPUTER_OU_VAR, None).unwrap(),
+            text
+        );
+        assert!(set_host_var(text, "nosuch", COMPUTER_OU_VAR, Some("OU=x")).is_err());
+        assert!(set_host_var(text, "client1", "bad key", Some("x")).is_err());
+        // hosts and groups are the same before and after
+        let (p, q) = (
+            Inventory::parse(text).unwrap(),
+            Inventory::parse(&d).unwrap(),
+        );
+        assert_eq!(
+            p.hosts.iter().map(|h| &h.name).collect::<Vec<_>>(),
+            q.hosts.iter().map(|h| &h.name).collect::<Vec<_>>()
+        );
+    }
 
     const LAB: &str = include_str!("../../../ansible/inventories/lab/hosts.yml");
 
