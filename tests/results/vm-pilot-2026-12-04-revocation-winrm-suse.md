@@ -95,7 +95,7 @@ Join job: `ok=55 changed=18 failed=0` (`vm-pilot-onboard-suse.log`). Checks:
 | home directories | `/home/alice` created; **0755** on run 1 → fix 2 (`--mkhomedir-umask=0077`) |
 | AppArmor | module loaded, 58 profiles enforcing, **0 `DENIED`** in the kernel log |
 | PAM via `pam-config`, NSS `files sss` | yes |
-| second run | `changed=4` (sudoers fix applied, `/etc/sssd` mode flip + restart) → fix 4; third run: see `vm-pilot-onboard-suse-run3.log` |
+| second run | `changed=4` (sudoers fix applied, `/etc/sssd` mode flip + restart) → fix 4; third run `changed=3` (group of `/etc/sssd` flipped root↔sssd by the unit) → fix 5 (`sssd_conf_group`); **fourth run `ok=53 changed=0`** (`vm-pilot-onboard-suse-run4.log`) |
 
 Fixes: (1) `local_breakglass` accepted only `files` in `nsswitch.conf`,
 SUSE's default is `compat`; (2) `pam-config --mkhomedir` without a umask left

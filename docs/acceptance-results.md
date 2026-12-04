@@ -265,7 +265,7 @@ Full evidence: [vm-pilot-2026-12-04-revocation-winrm-suse.md](../tests/results/v
 | `ansible/roles/macos_client/tests/run.sh` | 46 passed (stubbed macOS tools; **not** a macOS test) |
 | `admin/tests/smoke.sh` (`tests/results/smoke-20261204-revoke-winrm.log`) | **461 passed, 0 failed** |
 | `cargo test -p adctl-gui --test live -- --ignored` | passed |
-| `admin/tests/ui-shots.js` | __UISHOTS__ |
+| `admin/tests/ui-shots.js` (node 22, Playwright 1.63; new pages: revoke offer on Users and Groups, WinRM card in the HTTPS-new, certificate-changed and HTTP states, help macOS and limits) | **218 screenshots, no overflow, no console errors, no failed requests, all phone targets ≥ 44 px** |
 | `tests/acceptance.sh all` (B06 and C03 stricter) | __ACCEPT__ |
 | Lab failover (`tests/failover-measure.sh`, 10 iterations, 20 logins, SSSD restarted with one DC down, immediate login) | before 0 failures but 29.8–31.8 s with DC1 down on Rocky; after **0 failures, 4.9–5.2 s** |
 | Lab revocation (`tests/revocation-measure.sh`, window 60 s) | after: 0.3–0.7 s, 88 trials, idle and with an open session |
@@ -273,5 +273,5 @@ Full evidence: [vm-pilot-2026-12-04-revocation-winrm-suse.md](../tests/results/v
 | Pilot failover (`samba-dc` stopped on dc1, SSSD restarted, immediate login) | **6/6 OK**, ≤ 6.7 s |
 | Pilot DC upgrade (`adctl install` re-run with the new binary, dc1 + `--join` dc2) | binary + ansible tree + `pypsrp` updated, service restarted, `dc-health ready`, `drs showrepl` `[ALL GOOD]` |
 | WinRM remote join of `adpilot-win10b` (unjoined and renamed first) | **PASS**: pinned HTTPS, rename → restart → join → restart, `nltest` ok, GPO `Pilot-Test-Banner` applied, machine left joined |
-| openSUSE Leap 15.6 client onboarded through the web app | **PASS** after 4 role fixes (compat NSS, home umask, `Defaults targetpw`/`ALL ALL` sudoers, `/etc/sssd` 0750 root:sssd); uid/gid, allowed/denied logins, sudo, homes, ACLs, AppArmor enforcing with 0 denials; idempotent run: __SUSE4__ |
+| openSUSE Leap 15.6 client onboarded through the web app | **PASS** after 4 role fixes (compat NSS, home umask, `Defaults targetpw`/`ALL ALL` sudoers, `/etc/sssd` 0750 root:sssd); uid/gid, allowed/denied logins, sudo, homes, ACLs, AppArmor enforcing with 0 denials; 4th run `ok=53 changed=0` (`vm-pilot-onboard-suse-run4.log`) |
 | macOS | built, unit-tested with stubs, **unverified** |
