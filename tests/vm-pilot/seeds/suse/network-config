@@ -1,0 +1,6 @@
+version: 2
+ethernets:
+  lan:
+    match:
+      macaddress: "52:54:00:ad:01:0a"
+    dhcp4: true
