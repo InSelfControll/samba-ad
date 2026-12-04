@@ -83,8 +83,8 @@ the controller).
   password/regenerate/remove; backup key generate+download once+round trip,
   private key refused on import, own key import, settings validation, local
   only warning, test connection, backup + verify jobs, unconfigured → 400 /
-  "Set up backups"); see the final run log for the number after the last
-  script fix.
+  "Set up backups"); the final run after the last script fix (with the lab
+  service on the final binary) was again 234 passed, 0 failed.
 - `ui-shots.js`: 128 screenshots (new pages windows-new, windows, backups,
   help-windows, help-backups; phone + desktop, light + dark): no overflow, no
   console errors, no failed requests, all phone targets ≥ 44 px.
