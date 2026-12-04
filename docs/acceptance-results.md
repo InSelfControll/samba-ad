@@ -124,3 +124,28 @@ invalid type: string "staging", expected a sequence` when an inventory group
 was ticked (repeated `groups` keys do not fit a `Vec` field under
 `serde_urlencoded`; the handler now reads the form as pairs). Only the JSON
 API path had been exercised before.
+
+## Real-machine VM pilot (2026-12-03)
+
+First run of the product on real VMs — libvirt/KVM on the user's main PC, network
+`vlan11` (10.0.11.0/24), realm `ADPILOT.INTERNAL`. VMs: `adpilot-dc1` (Rocky 9.9,
+DC @ .3, web admin), `adpilot-dc2` (Rocky 9.9, DC @ .4), `adpilot-win10`
+(Windows 10), `adpilot-rocky` (Rocky 9.9, SELinux enforcing), `adpilot-ubuntu`
+(Ubuntu 20.04). Full evidence: `tests/results/vm-pilot-2026-12-03.md`.
+
+| Item | Result |
+|---|---|
+| `adctl install` first DC (macvlan, real LAN) | PASS — provision, dc-health, web login, `adctl status` all ok |
+| `adctl install --join` second DC | PASS — replication `[ALL GOOD]` both ways, SYSVOL sync (after a fix) |
+| W01 Windows: join + domain-user auth + DC failover | PASS — joined with delegated acct, `nltest`/`klist`/RDP login as `ADPILOT\pilotuser`, logon via dc2 when dc1 down |
+| W01 Windows: **Group Policy application** | **FAIL (bug)** — non-admin/computer principals can't read SYSVOL (only uid-0 Administrator can), so `gpupdate` can't apply the GPO. Needs a Samba token/idmap investigation; W01 stays open on this. |
+| Linux clients onboarded via adctl web app (Rocky 9, Ubuntu 20.04) | PASS after 6 role/installer fixes for Ubuntu 20.04 |
+| B01–B04, B07, login messages on the real VMs | PASS — same uid/gid both hosts, unauthorized denied, sudo allowed/denied, home dirs, disabled-account message |
+| SELinux enforcing (issue #3) | PASS — rocky enforcing, `ausearch -m avc` empty |
+| Issue #1 SSSD propagation measured on real VMs | Grant ~0–1 s; **revoke 0–255 s** (one trial 255 s, others 0–1 s) with `entry_cache_timeout=300`. Revocation latency is real and unbounded within the cache window — do not promise a short revocation SLA. |
+
+Bugs fixed in this pilot (committed): sysvol-sync remote quoting; adctl-core
+2nd-host inventory insert; `ad_client_join` krb5.conf.d; `sssd_client` sssctl/-c,
+sssd.conf mode, OpenSSH-version-aware keyboard-interactive, non-interactive
+pam-auth-update; installer `ansible-core<2.19`. Open: Windows SYSVOL/GPO bug;
+`adctl install` seeds no break-glass vault.
