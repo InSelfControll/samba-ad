@@ -49,7 +49,30 @@ pub async fn create_user(
     user: &CurrentUser,
     req: &CreateUserRequest,
 ) -> Result<OkOut, AppError> {
-    let res = ad::create_user(state, req).await;
+    let res = async {
+        adctl_core::validate::posix_name(&req.name, "user name")?;
+        adctl_core::validate::password(&req.password)?;
+        let (ou, mut notes) = crate::org::resolve_target(
+            state,
+            user,
+            req.ou.as_deref(),
+            req.new_ou.as_deref(),
+            &state.config.users_ou,
+            "",
+        )
+        .await?;
+        if ou.is_empty() {
+            return Err(AppError::BadRequest(
+                "choose an OU for the user (not the domain root)".into(),
+            ));
+        }
+        let mut out = ad::create_user(state, req, &ou).await?;
+        notes.append(&mut out.messages);
+        notes.push(format!("in {ou}"));
+        out.messages = notes;
+        Ok(out)
+    }
+    .await;
     audited(state, user, "user.create", &req.name, res, msgs)
 }
 
@@ -102,8 +125,46 @@ pub async fn create_group(
     user: &CurrentUser,
     req: &CreateGroupRequest,
 ) -> Result<OkOut, AppError> {
-    let res = ad::create_group(state, req).await;
-    audited(state, user, "group.create", &req.name, res, msgs)
+    let res = async {
+        adctl_core::validate::posix_name(&req.name, "group name")?;
+        let (ou, mut notes) = crate::org::resolve_target(
+            state,
+            user,
+            req.ou.as_deref(),
+            req.new_ou.as_deref(),
+            &state.config.groups_ou,
+            "",
+        )
+        .await?;
+        if ou.is_empty() {
+            return Err(AppError::BadRequest(
+                "choose an OU for the group (not the domain root)".into(),
+            ));
+        }
+        let mut out = match req.kind {
+            adctl_core::GroupKind::Security => ad::create_group(state, req, &ou).await?,
+            adctl_core::GroupKind::Distribution => crate::org::create_list(state, req, &ou).await?,
+        };
+        notes.append(&mut out.messages);
+        if req.kind == adctl_core::GroupKind::Security {
+            notes.push(format!("in {ou}"));
+        }
+        out.messages = notes;
+        Ok(out)
+    }
+    .await;
+    audited(
+        state,
+        user,
+        if req.kind.is_distribution() {
+            "list.create"
+        } else {
+            "group.create"
+        },
+        &req.name,
+        res,
+        msgs,
+    )
 }
 
 pub async fn member(
@@ -130,17 +191,36 @@ pub async fn member(
 
 // ------------------------------------------------------------------- policy --
 
+/// Names of the distribution lists in AD (they may not appear in the
+/// policy). If the directory cannot be read the check is skipped rather than
+/// blocking every policy edit while a DC is down.
+pub async fn distribution_lists(state: &SharedState) -> std::collections::BTreeSet<String> {
+    match ad::list(state).await {
+        Ok(dir) => dir
+            .groups
+            .into_iter()
+            .filter(|g| g.kind.is_distribution())
+            .map(|g| g.name)
+            .collect(),
+        Err(e) => {
+            tracing::warn!("distribution-list check skipped: {e}");
+            Default::default()
+        }
+    }
+}
+
 /// Replace the whole policy (API). Validated; header comments preserved.
 pub async fn put_policy(
     state: &SharedState,
     user: &CurrentUser,
     policy: PolicyFile,
 ) -> Result<(), AppError> {
+    let lists = distribution_lists(state).await;
     let _g = state.files_lock.lock().await;
     let res = (|| {
         let mut doc = files::load_policy(state)?;
         doc.policy = policy;
-        files::save_policy(state, &doc)
+        files::save_policy(state, &doc, &lists)
     })();
     audited(
         state,
@@ -160,11 +240,12 @@ pub async fn edit_policy(
     target: &str,
     edit: impl FnOnce(&mut PolicyFile) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
+    let lists = distribution_lists(state).await;
     let _g = state.files_lock.lock().await;
     let res = (|| {
         let mut doc = files::load_policy(state)?;
         edit(&mut doc.policy)?;
-        files::save_policy(state, &doc)
+        files::save_policy(state, &doc, &lists)
     })();
     audited(state, user, action, target, res, |_| String::new())
 }
@@ -382,11 +463,20 @@ pub async fn add_host(
 ) -> Result<Option<JobSummary>, AppError> {
     validate::hostname(&req.name)?;
     validate::inventory_group(&req.group)?;
+    let ou = crate::org::linux_computer_ou(state, user, req.ou.as_deref(), req.new_ou.as_deref())
+        .await?
+        .map(|(rel, _)| rel);
     {
         let _g = state.files_lock.lock().await;
-        let res = files::add_host(state, &req.group, &req.name);
+        let res = files::add_host(state, &req.group, &req.name, ou.as_deref());
         audited(state, user, "host.add", &req.name, res, |_| {
-            format!("group={}", req.group)
+            format!(
+                "group={}{}",
+                req.group,
+                ou.as_deref()
+                    .map(|o| format!(" ad_computer_ou={o}"))
+                    .unwrap_or_default()
+            )
         })?;
     }
     if req.join {

@@ -70,7 +70,22 @@ pub async fn list(state: &SharedState) -> Result<Directory, AppError> {
         .map_err(|e| AppError::Internal(format!("directory listing: {e}")))
 }
 
-pub async fn create_user(state: &SharedState, req: &CreateUserRequest) -> Result<OkOut, AppError> {
+/// `--ou` value for adposix: nothing for the built-in default container.
+fn adposix_ou(ou: &str) -> Option<&str> {
+    if ou.is_empty() || ou.eq_ignore_ascii_case("CN=Users") {
+        None
+    } else {
+        Some(ou)
+    }
+}
+
+/// Create a POSIX user in the container `ou` (relative DN, already resolved
+/// and existing).
+pub async fn create_user(
+    state: &SharedState,
+    req: &CreateUserRequest,
+    ou: &str,
+) -> Result<OkOut, AppError> {
     validate::posix_name(&req.name, "user name")?;
     validate::password(&req.password)?;
     validate::short_text(&req.given, "given name")?;
@@ -93,6 +108,11 @@ pub async fn create_user(state: &SharedState, req: &CreateUserRequest) -> Result
     if let Some(shell) = req.shell.as_deref().filter(|s| !s.is_empty()) {
         validate::abs_path(shell, "shell")?;
         args.extend(["--shell", shell]);
+    }
+    // adposix only uses --ou for a new object; refuse an existing name first
+    // so a duplicate is reported as such whatever OU was chosen
+    if let Some(ou) = adposix_ou(ou) {
+        args.extend(["--ou", ou]);
     }
     let mut secret = req.password.as_bytes().to_vec();
     secret.push(b'\n');
@@ -203,17 +223,34 @@ pub async fn set_password(
     }
 }
 
+/// Create a security group with a POSIX gid in the container `ou`.
 pub async fn create_group(
     state: &SharedState,
     req: &CreateGroupRequest,
+    ou: &str,
 ) -> Result<OkOut, AppError> {
     validate::posix_name(&req.name, "group name")?;
     validate::short_text(&req.description, "description")?;
+    if req.mail.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+        return Err(AppError::BadRequest(
+            "a mail address is only stored for distribution lists".into(),
+        ));
+    }
     let mut args = vec!["group", "ensure", req.name.as_str()];
     if !req.description.is_empty() {
         args.extend(["--description", req.description.as_str()]);
     }
+    if let Some(ou) = adposix_ou(ou) {
+        args.extend(["--ou", ou]);
+    }
     adposix(state, &args, None).await
+}
+
+/// Give an existing group a gidNumber (after converting a list back to a
+/// security group).
+pub async fn ensure_posix_group(state: &SharedState, name: &str) -> Result<OkOut, AppError> {
+    validate::posix_name(name, "group name")?;
+    adposix(state, &["group", "ensure", name], None).await
 }
 
 pub async fn member(

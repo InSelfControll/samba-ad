@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
+{% block title %}New team{% endblock %}
+{% block crumbs %}<li><a href="/teams">Teams</a></li><li aria-current="page">New team</li>{% endblock %}
+{% block heading %}New team{% endblock %}
+{% block lede %}<p class="lede">Creates, in this order: the team OU, the security group <code>team-&lt;slug&gt;</code> with a POSIX gid, the optional distribution list <code>dl-&lt;slug&gt;</code> with the address <code>&lt;slug&gt;@{{ mail_domain }}</code>, and the initial memberships. Nothing is granted on any host until you name the group in the access policy.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/teams" aria-label="Help: teams" title="Help: teams"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}<a class="btn" href="/teams">Cancel</a>{% endblock %}
+{% block content %}
+<section class="card" aria-labelledby="h-team">
+  <div class="card-head"><h2 id="h-team">Team</h2></div>
+  <form method="post" action="/teams" class="form-grid" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="tm-name">Team name <span class="req" aria-hidden="true">*</span></label>
+      <input id="tm-name" name="name" required maxlength="64" placeholder="Front Office" aria-describedby="tm-name-help">
+      <span class="help" id="tm-name-help">Becomes the name of the OU.</span>
+    </div>
+    <div class="field">
+      <label for="tm-slug">Short name (slug)</label>
+      <input id="tm-slug" name="slug" maxlength="24" pattern="[a-z][a-z0-9\-]{0,22}[a-z0-9]" placeholder="front-office" autocapitalize="none" spellcheck="false" aria-describedby="tm-slug-help tm-slug-err">
+      <span class="help" id="tm-slug-help">Used in <code>team-&lt;slug&gt;</code> and the mail address. Empty: derived from the name.</span>
+      <span class="error" id="tm-slug-err">2–24 lower-case letters, digits or dashes, starting with a letter.</span>
+    </div>
+    {% call ou::picker(parent_picker, "tm-parent", "parent", "Parent OU", "Where the team OU is created.") %}{% endcall %}
+    <div class="field"><label for="tm-desc">Description</label><input id="tm-desc" name="description" maxlength="128"></div>
+    <div class="field">
+      <label for="tm-manager">Manager</label>
+      <select id="tm-manager" name="manager"><option value="">— none —</option>{% for u in users %}<option value="{{ u.name }}">{{ u.name }}{% if !u.display_name.is_empty() %} ({{ u.display_name }}){% endif %}</option>{% endfor %}</select>
+      <span class="help">Stored as <code>managedBy</code> on the OU and the mail list. Informational: it grants no rights.</span>
+    </div>
+    <div class="field">
+      <span class="field-label">Mail</span>
+      <label class="check"><input type="checkbox" name="create_list" value="1"> Create a distribution list</label>
+      <p class="help">Delivers mail only when a mail system reads the directory (Postfix with LDAP, Exchange, or a Microsoft 365 / Google sync). <a href="/help/distribution-lists">More</a>.</p>
+    </div>
+    <fieldset class="field span-all" aria-describedby="tm-members-help">
+      <legend>Initial members</legend>
+      {% if users.is_empty() %}<p class="muted small">No users yet.</p>{% else %}
+      <div class="check-group">{% for u in users %}<label class="check"><input type="checkbox" name="members" value="{{ u.name }}"> {{ u.name }}</label>{% endfor %}</div>
+      {% endif %}
+      <span class="help" id="tm-members-help">Members are added to <code>team-&lt;slug&gt;</code>; the mail list contains that group, so membership is kept in one place. Their accounts stay in their current OU.</span>
+    </fieldset>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Create team</button>
+      <span class="muted small">Default parent <code>{{ default_parent }}</code> is created if it does not exist.</span>
+    </div>
+  </form>
+</section>
+{% endblock %}

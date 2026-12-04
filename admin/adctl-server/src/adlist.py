@@ -1,4 +1,5 @@
-# Read-only dump of POSIX-enabled users and groups as JSON. Fed to
+# Read-only dump of POSIX-enabled users, POSIX groups and distribution lists
+# (groups without the security bit) as JSON. Fed to
 # `podman exec -i <dc> python3 -` on stdin by adctl-server (no arguments, no
 # secrets). Uses the same local sam.ldb access as adposix.
 import json
@@ -19,14 +20,35 @@ def s(m, a, d=""):
 
 
 groups = list(db.search(base=base, scope=ldb.SCOPE_SUBTREE,
-                        expression="(&(objectClass=group)(gidNumber=*))",
-                        attrs=["sAMAccountName", "gidNumber", "member", "description"]))
+                        expression="(&(objectClass=group)(|(gidNumber=*)(!(groupType:1.2.840.113556.1.4.803:=2147483648))))",
+                        attrs=["sAMAccountName", "gidNumber", "member", "description", "groupType", "mail",
+                               "managedBy"]))
 users = list(db.search(base=base, scope=ldb.SCOPE_SUBTREE,
                        expression="(&(objectClass=user)(!(objectClass=computer))(uidNumber=*))",
                        attrs=["sAMAccountName", "uidNumber", "gidNumber", "unixHomeDirectory",
                               "loginShell", "userAccountControl", "memberOf", "displayName"]))
 name_by_dn = {str(o.dn).lower(): s(o, "sAMAccountName") for o in groups + users}
-gid_name = {int(s(g, "gidNumber")): s(g, "sAMAccountName") for g in groups}
+gid_name = {int(s(g, "gidNumber")): s(g, "sAMAccountName") for g in groups if "gidNumber" in g}
+
+
+def ou_of(o):
+    parent = str(o.dn.parent())
+    return parent[: -len(str(base)) - 1] if parent.lower().endswith("," + str(base).lower()) else ""
+
+
+def short(dn):
+    """sAMAccountName for a DN (also for objects outside the POSIX listing)."""
+    if not dn:
+        return ""
+    if dn.lower() in name_by_dn:
+        return name_by_dn[dn.lower()]
+    try:
+        r = db.search(base=dn, scope=ldb.SCOPE_BASE, attrs=["sAMAccountName"])
+        return s(r[0], "sAMAccountName", dn) if r else dn
+    except ldb.LdbError:
+        return dn
+
+
 
 out = {"users": [], "groups": []}
 for u in users:
@@ -44,12 +66,19 @@ for u in users:
         "enabled": not (int(s(u, "userAccountControl", "0")) & UF_ACCOUNTDISABLE),
         "groups": sorted(member_of),
         "display_name": s(u, "displayName"),
+        "ou": ou_of(u),
     })
 for g in groups:
+    gt = int(s(g, "groupType", "0")) & 0xFFFFFFFF
     out["groups"].append({
+        "kind": "security" if gt & 0x80000000 else "distribution",
+        "scope": "universal" if gt & 8 else ("domain_local" if gt & 4 else "global"),
+        "mail": s(g, "mail"),
+        "managed_by": short(s(g, "managedBy")),
+        "ou": ou_of(g),
         "name": s(g, "sAMAccountName"),
         "gid": int(s(g, "gidNumber", "0")),
-        "members": sorted(name_by_dn.get(str(d).lower(), str(d)) for d in g.get("member", [])),
+        "members": sorted(short(str(d)) for d in g.get("member", [])),
         "description": s(g, "description"),
     })
 out["users"].sort(key=lambda x: x["name"])

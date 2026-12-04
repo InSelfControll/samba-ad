@@ -184,6 +184,30 @@ See [Add a Windows machine](/help/windows): pre-stage the account on
 an elevated PowerShell on the machine, and watch the Servers page report
 *joined*.
 
+## Put Linux servers into their own OU
+
+Example: an OU `ProdApps` for the production application servers.
+
+1. **Servers → Add machine over SSH** (or *Add lab container*).
+2. Under *OU for the computer account* choose the parent, for example
+   `Computers / Linux`, and type `ProdApps` into *…or create a new OU inside
+   it*. The OU may equally live elsewhere, e.g. under an OU `Servers`.
+3. Continue as usual. adctl creates the OU, lets `svc-linux-join` join
+   machines into it, writes `ad_computer_ou` for the host into the inventory,
+   and the join creates the computer account there.
+
+A server that is already joined: open [Organization](/help/organization),
+select the OU it is in, tick the computer and move it. The server needs no
+change. To send every new machine of an inventory group to the OU, use
+**Servers → Where Linux machines join**.
+
+## Create a team
+
+**Teams → New team**: name, optional mail list, manager, members. The wizard
+creates the OU, the group `team-<slug>` and the list. Then name
+`team-<slug>` in the policy to give the team access. Details:
+[Teams](/help/teams).
+
 ## Read the audit log
 
 **Audit log** lists the most recent events, newest first: time (UTC), user,

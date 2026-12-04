@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
 {% block title %}Add Windows machine{% endblock %}
 {% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">Add Windows machine</li>{% endblock %}
 {% block heading %}Add a Windows machine{% endblock %}
@@ -25,12 +26,7 @@
       <span class="help" id="win-name-help">NetBIOS rules: 1–15 letters, digits or dashes, not all digits. The machine is renamed to this if its name differs (one extra reboot).</span>
       <span class="error" id="win-name-err">1–15 letters, digits or dashes; not all digits; no dash at the ends.</span>
     </div>
-    <div class="field">
-      <label for="win-ou">Organizational unit</label>
-      <input id="win-ou" name="ou" value="{{ default_ou }}" pattern="(OU=[A-Za-z0-9 _.\-]{1,64},)*OU=[A-Za-z0-9 _.\-]{1,64}" spellcheck="false" aria-describedby="win-ou-help win-ou-err">
-      <span class="help" id="win-ou-help">Relative to the domain. Created if missing, with the same join delegation pattern as the Linux OU. Link your workstation GPOs here.</span>
-      <span class="error" id="win-ou-err">Expected OU=Name,OU=Parent.</span>
-    </div>
+    {% call ou::picker(ou_picker, "win-ou", "ou", "Organizational unit", "Where the computer account is created. Link your workstation GPOs to this OU.") %}{% endcall %}
     <div class="field">
       <label for="win-desc">Description</label>
       <input id="win-desc" name="description" maxlength="128" placeholder="Front office PC, room 12">
@@ -40,6 +36,7 @@
       <div class="check-group">{% for d in dcs %}<label class="check"><input type="checkbox" name="dns_dcs" value="{{ d.name }}" checked> {{ d.name }} <code>{{ d.ip }}</code></label>{% endfor %}</div>
       <span class="help" id="win-dcs-help">The script sets these as the DNS client servers of the active adapter (the previous values are recorded on the machine). Windows must resolve the domain through a DC.</span>
     </fieldset>
+    <p class="muted small span-all">A new or not yet existing OU is created with the join delegation for <code>{{ join_account }}</code> (if that account exists), the same pattern as on the Linux OU. Manage the tree on <a href="/organization">Organization</a>.</p>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>Pre-stage account and generate script</button>
       <span class="muted small">Valid for {{ expiry_hours }} hours: an account that has not joined by then is removed automatically.</span>

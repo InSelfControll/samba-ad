@@ -1,0 +1,18 @@
+{% macro picker(p, id, name, label, help) %}
+<div class="field">
+  <label for="{{ id }}">{{ label }}</label>
+  <select id="{{ id }}" name="{{ name }}" aria-describedby="{{ id }}-help">
+    {% if let Some(i) = p.inherit %}<option value="" selected>{{ i }}</option>{% endif %}
+    {% for o in p.options %}<option value="{{ o.rel }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+  </select>
+  <span class="help" id="{{ id }}-help">{{ help }}</span>
+</div>
+{% if p.allow_new %}
+<div class="field">
+  <label for="{{ id }}-new">…or create a new OU inside it</label>
+  <input id="{{ id }}-new" name="new_ou" maxlength="64" pattern="[^,+&quot;\\&lt;&gt;;=\/#\s\-][^,+&quot;\\&lt;&gt;;=\/]*" placeholder="e.g. ProdApps" autocapitalize="none" spellcheck="false" aria-describedby="{{ id }}-new-help {{ id }}-new-err">
+  <span class="help" id="{{ id }}-new-help">Optional. Created inside the OU selected on the left, then used. Leave empty to use the selected OU as it is.</span>
+  <span class="error" id="{{ id }}-new-err">Up to 64 characters, without <code>, + " \ &lt; &gt; ; = /</code>.</span>
+</div>
+{% endif %}
+{% endmacro %}

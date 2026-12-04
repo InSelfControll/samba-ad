@@ -4,6 +4,8 @@
 //! (apart from pure parse/serialize helpers that take and return strings), so
 //! the GUI can reuse the exact same validation and policy semantics.
 
+pub mod dn;
+pub mod gplink;
 pub mod inventory;
 pub mod login_messages;
 pub mod osinfo;

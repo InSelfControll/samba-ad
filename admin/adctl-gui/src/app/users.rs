@@ -16,6 +16,7 @@ pub struct CreateUserForm {
     pub primary_group: String,
     pub home: String,
     pub shell: String,
+    pub ou: String,
 }
 
 pub enum UserDialog {
@@ -224,6 +225,7 @@ impl App {
     }
 
     fn ui_create_user(&mut self, ui: &mut egui::Ui) {
+        let org = self.org.org.clone();
         let f = &mut self.users.create;
         egui::Grid::new("create_user")
             .num_columns(4)
@@ -249,6 +251,16 @@ impl App {
                 ui.label("Shell");
                 ui.add(egui::TextEdit::singleline(&mut f.shell).hint_text("/bin/bash"));
                 ui.end_row();
+                ui.label("OU");
+                super::org::ou_combo(
+                    ui,
+                    "new_user_ou",
+                    org.as_ref(),
+                    false,
+                    &mut f.ou,
+                    "default (CN=Users)",
+                );
+                ui.end_row();
             });
         let mismatch = f.password != f.password2;
         let ready = !f.name.trim().is_empty() && !f.password.is_empty() && !mismatch;
@@ -264,6 +276,8 @@ impl App {
                         .filter(|s| !s.is_empty()),
                     home: Some(f.home.trim().to_string()).filter(|s| !s.is_empty()),
                     shell: Some(f.shell.trim().to_string()).filter(|s| !s.is_empty()),
+                    ou: Some(f.ou.clone()).filter(|s| !s.is_empty()),
+                    new_ou: None,
                 });
                 f.password2.clear();
             } else if mismatch && !f.password2.is_empty() {

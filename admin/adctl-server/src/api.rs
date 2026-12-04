@@ -40,6 +40,21 @@ pub fn routes() -> Router<SharedState> {
             "/api/v1/groups/{name}/members/{member}",
             axum::routing::delete(remove_member),
         )
+        .route("/api/v1/groups/{name}", axum::routing::delete(delete_group))
+        .route("/api/v1/groups/{name}/convert", post(convert_group))
+        .route(
+            "/api/v1/ous",
+            get(ous).post(create_ou).patch(update_ou).delete(delete_ou),
+        )
+        .route("/api/v1/ous/delegate", post(delegate_ou))
+        .route("/api/v1/ous/gpo-links", post(link_gpo).delete(unlink_gpo))
+        .route("/api/v1/move", post(move_objects))
+        .route("/api/v1/teams", get(teams).post(create_team))
+        .route("/api/v1/teams/{slug}", get(team).delete(remove_team))
+        .route(
+            "/api/v1/hosts/groups/{group}/computer_ou",
+            axum::routing::put(set_group_computer_ou),
+        )
         .route("/api/v1/policy", get(policy).put(put_policy))
         .route("/api/v1/policy/effective/{host}", get(effective))
         .route("/api/v1/policy/preview", post(policy_preview))
@@ -224,6 +239,207 @@ async fn remove_member(
 ) -> ApiResult<Json<Ok>> {
     Ok(Json(
         ops::member(&state, &user, &name, &member, false).await?,
+    ))
+}
+
+async fn convert_group(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    Json(req): Json<ConvertGroupRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::convert_group(&state, &user, &name, &req).await?,
+    ))
+}
+
+/// Delete an empty group or distribution list (never a built-in one, never
+/// one that is still referenced by the policy).
+async fn delete_group(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Ok>> {
+    let res = async {
+        adctl_core::validate::posix_name(&name, "group name")?;
+        let doc = files::load_policy(&state)?;
+        if adctl_core::permissions::referenced_groups(&doc.policy).contains(&name) {
+            return Err(AppError::Conflict(format!(
+                "{name} is referenced in the access policy"
+            )));
+        }
+        if name == state.config.admin_group || name == state.config.viewer_group {
+            return Err(AppError::Conflict(format!("{name} is an adctl role group")));
+        }
+        crate::org::delete_group(&state, &name, false).await
+    }
+    .await;
+    state.audit.record(
+        &user.username,
+        &user.ip,
+        "group.delete",
+        &name,
+        if res.is_ok() { "ok" } else { "error" },
+        &match &res {
+            std::result::Result::Ok(o) => o.messages.join("; "),
+            Err(e) => e.to_string(),
+        },
+    );
+    Ok(Json(res?))
+}
+
+// ------------------------------------------------------------ organization --
+
+#[derive(Deserialize)]
+struct OuQuery {
+    /// Relative DN; empty or `@root` = the domain root.
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    gpo: String,
+}
+
+impl OuQuery {
+    fn rel(&self) -> &str {
+        if self.ou == crate::web_org::ROOT {
+            ""
+        } else {
+            &self.ou
+        }
+    }
+}
+
+async fn ous(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<Organization>> {
+    Ok(Json(crate::org::load(&state).await?))
+}
+
+async fn create_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<CreateOuRequest>,
+) -> ApiResult<(StatusCode, Json<OuResult>)> {
+    let (rel, o) = crate::org::create_ou(&state, &user, &req).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(OuResult {
+            rel,
+            changed: o.changed,
+            messages: o.messages,
+        }),
+    ))
+}
+
+async fn update_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(q): Query<OuQuery>,
+    Json(req): Json<UpdateOuRequest>,
+) -> ApiResult<Json<OuResult>> {
+    let (rel, o) = crate::org::update_ou(&state, &user, q.rel(), &req).await?;
+    Ok(Json(OuResult {
+        rel,
+        changed: o.changed,
+        messages: o.messages,
+    }))
+}
+
+async fn delete_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(q): Query<OuQuery>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(crate::org::delete_ou(&state, &user, q.rel()).await?))
+}
+
+async fn delegate_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(q): Query<OuQuery>,
+    Json(req): Json<DelegateOuRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::delegate(&state, &user, q.rel(), &req.purpose).await?,
+    ))
+}
+
+async fn link_gpo(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(q): Query<OuQuery>,
+    Json(req): Json<GpoLinkRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::link_gpo(&state, &user, q.rel(), &req).await?,
+    ))
+}
+
+async fn unlink_gpo(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Query(q): Query<OuQuery>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::unlink_gpo(&state, &user, q.rel(), &q.gpo).await?,
+    ))
+}
+
+async fn move_objects(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<MoveObjectsRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(crate::org::move_objects(&state, &user, &req).await?))
+}
+
+async fn set_group_computer_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(group): Path<String>,
+    Json(req): Json<ComputerOuRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::org::set_group_computer_ou(
+            &state,
+            &user,
+            &group,
+            req.ou.as_deref(),
+            req.new_ou.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+// -------------------------------------------------------------------- teams --
+
+async fn teams(State(state): State<SharedState>, Auth(_): Auth) -> ApiResult<Json<TeamsView>> {
+    Ok(Json(crate::teams::view(&state).await?))
+}
+
+async fn team(
+    State(state): State<SharedState>,
+    Auth(_): Auth,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<Team>> {
+    Ok(Json(crate::teams::get(&state, &slug).await?))
+}
+
+async fn create_team(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Json(req): Json<CreateTeamRequest>,
+) -> ApiResult<(StatusCode, Json<Team>)> {
+    let (t, _) = crate::teams::create(&state, &user, &req).await?;
+    Ok((StatusCode::CREATED, Json(t)))
+}
+
+async fn remove_team(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(slug): Path<String>,
+    Query(req): Query<RemoveTeamRequest>,
+) -> ApiResult<Json<Ok>> {
+    Ok(Json(
+        crate::teams::remove(&state, &user, &slug, &req).await?,
     ))
 }
 

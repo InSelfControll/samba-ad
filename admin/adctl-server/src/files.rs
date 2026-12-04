@@ -36,10 +36,134 @@ pub fn load_policy(state: &SharedState) -> Result<PolicyDocument, AppError> {
     Ok(PolicyDocument::parse(&text)?)
 }
 
-/// Validate and write the policy file (header comments kept).
-pub fn save_policy(state: &SharedState, doc: &PolicyDocument) -> Result<(), AppError> {
-    policy::validate_file(&doc.policy)?;
+/// Validate and write the policy file (header comments kept). `lists` are
+/// the distribution lists in AD: none of them may be referenced.
+pub fn save_policy(
+    state: &SharedState,
+    doc: &PolicyDocument,
+    lists: &std::collections::BTreeSet<String>,
+) -> Result<(), AppError> {
+    policy::validate_file_with_lists(&doc.policy, lists)?;
     write_atomic(&state.config.policy_file(), &doc.render()?)
+}
+
+pub fn write_hosts(state: &SharedState, text: &str) -> Result<(), AppError> {
+    Inventory::parse(text)?;
+    write_atomic(&state.config.hosts_file(), text)
+}
+
+/// Commit hosts.yml right away (settings that no job applies). Best effort:
+/// an inventory that is not a git checkout is simply not committed.
+pub async fn commit_hosts(state: &SharedState, message: &str) {
+    let repo = state.config.repo_root.to_string_lossy().into_owned();
+    let path = real_path(state.config.hosts_file());
+    let rel = path
+        .strip_prefix(&state.config.repo_root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .into_owned();
+    let argv: Vec<String> = [
+        "git",
+        "-C",
+        &repo,
+        "-c",
+        "user.name=adctl",
+        "-c",
+        &format!("user.email={}", state.config.git_email),
+        "commit",
+        "-q",
+        "-m",
+        message,
+        "--",
+        &rel,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    match crate::cmd::run(&argv, None, state.cmd_timeout()).await {
+        Ok(o) if o.success() => {}
+        Ok(o) => tracing::info!("hosts.yml not committed: {}", o.message()),
+        Err(e) => tracing::info!("hosts.yml not committed: {e}"),
+    }
+}
+
+/// `ad_computer_ou` from `group_vars/all/*.yml` (the inventory-wide default);
+/// empty when no file sets it (the role then uses the default container).
+pub fn default_computer_ou(state: &SharedState) -> String {
+    let dir = state.config.inventory_dir().join("group_vars/all");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return String::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("yml" | "yaml")))
+        .collect();
+    files.sort();
+    let mut out = String::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+            continue;
+        };
+        if let Some(s) = v.get(inventory::COMPUTER_OU_VAR).and_then(|x| x.as_str()) {
+            out = s.to_string();
+        }
+    }
+    out
+}
+
+/// Replace `old` by `new` in every `ad_computer_ou:` value of hosts.yml that
+/// names `old` or an OU below it. Returns how many values changed.
+pub fn rewrite_computer_ou(state: &SharedState, old: &str, new: &str) -> Result<usize, AppError> {
+    let (text, _) = load_inventory(state)?;
+    let (out, n) = rewrite_computer_ou_text(&text, old, new);
+    if n > 0 {
+        write_hosts(state, &out)?;
+    }
+    Ok(n)
+}
+
+pub fn rewrite_computer_ou_text(text: &str, old: &str, new: &str) -> (String, usize) {
+    let key = format!("{}:", inventory::COMPUTER_OU_VAR);
+    let mut n = 0;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let t = line.trim_start();
+        let mut replaced = None;
+        if let Some(rest) = t.strip_prefix(&key) {
+            if let Ok(serde_yaml::Value::String(v)) =
+                serde_yaml::from_str::<serde_yaml::Value>(rest)
+            {
+                if let (Ok(vn), Ok(on)) = (
+                    adctl_core::dn::normalize_rel_dn(&v),
+                    adctl_core::dn::normalize_rel_dn(old),
+                ) {
+                    if !on.is_empty() && adctl_core::dn::is_within(&vn, &on) {
+                        let head = &vn[..vn.len() - on.len()];
+                        let value = format!("{head}{new}");
+                        let indent = &line[..line.len() - t.len()];
+                        let scalar = serde_yaml::to_string(&value).unwrap_or_default();
+                        replaced = Some(format!("{indent}{key} {}", scalar.trim()));
+                    }
+                }
+            }
+        }
+        match replaced {
+            Some(l) => {
+                n += 1;
+                lines.push(l);
+            }
+            None => lines.push(line.to_string()),
+        }
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    (out, n)
 }
 
 pub fn load_inventory(state: &SharedState) -> Result<(String, Inventory), AppError> {
@@ -48,9 +172,18 @@ pub fn load_inventory(state: &SharedState) -> Result<(String, Inventory), AppErr
     Ok((text, inv))
 }
 
-pub fn add_host(state: &SharedState, group: &str, host: &str) -> Result<(), AppError> {
+pub fn add_host(
+    state: &SharedState,
+    group: &str,
+    host: &str,
+    computer_ou: Option<&str>,
+) -> Result<(), AppError> {
     let (text, _) = load_inventory(state)?;
-    let new = inventory::add_host(&text, group, host)?;
+    let vars: Vec<(String, String)> = computer_ou
+        .map(|o| (inventory::COMPUTER_OU_VAR.to_string(), o.to_string()))
+        .into_iter()
+        .collect();
+    let new = inventory::add_host_with_vars(&text, group, host, &vars)?;
     write_atomic(&state.config.hosts_file(), &new)
 }
 
@@ -79,13 +212,19 @@ pub fn policy_view(state: &SharedState) -> Result<PolicyView, AppError> {
         .map(|e| vec![e.0])
         .unwrap_or_default();
     let lm_path = state.config.login_messages_file();
-    let (login_messages, login_messages_problem) = match std::fs::read_to_string(&lm_path) {
-        Ok(text) => match LoginMessages::parse(&text) {
-            Ok(m) => (Some(m), None),
-            Err(e) => (None, Some(e.0)),
-        },
-        Err(e) => (None, Some(format!("{}: {e}", lm_path.display()))),
-    };
+    // A missing file is normal on an installer-made inventory: the role
+    // then uses its defaults, and so does this page.
+    let (login_messages, login_messages_problem, login_messages_defaults) =
+        match std::fs::read_to_string(&lm_path) {
+            Ok(text) => match LoginMessages::parse(&text) {
+                Ok(m) => (Some(m), None, false),
+                Err(e) => (None, Some(e.0), false),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (Some(LoginMessages::default()), None, true)
+            }
+            Err(e) => (None, Some(format!("{}: {e}", lm_path.display())), false),
+        };
     Ok(PolicyView {
         path: state.config.policy_file().to_string_lossy().into_owned(),
         hosts: host_policies(&doc.policy, &inv),
@@ -95,6 +234,7 @@ pub fn policy_view(state: &SharedState) -> Result<PolicyView, AppError> {
         login_messages,
         login_messages_path: lm_path.to_string_lossy().into_owned(),
         login_messages_problem,
+        login_messages_defaults,
     })
 }
 

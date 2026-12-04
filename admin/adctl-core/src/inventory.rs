@@ -25,7 +25,12 @@ pub const CLIENTS_GROUP: &str = "linux_clients";
 /// The connection variables adctl reads from the inventory (host vars override
 /// group vars override `all.vars`, as in Ansible). Nothing else is exposed, so
 /// a variable such as `ansible_become_password` can never reach the API.
+/// Host/group variable naming the OU (relative to the domain) a Linux
+/// machine's computer account is created in (`ad_client_join` role).
+pub const COMPUTER_OU_VAR: &str = "ad_computer_ou";
+
 pub const CONNECTION_VARS: &[&str] = &[
+    COMPUTER_OU_VAR,
     "ansible_connection",
     "ansible_host",
     "ansible_port",
@@ -113,6 +118,9 @@ pub struct Inventory {
     pub hosts: Vec<InventoryHost>,
     /// Every group name in the file (without `all`), in file order.
     pub groups: Vec<String>,
+    /// Kept variables set directly in a group's own `vars:` (incl. `all`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_vars: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Inventory {
@@ -169,6 +177,15 @@ fn walk(
 ) -> Result<()> {
     let mut vars = inherited.clone();
     merge_vars(group.get("vars"), &mut vars);
+    let mut own = BTreeMap::new();
+    merge_vars(group.get("vars"), &mut own);
+    if !own.is_empty() {
+        let name = ancestors
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "all".to_string());
+        inv.group_vars.insert(name, own);
+    }
     if let Some(hosts) = group.get("hosts") {
         if let Some(map) = hosts.as_mapping() {
             for (k, v) in map {
@@ -363,6 +380,138 @@ pub fn add_host_with_vars(
     }
 }
 
+/// Set (or with `None` remove) one variable in the `vars:` mapping of an
+/// inventory group, editing the text minimally. Used for the per-group
+/// `ad_computer_ou`. The result is re-parsed and checked.
+pub fn set_group_var(text: &str, group: &str, key: &str, value: Option<&str>) -> Result<String> {
+    validate::inventory_group(group)?;
+    if !validate::is_inventory_group(key) {
+        return fail(format!("invalid variable name {key:?}"));
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let (gi, gind) = if group == "all" {
+        let Some(gi) = lines
+            .iter()
+            .position(|l| key_of(l) == Some("all") && indent_of(l) == 0)
+        else {
+            return fail("hosts.yml: missing top-level `all`");
+        };
+        (gi, 0)
+    } else {
+        let (gi, gind, _) = find_group(&lines, group)?;
+        (gi, gind)
+    };
+    let mut out: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    // a group written as `name: {}` or `name:` with no body is still a mapping
+    if lines[gi].split('#').next().unwrap_or("").contains('{') {
+        out[gi] = format!("{}{}:", " ".repeat(gind), group);
+    }
+    // locate `vars:` directly under the group
+    let mut vars_line = None;
+    let mut child_indent = gind + 2;
+    let mut first = true;
+    for (i, l) in lines.iter().enumerate().skip(gi + 1) {
+        if is_blank_or_comment(l) {
+            continue;
+        }
+        let ind = indent_of(l);
+        if ind <= gind {
+            break;
+        }
+        if first {
+            child_indent = ind;
+            first = false;
+        }
+        if ind == child_indent && key_of(l) == Some("vars") {
+            vars_line = Some(i);
+            break;
+        }
+    }
+    match vars_line {
+        Some(vi) => {
+            let vind = indent_of(lines[vi]);
+            let mut entry_indent = vind + 2;
+            let mut found = None;
+            let mut count = 0usize;
+            let mut first = true;
+            for (i, l) in lines.iter().enumerate().skip(vi + 1) {
+                if is_blank_or_comment(l) {
+                    continue;
+                }
+                let ind = indent_of(l);
+                if ind <= vind {
+                    break;
+                }
+                if first {
+                    entry_indent = ind;
+                    first = false;
+                }
+                if ind == entry_indent {
+                    count += 1;
+                    let k = l.trim_start().split(':').next().unwrap_or("").trim();
+                    if k == key {
+                        found = Some(i);
+                    }
+                }
+            }
+            match (found, value) {
+                (Some(i), Some(v)) => {
+                    out[i] = format!("{}{}: {}", " ".repeat(entry_indent), key, yaml_scalar(v));
+                }
+                (Some(i), None) => {
+                    out.remove(i);
+                    if count == 1 {
+                        out.remove(vi);
+                    }
+                }
+                (None, Some(v)) => out.insert(
+                    vi + 1,
+                    format!("{}{}: {}", " ".repeat(entry_indent), key, yaml_scalar(v)),
+                ),
+                (None, None) => {}
+            }
+        }
+        None => {
+            if let Some(v) = value {
+                out.insert(
+                    gi + 1,
+                    format!(
+                        "{}{}: {}",
+                        " ".repeat(child_indent + 2),
+                        key,
+                        yaml_scalar(v)
+                    ),
+                );
+                out.insert(gi + 1, format!("{}vars:", " ".repeat(child_indent)));
+            }
+        }
+    }
+    let mut result = out.join("\n");
+    if text.ends_with('\n') {
+        result.push('\n');
+    }
+    let before = Inventory::parse(text)?;
+    let after = Inventory::parse(&result)?;
+    let names = |i: &Inventory| {
+        i.hosts
+            .iter()
+            .map(|h| (h.name.clone(), h.groups.clone()))
+            .collect::<Vec<_>>()
+    };
+    if names(&before) != names(&after) || before.groups != after.groups {
+        return fail("hosts.yml edit failed verification");
+    }
+    let got = after
+        .group_vars
+        .get(group)
+        .and_then(|m| m.get(key))
+        .map(String::as_str);
+    if got != value {
+        return fail("hosts.yml edit failed verification (variable not as written)");
+    }
+    Ok(result)
+}
+
 /// Remove `host` from inventory group `group` (text edit; verified by re-parse).
 pub fn remove_host(text: &str, group: &str, host: &str) -> Result<String> {
     validate::hostname(host)?;
@@ -506,6 +655,93 @@ mod tests {
                 user: "root".into(),
                 sudo: false
             }
+        );
+    }
+
+    #[test]
+    fn group_var_set_change_remove() {
+        let text = "# lab\nall:\n  vars:\n    ansible_connection: ssh\n  children:\n    linux_clients:\n      children:\n        production:\n          hosts:\n            client1:            # Rocky\n        staging:\n          hosts: {}\n";
+        let t1 = set_group_var(
+            text,
+            "production",
+            COMPUTER_OU_VAR,
+            Some("OU=ProdApps,OU=Servers"),
+        )
+        .unwrap();
+        assert!(t1.contains("        production:\n          vars:\n            ad_computer_ou: OU=ProdApps,OU=Servers\n          hosts:"), "{t1}");
+        assert!(t1.starts_with("# lab\n") && t1.contains("# Rocky"));
+        let inv = Inventory::parse(&t1).unwrap();
+        assert_eq!(
+            inv.host("client1").unwrap().vars[COMPUTER_OU_VAR],
+            "OU=ProdApps,OU=Servers"
+        );
+        assert_eq!(
+            inv.group_vars["production"][COMPUTER_OU_VAR],
+            "OU=ProdApps,OU=Servers"
+        );
+        // change in place
+        let t2 = set_group_var(
+            &t1,
+            "production",
+            COMPUTER_OU_VAR,
+            Some("OU=Linux,OU=Computers"),
+        )
+        .unwrap();
+        assert_eq!(t2.matches("ad_computer_ou").count(), 1);
+        assert_eq!(
+            Inventory::parse(&t2).unwrap().group_vars["production"][COMPUTER_OU_VAR],
+            "OU=Linux,OU=Computers"
+        );
+        // remove → the file is as before
+        assert_eq!(
+            set_group_var(&t2, "production", COMPUTER_OU_VAR, None).unwrap(),
+            text
+        );
+        // a group with `hosts: {}` and the top-level group
+        let t3 = set_group_var(text, "staging", COMPUTER_OU_VAR, Some("OU=Staging")).unwrap();
+        assert_eq!(
+            Inventory::parse(&t3).unwrap().group_vars["staging"][COMPUTER_OU_VAR],
+            "OU=Staging"
+        );
+        let t4 =
+            set_group_var(text, "all", COMPUTER_OU_VAR, Some("OU=Linux,OU=Computers")).unwrap();
+        assert!(
+            t4.contains(
+                "  vars:\n    ad_computer_ou: OU=Linux,OU=Computers\n    ansible_connection: ssh"
+            ),
+            "{t4}"
+        );
+        assert_eq!(
+            set_group_var(&t4, "all", COMPUTER_OU_VAR, None).unwrap(),
+            text
+        );
+        // a value needing YAML quoting survives
+        let t5 = set_group_var(
+            text,
+            "production",
+            COMPUTER_OU_VAR,
+            Some("OU=R&D: x,OU=Servers"),
+        )
+        .unwrap();
+        assert_eq!(
+            Inventory::parse(&t5).unwrap().group_vars["production"][COMPUTER_OU_VAR],
+            "OU=R&D: x,OU=Servers"
+        );
+        assert!(set_group_var(text, "nosuch", COMPUTER_OU_VAR, Some("OU=x")).is_err());
+        // host variable written at add time
+        let t6 = add_host_with_vars(
+            text,
+            "staging",
+            "client9",
+            &[(
+                COMPUTER_OU_VAR.into(),
+                "OU=ProdApps,OU=Linux,OU=Computers".into(),
+            )],
+        )
+        .unwrap();
+        assert_eq!(
+            Inventory::parse(&t6).unwrap().host("client9").unwrap().vars[COMPUTER_OU_VAR],
+            "OU=ProdApps,OU=Linux,OU=Computers"
         );
     }
 

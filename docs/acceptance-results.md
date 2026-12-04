@@ -206,3 +206,20 @@ Policy update has completed successfully", **Applied Group Policy Objects:
 Pilot-Test-Banner**, applied from `dc2.adpilot.internal`. `samba-dc` stopped
 on dc1 → applied from `dc2`; dc1 started, `samba-dc` stopped on dc2 → applied
 from `dc1`; both started → `[ALL GOOD]` on both DCs.
+
+## adctl: organization, OUs, teams, distribution lists, GPO links (2026-12-04)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | clean |
+| `cargo test` | core 40 (new: RFC 4514 DN escaping/parsing, tree from a flat list, OU-name/mail/slug validation, policy rejecting distribution lists, `gPLink` parse/serialise round trip, inventory group variables), server 28 (new: error classification, GPO link views, OU pickers, tree markup escaping, team assembly), adctl 32 (new: optional inventory files seeded once, **server against a minimal installer layout**), gui 14 |
+| `admin/tests/smoke.sh` (`tests/results/smoke-ou-teams-20261204.log`) | **376 passed, 0 failed**. New: OU tree/create/rename/re-parent/delete, non-empty and protected OUs refused, system containers refused, user/group created in an OU and in a "new OU inside it", distribution list (mail required/validated/unique, `groupType` 8, no gidNumber, invisible on Linux), list rejected in the policy (API and form), conversion both ways, single and bulk moves with identity unchanged (`kinit`, `id` on client1), HTML forms, viewer `403` everywhere, per-group `ad_computer_ou`, GPO link/flags/unlink with an unchanged SYSVOL checksum, team wizard and removal rules, **ProdApps**: `client4` joined into a new `OU=ProdApps…,OU=Linux,OU=Computers`, then (SSH onboarding) into `OU=ProdApps…,OU=Servers…` with the delegation applied automatically, then moved and still `adcli testjoin` OK |
+| `admin/tests/ui-shots.js` | 186 screenshots (new pages: organization ×4, teams, team, team-new, 4 help pages, viewer groups/teams/organization; desktop + phone, light + dark): no overflow, no console errors, no failed requests, all phone targets ≥ 44 px; the tree collapses and re-opens |
+| `cargo test -p adctl-gui --test live -- --ignored` | passed (new: OU create/protect/move/delete, list, GPO link, team round trip, viewer `403`); autopilot screenshots `10-organization.png`, `11-teams.png` |
+| `tests/acceptance.sh all` (`tests/results/20261204T071918Z-all.md`) | 25 passed, 1 failed, 1 not run (W01). The failure was the new **B12** itself: the test matched `Successfully validated join`, Debian's adcli prints `Sucessfully`. Match fixed, `only t_ou_move` → PASS (`20261204T073233Z-only.md`): computer account of client2 and user dave moved to another OU and back; `adcli testjoin`, machine keytab `kinit -k`, `id`, SSH login all fine |
+| Pilot | [vm-pilot-2026-12-04-ou-teams.md](../tests/results/vm-pilot-2026-12-04-ou-teams.md): installer re-run upgrade (restart bug found and fixed), `login_messages.yml` fix, ProdApps for Linux servers in two places, GPO link via a new OU on `adpilot-win10` |
+
+Not done: mail contacts as list members; a WinRM mode; editing GPOs; OU-level
+permissions other than the join delegation; a per-host change of
+`ad_computer_ou` for an existing inventory entry (set at add time or per
+group; an already joined machine is moved on the Organization page).

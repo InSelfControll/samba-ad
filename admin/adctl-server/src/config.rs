@@ -142,6 +142,37 @@ pub struct Config {
     )]
     pub windows_join_account: String,
 
+    /// Default container for new users (relative to the domain).
+    #[arg(long, env = "ADCTL_USERS_OU", default_value = "CN=Users")]
+    pub users_ou: String,
+
+    /// Default container for new groups and distribution lists.
+    #[arg(long, env = "ADCTL_GROUPS_OU", default_value = "CN=Users")]
+    pub groups_ou: String,
+
+    /// Default OU for Linux computer accounts (what the inventory's
+    /// `ad_computer_ou` normally says); offered first in the OU picker.
+    #[arg(long, env = "ADCTL_LINUX_OU", default_value = "OU=Linux,OU=Computers")]
+    pub linux_ou: String,
+
+    /// Account that joins Linux machines; it gets the create-computer
+    /// delegation on every OU chosen or created for Linux machines.
+    #[arg(
+        long,
+        env = "ADCTL_LINUX_JOIN_ACCOUNT",
+        default_value = "svc-linux-join"
+    )]
+    pub linux_join_account: String,
+
+    /// Parent OU of the team OUs created by the team wizard.
+    #[arg(long, env = "ADCTL_TEAMS_OU", default_value = "OU=Teams")]
+    pub teams_ou: String,
+
+    /// Mail domain for team distribution lists (`<slug>@<mail domain>`).
+    /// Default: the AD DNS domain.
+    #[arg(long, env = "ADCTL_MAIL_DOMAIN")]
+    pub mail_domain: Option<String>,
+
     /// Hours a pre-staged Windows account stays valid before adctl removes it.
     #[arg(long, env = "ADCTL_WINDOWS_EXPIRY_HOURS", default_value_t = 24)]
     pub windows_expiry_hours: u64,
@@ -165,6 +196,13 @@ impl Config {
             });
         }
         Ok(self)
+    }
+
+    pub fn mail_domain(&self) -> &str {
+        self.mail_domain
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.domain)
     }
 
     pub fn backup_env(&self) -> &Path {

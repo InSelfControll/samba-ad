@@ -361,6 +361,85 @@ impl Client {
     pub async fn create_group(&self, req: &CreateGroupRequest) -> Result<Ok> {
         self.post("api/v1/groups", Some(req)).await
     }
+    pub async fn convert_group(&self, name: &str, req: &ConvertGroupRequest) -> Result<Ok> {
+        self.post(&format!("api/v1/groups/{}/convert", enc(name)), Some(req))
+            .await
+    }
+    pub async fn delete_group(&self, name: &str) -> Result<Ok> {
+        self.delete(&format!("api/v1/groups/{}", enc(name))).await
+    }
+
+    // ---------------------------------------------------------- organization --
+
+    pub async fn organization(&self) -> Result<Organization> {
+        self.get("api/v1/ous").await
+    }
+    pub async fn create_ou(&self, req: &CreateOuRequest) -> Result<OuResult> {
+        self.post("api/v1/ous", Some(req)).await
+    }
+    pub async fn update_ou(&self, rel: &str, req: &UpdateOuRequest) -> Result<OuResult> {
+        let r = self
+            .request(Method::PATCH, &format!("api/v1/ous?ou={}", enc(rel)), true)?
+            .json(req);
+        self.send_json(r).await
+    }
+    pub async fn delete_ou(&self, rel: &str) -> Result<Ok> {
+        self.delete(&format!("api/v1/ous?ou={}", enc(rel))).await
+    }
+    /// `purpose`: `linux` or `windows`.
+    pub async fn delegate_ou(&self, rel: &str, purpose: &str) -> Result<Ok> {
+        self.post(
+            &format!("api/v1/ous/delegate?ou={}", enc(rel)),
+            Some(&DelegateOuRequest {
+                purpose: purpose.to_string(),
+            }),
+        )
+        .await
+    }
+    /// `rel` empty = the domain root.
+    pub async fn link_gpo(&self, rel: &str, req: &GpoLinkRequest) -> Result<Ok> {
+        self.post(&format!("api/v1/ous/gpo-links?ou={}", enc(rel)), Some(req))
+            .await
+    }
+    pub async fn unlink_gpo(&self, rel: &str, guid: &str) -> Result<Ok> {
+        self.delete(&format!(
+            "api/v1/ous/gpo-links?ou={}&gpo={}",
+            enc(rel),
+            enc(guid)
+        ))
+        .await
+    }
+    pub async fn move_objects(&self, req: &MoveObjectsRequest) -> Result<Ok> {
+        self.post("api/v1/move", Some(req)).await
+    }
+    pub async fn set_group_computer_ou(&self, group: &str, req: &ComputerOuRequest) -> Result<Ok> {
+        self.put(
+            &format!("api/v1/hosts/groups/{}/computer_ou", enc(group)),
+            req,
+        )
+        .await
+    }
+
+    // ----------------------------------------------------------------- teams --
+
+    pub async fn teams(&self) -> Result<TeamsView> {
+        self.get("api/v1/teams").await
+    }
+    pub async fn create_team(&self, req: &CreateTeamRequest) -> Result<Team> {
+        self.post("api/v1/teams", Some(req)).await
+    }
+    pub async fn remove_team(&self, slug: &str, req: &RemoveTeamRequest) -> Result<Ok> {
+        let mut path = format!(
+            "api/v1/teams/{}?remove_members={}",
+            enc(slug),
+            req.remove_members
+        );
+        if let Some(t) = &req.move_contents_to {
+            path.push_str(&format!("&move_contents_to={}", enc(t)));
+        }
+        self.delete(&path).await
+    }
+
     pub async fn add_member(&self, group: &str, member: &str) -> Result<Ok> {
         self.post(
             &format!("api/v1/groups/{}/members", enc(group)),

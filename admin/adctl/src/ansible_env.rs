@@ -101,6 +101,9 @@ pub fn repo(a: &Answers, dc_image: &str) -> Result<()> {
         fsutil::write_if_changed(&policy, example.as_bytes(), 0o640)?;
         ui::changed(&format!("{} (from the example policy)", policy.display()));
     }
+    for msg in seed_optional(&gv)? {
+        ui::changed(&msg);
+    }
     let domain = gv.join("domain.yml");
     let changed = fsutil::write_if_changed(&domain, domain_yml(a, dc_image).as_bytes(), 0o640)?;
     ui::changed_or_ok(changed, &format!("{}", domain.display()));
@@ -238,9 +241,116 @@ pub fn verify() -> Result<()> {
     Ok(())
 }
 
+/// Optional inventory files the web admin shows and admins edit: seeded from
+/// the example inventory when missing (also on a re-run over an older
+/// install), never overwritten. Returns one line per file created.
+pub fn seed_optional(group_vars_all: &Path) -> Result<Vec<String>> {
+    let mut created = Vec::new();
+    for name in ["login_messages.yml"] {
+        let dest = group_vars_all.join(name);
+        if dest.exists() {
+            continue;
+        }
+        let text = assets::ansible_file(&format!("inventories/example/group_vars/all/{name}"))?;
+        fsutil::write_if_changed(&dest, text.as_bytes(), 0o640)?;
+        created.push(format!("{} (from the example inventory)", dest.display()));
+    }
+    Ok(created)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_files_are_seeded_once_and_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("adctl-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let created = seed_optional(&dir).unwrap();
+        assert_eq!(created.len(), 1, "{created:?}");
+        let f = dir.join("login_messages.yml");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("login_messages:"));
+        adctl_core::LoginMessages::parse(&text).unwrap();
+        // a re-run changes nothing
+        assert!(seed_optional(&dir).unwrap().is_empty());
+        // an edited file is kept
+        std::fs::write(&f, "login_messages:\n  disabled: Call the help desk.\n").unwrap();
+        assert!(seed_optional(&dir).unwrap().is_empty());
+        assert!(std::fs::read_to_string(&f).unwrap().contains("help desk"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The web admin against exactly what the installer generates, minus
+    /// every optional file: no page may fail on a missing file.
+    #[test]
+    fn server_reads_a_minimal_installer_layout() {
+        use clap::Parser;
+        let a = Answers::example();
+        let root = std::env::temp_dir().join(format!("adctl-min-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let gv = root.join("ansible/inventories/prod/group_vars/all");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(
+            root.join("ansible/inventories/prod/hosts.yml"),
+            hosts_yml(&a),
+        )
+        .unwrap();
+        std::fs::write(
+            gv.join("access_policy.yml"),
+            assets::ansible_file("inventories/example/group_vars/all/access_policy.yml").unwrap(),
+        )
+        .unwrap();
+        // no login_messages.yml, no domain.yml, no vault, no backup env
+        let state_dir = root.join("state");
+        let cfg = adctl_server::Config::try_parse_from([
+            "adctl-server",
+            "--repo-root",
+            root.to_str().unwrap(),
+            "--state-dir",
+            state_dir.to_str().unwrap(),
+            "--inventory",
+            "ansible/inventories/prod",
+            "--askpass",
+            "/bin/true",
+            "--backup-env",
+            root.join("backup.env").to_str().unwrap(),
+        ])
+        .unwrap()
+        .normalize()
+        .unwrap();
+        let state = std::sync::Arc::new(adctl_server::state::AppState::new(cfg).unwrap());
+        // Policy page / API
+        let view = adctl_server::files::policy_view(&state).unwrap();
+        assert!(view.problems.is_empty(), "{:?}", view.problems);
+        assert!(view.login_messages_defaults);
+        assert_eq!(
+            view.login_messages,
+            Some(adctl_core::LoginMessages::default())
+        );
+        assert!(view.login_messages_problem.is_none());
+        // Servers page: inventory, per-host policy, default computer OU
+        let (_, inv) = adctl_server::files::load_inventory(&state).unwrap();
+        assert!(inv.groups.iter().any(|g| g == "production"));
+        assert_eq!(adctl_server::files::default_computer_ou(&state), "");
+        // Group permissions page with an empty directory
+        let report =
+            adctl_server::files::permissions_report(&state, &adctl_core::Directory::default())
+                .unwrap();
+        assert!(!report.groups.is_empty());
+        // with the installer's domain.yml the default OU is the Linux OU
+        std::fs::write(gv.join("domain.yml"), domain_yml(&a, "img@sha256:1")).unwrap();
+        assert_eq!(
+            adctl_server::files::default_computer_ou(&state),
+            "OU=Linux,OU=Computers"
+        );
+        // seeding adds the file and the page then shows it as a real file
+        assert_eq!(seed_optional(&gv).unwrap().len(), 1);
+        let view = adctl_server::files::policy_view(&state).unwrap();
+        assert!(!view.login_messages_defaults && view.login_messages.is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn generated_yaml_is_valid() {

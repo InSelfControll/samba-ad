@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Teams{% endblock %}
+{% block crumbs %}<li aria-current="page">Teams</li>{% endblock %}
+{% block heading %}Teams <span class="count">{{ teams.len() }}</span>{% endblock %}
+{% block lede %}<p class="lede">A team is an OU with a security group <code>team-&lt;slug&gt;</code> (POSIX gid, usable in the <a href="/policy">access policy</a>), an optional distribution list and a manager. Teams live under <code>{{ default_parent }}</code> unless you choose another parent.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/teams" aria-label="Help: teams" title="Help: teams"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn btn-primary" href="/teams/new"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New team</a>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot create teams"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New team</button>
+  {% endif %}
+{% endblock %}
+{% block content %}
+<div class="table-wrap stackable">
+<table class="data stackable">
+  <thead><tr><th scope="col">Team</th><th scope="col">Group</th><th scope="col" class="num">Members</th><th scope="col">Mail</th><th scope="col">Manager</th><th scope="col">OU</th></tr></thead>
+  <tbody>
+  {% for t in teams %}
+  <tr>
+    <td class="row-title" data-label="Team"><div class="cell"><a href="/teams/{{ t.slug }}"><strong>{{ t.name }}</strong></a>{% if !t.description.is_empty() %}<span class="sub">{{ t.description }}</span>{% endif %}</div></td>
+    <td data-label="Group"><div class="cell">{% if t.group_missing %}<span class="badge badge-warn">group missing</span>{% else %}<code>{{ t.group }}</code> <span class="sub">gid {{ t.gid }}</span>{% endif %}</div></td>
+    <td class="num" data-label="Members">{{ t.members }}</td>
+    <td data-label="Mail">{% if t.mail.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ t.mail }}</code>{% endif %}</td>
+    <td data-label="Manager">{% if t.manager.is_empty() %}<span class="muted">—</span>{% else %}{{ t.manager }}{% endif %}</td>
+    <td data-label="OU"><a class="cell-link" href="/organization?ou={{ t.ou|urlencode }}#ou"><code>{{ t.ou }}</code></a></td>
+  </tr>
+  {% endfor %}
+  {% if teams.is_empty() %}<tr><td class="empty" colspan="6"><svg class="icon" aria-hidden="true"><use href="#i-team"></use></svg><strong>No teams yet</strong>The <em>New team</em> wizard creates the OU, the group and the optional mail list in one step.</td></tr>{% endif %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

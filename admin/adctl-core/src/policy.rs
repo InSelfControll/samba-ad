@@ -279,6 +279,61 @@ pub fn validate_file(policy: &PolicyFile) -> Result<()> {
     Ok(())
 }
 
+/// Every place the policy names one of `lists` (distribution lists). A
+/// distribution list has no gidNumber and no security SID in a Kerberos
+/// ticket, so it can never grant login, sudo or file access.
+pub fn distribution_list_uses(
+    policy: &PolicyFile,
+    lists: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (g, rules) in &policy.access_policy {
+        let Some(rules) = rules else { continue };
+        for (i, name) in rules.login_groups.iter().enumerate() {
+            if lists.contains(name) {
+                out.push(format!("access_policy.{g}.login_groups[{i}]: {name}"));
+            }
+        }
+        for (i, r) in rules.sudo.iter().enumerate() {
+            if lists.contains(&r.group) {
+                out.push(format!("access_policy.{g}.sudo[{i}]: {}", r.group));
+            }
+        }
+        for (i, d) in rules.directories.iter().enumerate() {
+            if lists.contains(&d.group) {
+                out.push(format!(
+                    "access_policy.{g}.directories[{i}].group: {}",
+                    d.group
+                ));
+            }
+            for (j, a) in d.acl.iter().enumerate() {
+                if lists.contains(&a.group) {
+                    out.push(format!(
+                        "access_policy.{g}.directories[{i}].acl[{j}]: {}",
+                        a.group
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`validate_file`] plus: no distribution list may be referenced.
+pub fn validate_file_with_lists(
+    policy: &PolicyFile,
+    lists: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    validate_file(policy)?;
+    let uses = distribution_list_uses(policy, lists);
+    if let Some(first) = uses.first() {
+        return fail(format!(
+            "{first} is a distribution list; distribution lists carry mail only and cannot be used in the access policy (use a security group)"
+        ));
+    }
+    Ok(())
+}
+
 /// Parsed file plus the comment header that precedes `access_policy:`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolicyDocument {
@@ -322,6 +377,33 @@ mod tests {
 
     fn sv(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn distribution_lists_are_rejected_in_the_policy() {
+        let doc = PolicyDocument::parse(EXAMPLE).unwrap();
+        let none = std::collections::BTreeSet::new();
+        assert!(validate_file_with_lists(&doc.policy, &none).is_ok());
+        let lists: std::collections::BTreeSet<String> =
+            ["linux-app-readers".to_string(), "dl-unused".to_string()].into();
+        let uses = distribution_list_uses(&doc.policy, &lists);
+        assert!(!uses.is_empty());
+        assert!(
+            uses.iter().all(|u| u.ends_with("linux-app-readers")),
+            "{uses:?}"
+        );
+        let e = validate_file_with_lists(&doc.policy, &lists).unwrap_err();
+        assert!(e.0.contains("distribution list"), "{}", e.0);
+        // every kind of reference is found
+        let p: PolicyFile = serde_yaml::from_str(
+            "access_policy:\n  staging:\n    login_groups: [dl-a]\n    sudo:\n      - group: dl-b\n        commands: [/bin/true]\n    directories:\n      - path: /srv/x\n        group: dl-c\n        acl:\n          - group: dl-d\n            perms: rx\n",
+        )
+        .unwrap();
+        let lists: std::collections::BTreeSet<String> = ["dl-a", "dl-b", "dl-c", "dl-d"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(distribution_list_uses(&p, &lists).len(), 4);
     }
 
     #[test]

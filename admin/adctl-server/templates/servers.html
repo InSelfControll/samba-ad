@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
 {% block title %}Servers{% endblock %}
 {% block crumbs %}<li aria-current="page">Servers</li>{% endblock %}
 {% block heading %}Servers <span class="count">{{ hosts.len() }}</span>{% endblock %}
@@ -19,7 +20,7 @@
 
 <div class="table-wrap stackable">
 <table class="data stackable">
-  <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Join state</th><th scope="col">Login groups</th><th scope="col">Sudo groups</th><th scope="col">Last job</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Join state</th><th scope="col">Computer OU</th><th scope="col">Login groups</th><th scope="col">Sudo groups</th><th scope="col">Last job</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for h in hosts %}
   <tr>
@@ -29,6 +30,7 @@
       <span class="badge {{ h.join_class }}">{{ h.join }}</span>
       <span class="sub"><code>{{ h.probe }}</code>{% if !h.join_detail.is_empty() %} · {{ h.join_detail }}{% endif %}</span>
     </td>
+    <td data-label="Computer OU">{% if h.is_dc %}<span class="muted">—</span>{% else %}<code>{{ h.computer_ou }}</code>{% endif %}</td>
     <td data-label="Login groups">{% if let Some(e) = h.policy_error %}<span class="text-danger">{{ e }}</span>{% else if h.login_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.login_groups }}{% endif %}</td>
     <td data-label="Sudo groups">{% if h.sudo_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.sudo_groups }}{% endif %}</td>
     <td data-label="Last job">{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}"><span class="badge {{ h.last_job_class }}">{{ h.last_job_label }}</span></a><span class="sub">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
@@ -47,7 +49,7 @@
     {% endif %}
   </tr>
   {% endfor %}
-  {% if hosts.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}7{% else %}6{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</td></tr>{% endif %}
+  {% if hosts.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}8{% else %}7{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</td></tr>{% endif %}
   </tbody>
 </table>
 </div>
@@ -60,9 +62,10 @@
   {% else %}
   <div class="table-wrap plain stackable">
   <table class="data compact stackable">
-    <thead><tr><th scope="col">Computer</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Operating system</th><th scope="col">DNS</th><th scope="col">OU</th></tr></thead>
+    <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Computer</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Operating system</th><th scope="col">DNS</th><th scope="col">OU</th></tr></thead>
     <tbody>
     {% for w in windows %}<tr>
+      {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ w.name }}" form="move-windows"><span class="visually-hidden">Select {{ w.name }}</span></label></td>{% endif %}
       <td class="row-title" data-label="Computer"><a href="/servers/windows/{{ w.name }}"><strong>{{ w.name }}</strong></a></td>
       <td data-label="Type"><span class="badge badge-plain badge-info">Windows</span></td>
       <td data-label="State"><div class="cell"><span class="badge {{ w.status_class }}">{{ w.status }}</span>{% if !w.expires.is_empty() %} <span class="sub">expires {{ w.expires }} UTC</span>{% endif %}</div></td>
@@ -73,6 +76,35 @@
     </tbody>
   </table>
   </div>
+  {% if page.can_write %}
+  <form method="post" action="/organization/move" id="move-windows" class="form-grid bulk-bar" data-confirm="Move the selected Windows computers? The domain membership is not affected; GPOs linked to the new OU apply after the next policy refresh or restart." data-confirm-action="Move">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="computer"><input type="hidden" name="back" value="/servers">
+    {% call ou::picker(win_move_picker, "mw-target", "target", "Move the selected computers to", "Tick the computers above first. Linux computer accounts are moved on the Organization page.") %}{% endcall %}
+    <div class="form-actions"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section class="card card-flush" aria-labelledby="h-cou">
+  <div class="card-head"><h2 id="h-cou"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>Where Linux machines join</h2><a class="btn btn-ghost btn-sm" href="/help/organization#an-ou-for-linux-servers">OUs for Linux servers<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+  {% if let Some(e) = org_error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}
+  <p class="muted small">The computer account of a Linux machine is created in the OU named by <code>ad_computer_ou</code>: the host's own value if it has one, else its inventory group's, else the inventory default <code>{{ default_computer_ou }}</code>. adctl writes these values to <code>hosts.yml</code> and gives <code>{{ linux_join_account }}</code> the right to join into the chosen OU. A machine that is already joined stays where it is; move its computer account on <a href="/organization">Organization</a>.</p>
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Inventory group</th><th scope="col">Computer OU for new joins</th></tr></thead>
+    <tbody>
+    {% for g in group_ous %}<tr><td class="row-title" data-label="Inventory group"><strong>{{ g.group }}</strong></td><td data-label="Computer OU">{% if g.own.is_empty() %}<span class="muted">inherited</span>{% else %}<code>{{ g.own }}</code>{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if page.can_write %}
+  <form method="post" action="/servers/computer-ou" class="form-grid bulk-bar">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field"><label for="go-group">Inventory group</label><select id="go-group" name="group">{% for g in group_ous %}<option value="{{ g.group }}">{{ g.group }}</option>{% endfor %}</select></div>
+    {% call ou::picker(group_picker, "go-ou", "ou", "Computer OU", "Applies to machines of this group that join from now on.") %}{% endcall %}
+    <div class="form-actions"><button class="btn btn-primary">Save for the group</button></div>
+  </form>
   {% endif %}
 </section>
 
@@ -99,6 +131,7 @@
       <label for="al-group">Inventory group</label>
       <select id="al-group" name="group">{% for g in inventory_groups %}<option value="{{ g }}">{{ g }}</option>{% endfor %}</select>
     </div>
+    {% call ou::picker(linux_picker, "al-ou", "ou", "OU for the computer account", "Written to the inventory as ad_computer_ou for this host; the join account gets the delegation on it.") %}{% endcall %}
     <div class="field"><span class="field-label">After adding</span><label class="check"><input type="checkbox" name="join" value="1" checked> Run the playbook now</label></div>
     <div class="form-actions"><button type="submit" class="btn btn-primary">Add server</button></div>
   </form>

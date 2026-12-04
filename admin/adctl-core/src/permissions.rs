@@ -80,6 +80,9 @@ fn push_unique(v: &mut Vec<String>, s: String) {
     }
 }
 
+/// Security groups created by the team wizard (`team-<slug>`).
+pub const TEAM_PREFIX: &str = "team-";
+
 /// Every AD group name the policy mentions.
 pub fn referenced_groups(policy: &PolicyFile) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -107,7 +110,10 @@ pub fn compute(
     names.extend(
         dir.groups
             .iter()
-            .filter(|g| g.name.starts_with(LINUX_PREFIX))
+            .filter(|g| {
+                !g.kind.is_distribution()
+                    && (g.name.starts_with(LINUX_PREFIX) || g.name.starts_with(TEAM_PREFIX))
+            })
             .map(|g| g.name.clone()),
     );
     names.insert(roles.admin.to_string());
@@ -315,6 +321,14 @@ fn group_view(
             "Not a login group: members still need a login group for the same hosts before they can use these sudo or directory rights.".into(),
         );
     }
+    let distribution_list = ad.is_some_and(|g| g.kind.is_distribution());
+    if distribution_list {
+        notes.push(if referenced_in_policy {
+            "Distribution list referenced by the policy: this is an error. A distribution list has no gidNumber and is not part of a login token, so the rules naming it have no effect. Use a security group, or convert this list on the Groups page.".to_string()
+        } else {
+            "Distribution list: delivers mail only (when a mail system reads the directory). It grants nothing on Linux hosts and cannot be used in the access policy.".to_string()
+        });
+    }
     if !nested_groups.is_empty() {
         notes.push(
             "Contains nested groups. SSSD resolves nesting, but every level must be POSIX-enabled (adposix audit flags the rest).".into(),
@@ -338,6 +352,7 @@ fn group_view(
         sudo_level,
         sources,
         notes,
+        distribution_list,
     }
 }
 
@@ -360,7 +375,7 @@ mod tests {
             name: name.into(),
             gid,
             members: members.iter().map(|s| s.to_string()).collect(),
-            description: String::new(),
+            ..Default::default()
         }
     }
 
@@ -373,7 +388,7 @@ mod tests {
             shell: "/bin/bash".into(),
             enabled: true,
             groups: vec![],
-            display_name: String::new(),
+            ..Default::default()
         }
     }
 

@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
+{% block title %}Organization{% endblock %}
+{% block crumbs %}<li aria-current="page">Organization</li>{% endblock %}
+{% block heading %}Organization <span class="count">{{ total_ous }} OUs</span>{% endblock %}
+{% block lede %}<p class="lede">The organizational units of <code>{{ domain }}</code>: where users, groups and computers live, who may join machines into an OU and which Group Policy objects are linked to it. Moving an object changes its distinguished name only: logins, group memberships, POSIX IDs and domain joins keep working.</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/organization" aria-label="Help: organization and OUs" title="Help: organization and OUs"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}
+  {% if page.can_write %}
+  <a class="btn btn-primary" href="#new-ou"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New OU</a>
+  {% else %}
+  <button type="button" class="btn btn-primary" disabled title="Read-only: viewers cannot create OUs"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New OU</button>
+  {% endif %}
+{% endblock %}
+{% block content %}
+
+<div class="org-layout">
+<section class="card" aria-labelledby="h-tree">
+  <div class="card-head"><h2 id="h-tree"><svg class="icon" aria-hidden="true"><use href="#i-org"></use></svg>Directory tree</h2></div>
+  <div class="tree-root"><a class="tree-link" href="/organization?ou=@root#ou"{% if sel_root %} aria-current="true"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-dc"></use></svg><span class="tree-name">{{ domain }}</span></a><span class="tree-meta"><span class="tree-counts">domain root</span></span></div>
+  {{ tree|safe }}
+  <p class="muted small tree-legend"><span class="badge badge-plain">system</span> built-in containers and OUs: shown, never renamed, moved or deleted. <span class="badge badge-plain badge-warn">protected</span> has the <em>protect from accidental deletion</em> flag.</p>
+</section>
+
+<div class="stack" id="ou">
+{% if let Some(o) = sel %}
+<section class="card" aria-labelledby="h-sel">
+  <div class="card-head"><h2 id="h-sel"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>{{ o.name }}{% if o.system %} <span class="badge badge-plain">system</span>{% endif %}{% if o.protected %} <span class="badge badge-plain badge-warn">protected</span>{% endif %}{% if let Some(t) = o.team %} <a class="badge badge-plain badge-info" href="/teams/{{ t }}">team</a>{% endif %}</h2></div>
+  <dl class="kv">
+    <dt>Path</dt><dd>{{ sel_path }}</dd>
+    <dt>Distinguished name</dt><dd><code>{{ o.rel }}</code></dd>
+    <dt>Description</dt><dd>{% if o.description.is_empty() %}<span class="muted">—</span>{% else %}{{ o.description }}{% endif %}</dd>
+    <dt>Contains</dt><dd>{{ sel_counts }}{% if o.counts.ous > 0 %} · {{ o.counts.ous }} sub-OU{% if o.counts.ous != 1 %}s{% endif %}{% endif %}</dd>
+    {% if o.kind == ContainerKind::Ou %}<dt>Machine joins</dt><dd>{% if o.join_delegations.is_empty() %}<span class="muted">no join account is delegated here</span>{% else %}<div class="tags">{% for a in o.join_delegations %}<span class="tag">{{ a }}</span>{% endfor %}</div>{% endif %}</dd>{% endif %}
+  </dl>
+  {% if o.system %}
+  <p class="muted small">System container: adctl shows it and lets you move ordinary objects {% if o.usable %}into and {% endif %}out of it, but it cannot be renamed, moved or deleted.</p>
+  {% else if page.can_write %}
+  <div class="cluster org-actions">
+    <details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>Rename or describe</summary>
+      <div class="body">
+      <form method="post" action="/organization/ou/update" class="form-grid">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}">
+        <div class="field"><label for="ren-name">Name</label><input id="ren-name" name="name" value="{{ o.name }}" required maxlength="64"></div>
+        <div class="field"><label for="ren-desc">Description</label><input id="ren-desc" name="description" value="{{ o.description }}" maxlength="128"></div>
+        <div class="form-actions"><button class="btn btn-sm btn-primary"{% if o.protected %} disabled title="Protected from accidental deletion"{% endif %}>Save</button></div>
+      </form>
+      </div>
+    </details>
+    <details class="inline-details"><summary><svg class="icon icon-sm" aria-hidden="true"><use href="#i-move"></use></svg>Move this OU</summary>
+      <div class="body">
+      <form method="post" action="/organization/ou/update" class="form-grid" data-confirm="Move {{ o.name }} and everything in it? GPOs linked to the old parent stop applying to its objects; links on the OU itself move with it." data-confirm-action="Move">
+        <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}">
+        {% call ou::picker(move_ou_picker, "mv-parent", "parent", "New parent", "The OU keeps its name, contents, delegations and GPO links.") %}{% endcall %}
+        <div class="form-actions"><button class="btn btn-sm btn-primary"{% if o.protected %} disabled title="Protected from accidental deletion"{% endif %}>Move OU</button></div>
+      </form>
+      </div>
+    </details>
+    {% if !linux_delegated %}
+    <form method="post" action="/organization/ou/delegate"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}"><input type="hidden" name="purpose" value="linux"><button class="btn btn-sm" title="Let {{ defaults.linux_join_account }} create computer accounts here"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-server"></use></svg>Allow Linux joins</button></form>
+    {% endif %}
+    {% if !windows_delegated %}
+    <form method="post" action="/organization/ou/delegate"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}"><input type="hidden" name="purpose" value="windows"><button class="btn btn-sm" title="Let {{ defaults.windows_join_account }} create computer accounts here"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-windows"></use></svg>Allow Windows joins</button></form>
+    {% endif %}
+    {% if sel_empty && o.counts.ous == 0 && !o.protected %}
+    <form method="post" action="/organization/ou/delete" data-confirm="Delete the empty OU {{ o.name }} ({{ o.rel }})? This cannot be undone." data-confirm-action="Delete OU"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}"><button class="btn btn-sm btn-danger"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"></use></svg>Delete OU</button></form>
+    {% else %}
+    <button type="button" class="btn btn-sm btn-danger" disabled title="{% if o.protected %}Protected from accidental deletion{% else %}Only an empty OU can be deleted: move or delete its contents first{% endif %}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"></use></svg>Delete OU</button>
+    {% endif %}
+  </div>
+  {% if o.protected %}<p class="muted small">Protected from accidental deletion: clear the flag in <em>Active Directory Users and Computers</em> (Object tab) before renaming, moving or deleting this OU.</p>{% endif %}
+  {% endif %}
+</section>
+
+<section class="card card-flush" aria-labelledby="h-objs">
+  <div class="card-head"><h2 id="h-objs">Objects <span class="count">{{ objects.len() }}</span></h2></div>
+  {% if objects.is_empty() %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg><strong>No users, groups or computers here</strong>{% if o.usable %}<span>Create them with this OU selected, or move existing ones in.</span>{% endif %}</div>
+  {% else %}
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Name</th><th scope="col">Type</th><th scope="col">Description</th></tr></thead>
+    <tbody>
+    {% for x in objects %}<tr>
+      {% if page.can_write %}<td data-label="Select">{% if x.system %}<span class="muted small">built-in</span>{% else %}<label class="check"><input type="checkbox" name="names" value="{{ x.kind }}:{{ x.name }}" form="move-objects"><span class="visually-hidden">Select {{ x.name }}</span></label>{% endif %}</td>{% endif %}
+      <td class="row-title" data-label="Name"><a href="{{ x.href }}"><strong>{{ x.name }}</strong></a></td>
+      <td data-label="Type"><span class="badge badge-plain {{ x.kind_class }}">{{ x.kind }}</span></td>
+      <td data-label="Description" class="muted">{% if x.description.is_empty() %}—{% else %}{{ x.description }}{% endif %}</td>
+    </tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if page.can_write %}
+  <form method="post" action="/organization/move" id="move-objects" class="form-grid bulk-bar" data-confirm="Move the selected objects? Their names, passwords, memberships and POSIX IDs stay the same; GPOs linked to the new OU apply to them from the next policy refresh." data-confirm-action="Move">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ o.rel }}">
+    {% call ou::picker(move_picker, "mo-target", "target", "Move the selected objects to", "Tick the objects above first.") %}{% endcall %}
+    <div class="form-actions"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% else if sel_root %}
+<section class="card" aria-labelledby="h-sel">
+  <div class="card-head"><h2 id="h-sel"><svg class="icon" aria-hidden="true"><use href="#i-dc"></use></svg>{{ domain }} <span class="badge badge-plain">domain root</span></h2></div>
+  <p class="muted">GPOs linked here apply to every user and computer in the domain. Objects are not kept at the root: put them in an OU.</p>
+</section>
+{% else %}
+<section class="card" aria-labelledby="h-sel">
+  <div class="card-head"><h2 id="h-sel">Select an OU</h2></div>
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><strong>Nothing selected</strong><span>Choose a container in the tree to see its objects, rename or move it, and manage its GPO links.</span></div>
+</section>
+{% endif %}
+
+{% if show_gpo %}
+<section class="card card-flush" aria-labelledby="h-gpo">
+  <div class="card-head"><h2 id="h-gpo"><svg class="icon" aria-hidden="true"><use href="#i-policy"></use></svg>Group Policy links <span class="count">{{ links.len() }}</span></h2><a class="btn btn-ghost btn-sm" href="/help/gpo-links">About GPO links<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+  {% if links.is_empty() %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-policy"></use></svg><strong>No GPO is linked here</strong><span>Policies linked to a parent still apply (inheritance).</span></div>
+  {% else %}
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">GPO</th><th scope="col">State</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for l in links %}<tr>
+      <td class="row-title" data-label="GPO"><div class="cell"><strong>{{ l.name }}</strong>{% if !l.missing %}<span class="sub"><code>{{ l.gpo }}</code></span>{% endif %}</div></td>
+      <td data-label="State"><div class="cluster">{% if l.missing %}<span class="badge badge-danger">GPO deleted</span>{% endif %}{% if l.disabled %}<span class="badge badge-warn">link disabled</span>{% else %}<span class="badge badge-ok">link enabled</span>{% endif %}{% if l.enforced %}<span class="badge badge-info">enforced</span>{% endif %}</div></td>
+      {% if page.can_write %}
+      <td class="actions"><div class="cluster">
+        {% if !l.missing %}
+        <form method="post" action="/organization/gpo/link"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ sel_param }}"><input type="hidden" name="gpo" value="{{ l.gpo }}">{% if !l.enforced %}<input type="hidden" name="enforced" value="1">{% endif %}{% if l.disabled %}<input type="hidden" name="disabled" value="1">{% endif %}<button class="btn btn-sm">{% if l.enforced %}Stop enforcing{% else %}Enforce{% endif %}</button></form>
+        <form method="post" action="/organization/gpo/link"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ sel_param }}"><input type="hidden" name="gpo" value="{{ l.gpo }}">{% if l.enforced %}<input type="hidden" name="enforced" value="1">{% endif %}{% if !l.disabled %}<input type="hidden" name="disabled" value="1">{% endif %}<button class="btn btn-sm">{% if l.disabled %}Enable link{% else %}Disable link{% endif %}</button></form>
+        {% endif %}
+        <form method="post" action="/organization/gpo/unlink" data-confirm="Unlink {{ l.name }} from here? The GPO itself is not deleted; it stops applying through this link at the next policy refresh." data-confirm-action="Unlink"><input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ sel_param }}"><input type="hidden" name="gpo" value="{{ l.gpo }}"><button class="btn btn-sm btn-danger">Unlink</button></form>
+      </div></td>
+      {% endif %}
+    </tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  <div class="card-pad">
+  {% if page.can_write %}
+  {% if gpos.is_empty() %}<p class="muted small">No GPO exists yet.</p>{% else %}
+  <form method="post" action="/organization/gpo/link" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="ou" value="{{ sel_param }}">
+    <div class="field"><label for="gl-gpo">Link an existing GPO</label><select id="gl-gpo" name="gpo">{% for g in gpos %}<option value="{{ g.guid }}">{{ g.name }}</option>{% endfor %}</select></div>
+    <div class="field"><span class="field-label">Options</span><div class="check-group"><label class="check"><input type="checkbox" name="enforced" value="1"> Enforced</label><label class="check"><input type="checkbox" name="disabled" value="1"> Link disabled</label></div></div>
+    <div class="form-actions"><button class="btn btn-primary">Link GPO</button></div>
+  </form>
+  {% endif %}
+  {% endif %}
+  <p class="muted small">Windows only. adctl changes the link (<code>gPLink</code>) and nothing else: GPOs are created and edited in <em>Group Policy Management</em> (GPMC) on a Windows admin workstation. Linux hosts ignore GPOs. <a href="/help/gpo-links">How links, enforcement and inheritance work</a>.</p>
+  </div>
+</section>
+{% endif %}
+</div>
+</div>
+
+{% if page.can_write %}
+<details class="disclosure" id="new-ou">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>New organizational unit<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/organization/ous" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    <div class="field">
+      <label for="no-name">Name <span class="req" aria-hidden="true">*</span></label>
+      <input id="no-name" name="name" required maxlength="64" pattern="[^,+&quot;\\&lt;&gt;;=\/#\s\-][^,+&quot;\\&lt;&gt;;=\/]*" placeholder="ProdApps" spellcheck="false" aria-describedby="no-name-err">
+      <span class="error" id="no-name-err">Up to 64 characters, without <code>, + " \ &lt; &gt; ; = /</code>.</span>
+    </div>
+    {% call ou::picker(parent_picker, "no-parent", "parent", "Parent", "The domain root or any OU. Built-in containers cannot hold OUs.") %}{% endcall %}
+    <div class="field"><label for="no-desc">Description</label><input id="no-desc" name="description" maxlength="128" placeholder="Production application servers"></div>
+    <fieldset class="field span-all" aria-describedby="no-del-help">
+      <legend>Machines will be joined into this OU</legend>
+      <div class="check-group"><label class="check"><input type="checkbox" name="delegate_linux_join" value="1"> Linux servers (<code>{{ defaults.linux_join_account }}</code>)</label><label class="check"><input type="checkbox" name="delegate_windows_join" value="1"> Windows machines (<code>{{ defaults.windows_join_account }}</code>)</label></div>
+      <span class="help" id="no-del-help">Gives the join account the right to create and manage computer accounts in this OU only (the same delegation as on <code>{{ defaults.linux }}</code>). Choosing the OU when you add a machine applies it too.</span>
+    </fieldset>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">Create OU</button></div>
+  </form>
+  </div>
+</details>
+{% endif %}
+{% endblock %}

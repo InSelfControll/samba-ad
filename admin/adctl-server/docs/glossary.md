@@ -35,6 +35,20 @@ nesting when every level is POSIX-enabled.
 AD, so a broken directory can never lock you out. It is excluded from SSSD
 lookups so an AD account with the same name cannot shadow it.
 
+**Organizational unit (OU)** — a folder in the directory tree. Orders
+objects, is the target of Windows GPO links and of the join delegation;
+grants no access by itself. See [Organization and OUs](/help/organization).
+
+**Distribution list** — a group with a mail address and no `gidNumber`;
+mail only, never usable in the policy. See
+[Distribution lists](/help/distribution-lists).
+
+**Team** — an OU plus a security group `team-<slug>`, an optional
+distribution list and a manager, created together. See [Teams](/help/teams).
+
+**GPO link** — the attachment of a Windows Group Policy object to an OU or
+the domain. See [GPO links](/help/gpo-links).
+
 ## Access
 
 **Access policy** — `access_policy.yml`: login groups, sudo rules and

@@ -32,6 +32,22 @@ const SOURCES: &[Source] = &[
         markdown: include_str!("../docs/how-to.md"),
     },
     Source {
+        slug: "organization",
+        markdown: include_str!("../docs/organization.md"),
+    },
+    Source {
+        slug: "teams",
+        markdown: include_str!("../docs/teams.md"),
+    },
+    Source {
+        slug: "distribution-lists",
+        markdown: include_str!("../docs/distribution-lists.md"),
+    },
+    Source {
+        slug: "gpo-links",
+        markdown: include_str!("../docs/gpo-links.md"),
+    },
+    Source {
         slug: "windows",
         markdown: include_str!("../docs/windows.md"),
     },

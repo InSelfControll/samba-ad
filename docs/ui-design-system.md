@@ -108,6 +108,9 @@ controls follow.
 | Help link | `a.btn.btn-ghost.btn-icon.help-link` with `#i-help`, in `{% block help %}` (rendered first in `.page-actions`) | Every main page header links to its Help topic (`/help/<page>#<anchor>`); `aria-label="Help: …"`. |
 | Search / filter | `form.search-form[role=search]` (GET, `?q=`) with `input[type=search][data-filter="[row selector]"]`, `data-filter-count`, `data-filter-empty` | Works without JS (server filters by `q`); `app.js` filters rows live by `data-name`, updates the count and hides the submit button. |
 | Docs layout | `.docs-layout` = `aside.docs-nav.card` (`.docs-pages`, `.docs-toc`) + `article.card.prose` | Rendered Markdown (`.prose`): tables scroll inside themselves, `pre` scrolls, headings carry ids; sidebar collapses above the article below 1024 px. |
+| Tree | `ul.tree` of `li > details[open] > summary.tree-row` (branches) or `div.tree-row.tree-leaf`; each row = `a.tree-link[aria-current]` + `.tree-meta` (badges, `.tree-counts`) | Organization page. Rendered server-side as nested `<details>`, so it collapses without JS; rows are `--tap` high, the meta wraps under the name on phones. Built in Rust (`web_org::tree_html`, every value escaped) because askama has no recursion. |
+| OU picker | macro `ou::picker(p, id, name, label, help)` in `partials/ou_picker.html`: a `.field` with a `<select>` of containers (path labels `Computers / Linux`) and, when allowed, a second `.field` *…or create a new OU inside it* (`new_ou`) | On every create form and every move form. No JS. |
+| Bulk bar | `form.form-grid.bulk-bar` under a table; the row check boxes live in the table and point at it with `form="<id>"` | Bulk move on Users, Groups, Servers (Windows) and Organization; always behind the confirm dialog. |
 | Video | `.video-card > video[controls][preload=metadata][poster]` + transcript `details` | Help "Getting started" only; media from `'self'`. |
 
 ## Accessibility

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
 {% block title %}Add machine over SSH{% endblock %}
 {% block crumbs %}<li><a href="/servers">Servers</a></li><li aria-current="page">Add machine</li>{% endblock %}
 {% block heading %}Add a machine over SSH{% endblock %}
@@ -51,6 +52,7 @@
       <input id="ob-password" name="password" type="password" autocomplete="off" aria-describedby="ob-password-help">
       <span class="help" id="ob-password-help">Used once over SSH, then for sudo if the user is not root. Held in memory only while this onboarding is open.</span>
     </div>
+    {% call ou::picker(ou_picker, "ob-ou", "ou", "OU for the computer account", "Written to the inventory as ad_computer_ou for this host. The join account gets the delegation on the chosen OU automatically.") %}{% endcall %}
     <fieldset class="field span-all" aria-describedby="ob-groups-help">
       <legend>Inventory groups</legend>
       <div class="check-group">{% for g in inventory_groups %}<label class="check"><input type="checkbox" name="groups" value="{{ g }}"> {{ g }}</label>{% endfor %}</div>

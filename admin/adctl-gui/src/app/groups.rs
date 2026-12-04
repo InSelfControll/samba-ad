@@ -16,12 +16,17 @@ pub struct GroupsState {
     pub new_name: String,
     pub new_description: String,
     pub add_member: String,
+    pub new_list: bool,
+    pub new_mail: String,
+    pub new_ou: String,
+    pub convert_mail: String,
 }
 
 enum Action {
     Create(CreateGroupRequest),
     Add(String, String),
     Remove(String, String),
+    Convert(String, ConvertGroupRequest),
 }
 
 impl App {
@@ -74,16 +79,46 @@ impl App {
                             egui::TextEdit::singleline(&mut self.groups.new_description)
                                 .desired_width(300.0),
                         );
-                        let ready = !self.groups.new_name.trim().is_empty();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.groups.new_list, "Distribution list (mail only, no gid)");
+                        ui.add_enabled(
+                            self.groups.new_list,
+                            egui::TextEdit::singleline(&mut self.groups.new_mail)
+                                .hint_text("mail address")
+                                .desired_width(220.0),
+                        );
+                        ui.label("OU");
+                        super::org::ou_combo(
+                            ui,
+                            "new_group_ou",
+                            self.org.org.as_ref(),
+                            false,
+                            &mut self.groups.new_ou,
+                            "default",
+                        );
+                        let ready = !self.groups.new_name.trim().is_empty()
+                            && (!self.groups.new_list || !self.groups.new_mail.trim().is_empty());
                         if ui.add_enabled(ready, egui::Button::new("Create")).clicked() {
                             actions.push(Action::Create(CreateGroupRequest {
                                 name: self.groups.new_name.trim().to_string(),
                                 description: self.groups.new_description.trim().to_string(),
+                                kind: if self.groups.new_list {
+                                    GroupKind::Distribution
+                                } else {
+                                    GroupKind::Security
+                                },
+                                mail: Some(self.groups.new_mail.trim().to_string())
+                                    .filter(|m| self.groups.new_list && !m.is_empty()),
+                                ou: Some(self.groups.new_ou.clone()).filter(|o| !o.is_empty()),
+                                ..Default::default()
                             }));
                             self.groups.new_name.clear();
                             self.groups.new_description.clear();
+                            self.groups.new_mail.clear();
                         }
                     });
+                    ui.small("A distribution list only delivers mail when a mail system (Postfix/LDAP, Exchange, M365/Google sync) reads it. It can never be used in the access policy.");
                 });
         });
         ui.separator();
@@ -122,9 +157,10 @@ impl App {
                             .column(Column::auto().at_least(150.0))
                             .column(Column::auto())
                             .column(Column::auto())
+                            .column(Column::auto())
                             .column(Column::remainder())
                             .header(22.0, |mut h| {
-                                for t in ["Name", "GID", "Members", "Description"] {
+                                for t in ["Name", "Type", "GID", "Members", "Description"] {
                                     h.col(|ui| {
                                         ui.strong(t);
                                     });
@@ -138,7 +174,18 @@ impl App {
                                         ui.label(&g.name);
                                     });
                                     row.col(|ui| {
-                                        ui.label(g.gid.to_string());
+                                        if g.kind.is_distribution() {
+                                            ui.colored_label(widgets::WARN, "list");
+                                        } else {
+                                            ui.label("security");
+                                        }
+                                    });
+                                    row.col(|ui| {
+                                        if g.kind.is_distribution() {
+                                            ui.label("—");
+                                        } else {
+                                            ui.label(g.gid.to_string());
+                                        }
                                     });
                                     row.col(|ui| {
                                         ui.label(g.members.len().to_string());
@@ -166,7 +213,53 @@ impl App {
                 .cloned();
             if let Some(g) = group {
                 ui.heading(&g.name);
-                ui.label(format!("gid {}", g.gid));
+                if g.kind.is_distribution() {
+                    ui.colored_label(
+                        widgets::WARN,
+                        format!("distribution list <{}> · {} · mail only, no gid", g.mail, g.scope.as_str()),
+                    );
+                } else {
+                    ui.label(format!("security group · gid {}", g.gid));
+                }
+                ui.label(egui::RichText::new(&g.ou).monospace());
+                if !g.managed_by.is_empty() {
+                    ui.label(format!("managed by {}", g.managed_by));
+                }
+                ui.add_enabled_ui(can_write, |ui| {
+                    ui.horizontal(|ui| {
+                        if g.kind.is_distribution() {
+                            if ui.button("Convert to security group").clicked() {
+                                actions.push(Action::Convert(
+                                    g.name.clone(),
+                                    ConvertGroupRequest { kind: GroupKind::Security, mail: None },
+                                ));
+                            }
+                        } else {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.groups.convert_mail)
+                                    .hint_text("mail address")
+                                    .desired_width(180.0),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !self.groups.convert_mail.trim().is_empty(),
+                                    egui::Button::new("Convert to distribution list"),
+                                )
+                                .on_hover_text("Removes the gid: the group disappears from Linux. Refused while the policy names it.")
+                                .clicked()
+                            {
+                                actions.push(Action::Convert(
+                                    g.name.clone(),
+                                    ConvertGroupRequest {
+                                        kind: GroupKind::Distribution,
+                                        mail: Some(self.groups.convert_mail.trim().to_string()),
+                                    },
+                                ));
+                                self.groups.convert_mail.clear();
+                            }
+                        }
+                    });
+                });
                 if !g.description.is_empty() {
                     ui.label(&g.description);
                 }
@@ -247,6 +340,14 @@ impl App {
                         }
                     })
                 }
+                Action::Convert(g, req) => self.spawn(async move {
+                    let result = c.convert_group(&g, &req).await;
+                    Msg::Mutated {
+                        what: format!("convert {g}"),
+                        result,
+                        refresh: Refresh::Groups,
+                    }
+                }),
                 Action::Add(g, m) => self.spawn(async move {
                     let result = c.add_member(&g, &m).await;
                     Msg::Mutated {

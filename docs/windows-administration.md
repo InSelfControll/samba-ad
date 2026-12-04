@@ -72,6 +72,16 @@ Run as a domain admin account (separate from daily accounts).
 4. Stop DC1 and repeat `gpupdate /force`. It must succeed from DC2, which
    proves SYSVOL sync.
 
+## GPO links per OU in adctl
+
+*Organization* in adctl shows, for every OU and the domain root, the GPOs
+linked there and lets an admin link an existing GPO, unlink it, enforce it or
+disable the link. That changes only the `gPLink` attribute (no SYSVOL change,
+no sync needed). Creating and editing GPOs stays in GPMC as described above.
+Computers are moved between OUs on the same page (or from the Windows table on
+*Servers*); the domain membership is unaffected. Verified on the pilot
+(`tests/results/vm-pilot-2026-12-04-ou-teams.md`).
+
 ## Separation from Linux policy
 
 - Windows policy = GPOs. Linux policy = Ansible `access_policy`. SSSD on Linux

@@ -36,6 +36,9 @@ pub struct OnboardForm {
     pub password: String,
     /// (inventory group, selected)
     pub groups: Vec<(String, bool)>,
+    /// OU for the computer account (empty = inventory default).
+    pub ou: String,
+    pub new_ou: String,
 }
 
 impl Default for OnboardForm {
@@ -48,6 +51,8 @@ impl Default for OnboardForm {
             use_password: true,
             password: String::new(),
             groups: Vec::new(),
+            ou: String::new(),
+            new_ou: String::new(),
         }
     }
 }
@@ -470,6 +475,8 @@ impl App {
                     name: f.name.trim().to_string(),
                     group: f.group.clone(),
                     join: f.join,
+                    ou: None,
+                    new_ou: None,
                 }));
             }
         });
@@ -483,6 +490,7 @@ impl App {
         can_write: bool,
         actions: &mut Vec<Action>,
     ) {
+        let org = self.org.org.clone();
         // keep the group checklist in sync with the inventory groups
         {
             let f = &mut self.servers.onboard;
@@ -516,6 +524,12 @@ impl App {
                 ui.end_row();
                 ui.label("SSH user");
                 ui.add(egui::TextEdit::singleline(&mut f.user).hint_text("root or a sudo user").desired_width(220.0));
+                ui.end_row();
+                ui.label("Computer OU");
+                ui.horizontal(|ui| {
+                    super::org::ou_combo(ui, "onboard_ou", org.as_ref(), true, &mut f.ou, "inventory default");
+                    ui.add(egui::TextEdit::singleline(&mut f.new_ou).hint_text("…or new OU inside it, e.g. ProdApps").desired_width(220.0));
+                });
                 ui.end_row();
                 ui.label("Authentication");
                 ui.vertical(|ui| {
@@ -556,6 +570,8 @@ impl App {
                     auth: if f.use_password { SshAuth::Password } else { SshAuth::Key },
                     password: if f.use_password { Some(std::mem::take(&mut f.password)) } else { None },
                     groups: f.groups.iter().filter(|(_, s)| *s).map(|(g, _)| g.clone()).collect(),
+                    ou: Some(f.ou.clone()).filter(|s| !s.is_empty()),
+                    new_ou: Some(f.new_ou.trim().to_string()).filter(|s| !s.is_empty()),
                 };
                 actions.push(Action::OnboardStart(req));
             }

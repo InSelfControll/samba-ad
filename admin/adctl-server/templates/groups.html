@@ -1,8 +1,9 @@
 {% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
 {% block title %}Groups{% endblock %}
 {% block crumbs %}<li aria-current="page">Groups</li>{% endblock %}
-{% block heading %}Groups <span class="count">{{ groups.len() }}</span>{% endblock %}
-{% block lede %}<p class="lede">POSIX-enabled AD groups (<code>gidNumber</code> present). <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the <a href="/policy">access policy</a>.</p>{% endblock %}
+{% block heading %}Groups <span class="count">{{ groups.len() }}</span>{% if lists > 0 %} <span class="badge badge-plain">{{ lists }} distribution list{% if lists != 1 %}s{% endif %}</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede"><strong>Security groups</strong> with a POSIX <code>gidNumber</code> carry access; <strong>distribution lists</strong> carry a mail address only and can never be used in the access policy. <code>linux-login-*</code>, <code>linux-admins-*</code> and <code>linux-app-*</code> are referenced by the <a href="/policy">access policy</a>.</p>{% endblock %}
 {% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#groups" aria-label="Help: groups" title="Help: groups"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}
   {% if page.can_write %}
@@ -15,12 +16,15 @@
 
 <div class="table-wrap stackable">
 <table class="data stackable">
-  <thead><tr><th scope="col">Group</th><th scope="col" class="num">GID</th><th scope="col">Description</th><th scope="col">Members</th>{% if page.can_write %}<th scope="col">Add member</th>{% endif %}</tr></thead>
+  <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Group</th><th scope="col">Type</th><th scope="col" class="num">GID</th><th scope="col">OU</th><th scope="col">Description</th><th scope="col">Members</th>{% if page.can_write %}<th scope="col">Add member</th>{% endif %}</tr></thead>
   <tbody>
   {% for g in groups %}
   <tr>
-    <td class="row-title" data-label="Group"><strong>{{ g.name }}</strong></td>
-    <td class="num" data-label="GID">{{ g.gid }}</td>
+    {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ g.name }}" form="move-groups"><span class="visually-hidden">Select {{ g.name }}</span></label></td>{% endif %}
+    <td class="row-title" data-label="Group"><div class="cell"><strong>{{ g.name }}</strong>{% if !g.mail.is_empty() %}<span class="sub"><code>{{ g.mail }}</code></span>{% endif %}{% if !g.managed_by.is_empty() %}<span class="sub">managed by {{ g.managed_by }}</span>{% endif %}</div></td>
+    <td data-label="Type"><div class="cell">{% if g.kind.is_distribution() %}<span class="badge badge-plain badge-warn">distribution list</span><span class="sub">{{ g.scope.as_str() }} · mail only</span>{% else %}<span class="badge badge-plain badge-info">security</span>{% endif %}</div></td>
+    <td class="num" data-label="GID">{% if g.kind.is_distribution() %}<span class="muted">—</span>{% else %}{{ g.gid }}{% endif %}</td>
+    <td data-label="OU"><a class="cell-link" href="/organization?ou={{ g.ou|urlencode }}#ou"><code>{{ g.ou }}</code></a></td>
     <td data-label="Description" class="muted">{% if g.description.is_empty() %}—{% else %}{{ g.description }}{% endif %}</td>
     <td data-label="Members" class="cell-wide">
       <div class="tags">
@@ -46,15 +50,45 @@
         <input id="add-{{ g.name }}" name="member" list="members" placeholder="user or group" required pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false">
         <button class="btn btn-sm">Add</button>
       </form>
+      <details class="inline-details"><summary>{% if g.kind.is_distribution() %}Convert to security group{% else %}Convert to distribution list{% endif %}</summary>
+        <div class="body">
+        {% if g.kind.is_distribution() %}
+        <form method="post" action="/groups/{{ g.name }}/convert" class="inline-form" data-confirm="Convert {{ g.name }} to a security group? It gets a POSIX gid and can then be used in the access policy; its members become members of a security group." data-confirm-action="Convert">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="security">
+          <button class="btn btn-sm">Convert to security group</button>
+        </form>
+        {% else %}
+        <form method="post" action="/groups/{{ g.name }}/convert" class="inline-form" data-confirm="Convert {{ g.name }} to a distribution list? Its gidNumber is removed: the group disappears from Linux hosts and can no longer grant login, sudo or file access. Refused while the access policy names it." data-confirm-action="Convert">
+          <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="distribution">
+          <label class="visually-hidden" for="cv-{{ g.name }}">Mail address for {{ g.name }}</label>
+          <input id="cv-{{ g.name }}" name="mail" type="email" required placeholder="{{ g.name }}@{{ mail_domain }}" value="{{ g.mail }}">
+          <button class="btn btn-sm btn-danger">Convert to distribution list</button>
+        </form>
+        {% endif %}
+        </div>
+      </details>
     </td>
     {% endif %}
   </tr>
   {% endfor %}
-  {% if groups.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}5{% else %}4{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-group"></use></svg><strong>No POSIX groups yet</strong></td></tr>{% endif %}
+  {% if groups.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}8{% else %}6{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-group"></use></svg><strong>No groups yet</strong></td></tr>{% endif %}
   </tbody>
 </table>
 </div>
 <datalist id="members">{% for u in users %}<option value="{{ u.name }}">{% endfor %}{% for g in groups %}<option value="{{ g.name }}">{% endfor %}</datalist>
+
+{% if page.can_write && !groups.is_empty() %}
+<details class="disclosure" id="move-groups-box">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected groups to another OU<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/organization/move" id="move-groups" class="form-grid" data-confirm="Move the selected groups? Name, gid and members stay the same." data-confirm-action="Move">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="group"><input type="hidden" name="back" value="/groups">
+    {% call ou::picker(move_picker, "mg-target", "target", "Move to", "Tick the groups in the table first (one or many).") %}{% endcall %}
+    <div class="form-actions"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected</button></div>
+  </form>
+  </div>
+</details>
+{% endif %}
 
 {% if page.can_write %}
 <details class="disclosure" id="new-group">
@@ -67,10 +101,38 @@
       <input id="ng-name" name="name" required pattern="[a-z_][a-z0-9_.\-]{0,31}" maxlength="32" placeholder="linux-app-deployers" autocapitalize="none" spellcheck="false" aria-describedby="ng-name-err">
       <span class="error" id="ng-name-err">Lower-case letters, digits, <code>_ . -</code>; up to 32 characters.</span>
     </div>
+    <div class="field">
+      <label for="ng-kind">Type</label>
+      <select id="ng-kind" name="kind" aria-describedby="ng-kind-help">
+        <option value="security" selected>Security group (access; POSIX gid)</option>
+        <option value="distribution">Distribution list (mail only)</option>
+      </select>
+      <span class="help" id="ng-kind-help">Security groups can be used in the access policy. Distribution lists get no gid and are refused there.</span>
+    </div>
     <div class="field"><label for="ng-desc">Description</label><input id="ng-desc" name="description" maxlength="128"></div>
+    {% call ou::picker(ou_picker, "ng-ou", "ou", "Organizational unit", "Where the group is created. It can be moved later.") %}{% endcall %}
+    <fieldset class="field span-all">
+      <legend>Distribution list only</legend>
+      <div class="form-grid">
+        <div class="field">
+          <label for="ng-mail">Mail address</label>
+          <input id="ng-mail" name="mail" type="email" maxlength="254" placeholder="team@{{ mail_domain }}" autocapitalize="none" spellcheck="false" aria-describedby="ng-mail-help">
+          <span class="help" id="ng-mail-help">Required for a distribution list; must be unique in the directory.</span>
+        </div>
+        <div class="field">
+          <label for="ng-scope">Scope</label>
+          <select id="ng-scope" name="scope"><option value="global">Global</option><option value="universal">Universal</option></select>
+        </div>
+        <div class="field">
+          <label for="ng-manager">Managed by</label>
+          <input id="ng-manager" name="managed_by" list="members" placeholder="user or group" pattern="[a-z_][a-z0-9_.\-]{0,31}" autocapitalize="none" spellcheck="false">
+        </div>
+      </div>
+      <p class="muted small">A distribution list delivers mail only when a mail system reads it from the directory: Postfix with an LDAP map, Exchange, or a Microsoft 365 / Google Workspace directory sync. adctl stores the address and the members (users and groups; mail contacts are not supported); it does not send mail. <a href="/help/distribution-lists">About distribution lists</a>.</p>
+    </fieldset>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Create group</button>
-      <span class="muted small">The GID is allocated by <code>adposix</code>.</span>
+      <span class="muted small">The GID of a security group is allocated by <code>adposix</code>.</span>
     </div>
   </form>
   </div>

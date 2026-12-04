@@ -18,7 +18,8 @@ use adctl_core::*;
 use crate::auth::{self, Admin, Auth, CsrfForm, CurrentUser};
 use crate::errors::{AppError, HtmlResult};
 use crate::state::SharedState;
-use crate::{ad, api, dcs, docs, files, media, ops};
+use crate::web_org::{picker, OuPicker, Pick};
+use crate::{ad, api, dcs, docs, files, media, ops, org};
 
 const STYLE: &str = include_str!("../static/style.css");
 const APP_JS: &str = include_str!("../static/app.js");
@@ -104,6 +105,9 @@ pub fn routes() -> Router<SharedState> {
         .route("/jobs", get(jobs_page))
         .route("/jobs/{id}", get(job_page))
         .route("/audit", get(audit_page))
+        .route("/servers/computer-ou", post(set_group_computer_ou))
+        .route("/groups/{name}/convert", post(convert_group))
+        .merge(crate::web_org::routes())
 }
 
 fn static_file(ct: &'static str, body: &'static str) -> Response {
@@ -138,12 +142,12 @@ pub struct Page {
 #[derive(Debug, Deserialize, Default)]
 pub struct Flash {
     #[serde(default)]
-    ok: Option<String>,
+    pub ok: Option<String>,
     #[serde(default)]
-    err: Option<String>,
+    pub err: Option<String>,
 }
 
-fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Page {
+pub(crate) fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Page {
     Page {
         username: user.username.clone(),
         initial: user
@@ -161,11 +165,11 @@ fn page(user: &CurrentUser, active: &'static str, flash: Flash) -> Page {
     }
 }
 
-fn render<T: Template>(t: T) -> HtmlResult<Html<String>> {
+pub(crate) fn render<T: Template>(t: T) -> HtmlResult<Html<String>> {
     Ok(Html(t.render()?))
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     serde_urlencoded::to_string([("v", s)])
         .unwrap_or_default()
         .trim_start_matches("v=")
@@ -173,7 +177,7 @@ fn enc(s: &str) -> String {
 }
 
 /// Redirect back with the outcome in the query string.
-fn flash_redirect(path: &str, res: Result<String, AppError>) -> Response {
+pub(crate) fn flash_redirect(path: &str, res: Result<String, AppError>) -> Response {
     let url = match res {
         Ok(msg) => format!("{path}?ok={}", enc(&msg)),
         Err(e) => format!("{path}?err={}", enc(&e.to_string())),
@@ -181,7 +185,7 @@ fn flash_redirect(path: &str, res: Result<String, AppError>) -> Response {
     Redirect::to(&url).into_response()
 }
 
-fn ok_msg(r: Result<Ok, AppError>) -> Result<String, AppError> {
+pub(crate) fn ok_msg(r: Result<Ok, AppError>) -> Result<String, AppError> {
     r.map(|o| {
         if o.messages.is_empty() {
             if o.changed {
@@ -358,7 +362,7 @@ async fn login_submit(
 }
 
 #[derive(Deserialize)]
-struct Empty {}
+pub(crate) struct Empty {}
 
 async fn logout(
     State(state): State<SharedState>,
@@ -475,6 +479,8 @@ struct UsersTpl {
     page: Page,
     users: Vec<User>,
     groups: Vec<Group>,
+    ou_picker: OuPicker,
+    move_picker: OuPicker,
 }
 
 async fn users_page(
@@ -482,11 +488,18 @@ async fn users_page(
     Auth(user): Auth,
     Query(f): Query<Flash>,
 ) -> HtmlResult<Html<String>> {
-    let dir = ad::list(&state).await?;
+    let (dir, organization) = futures::join!(ad::list(&state), org::load(&state));
+    let (dir, organization) = (dir?, organization?);
     render(UsersTpl {
         page: page(&user, "users", f),
         users: dir.users,
-        groups: dir.groups,
+        groups: dir
+            .groups
+            .into_iter()
+            .filter(|g| !g.kind.is_distribution())
+            .collect(),
+        ou_picker: picker(&organization, &state.config.users_ou, Pick::Objects, true),
+        move_picker: picker(&organization, &state.config.users_ou, Pick::Objects, true),
     })
 }
 
@@ -504,6 +517,10 @@ struct CreateUserForm {
     home: String,
     #[serde(default)]
     shell: String,
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    new_ou: String,
 }
 
 async fn create_user(
@@ -519,6 +536,8 @@ async fn create_user(
         primary_group: Some(f.primary_group).filter(|s| !s.is_empty()),
         home: Some(f.home).filter(|s| !s.is_empty()),
         shell: Some(f.shell).filter(|s| !s.is_empty()),
+        ou: Some(f.ou).filter(|s| !s.is_empty()),
+        new_ou: Some(f.new_ou).filter(|s| !s.trim().is_empty()),
     };
     flash_redirect(
         "/users",
@@ -577,6 +596,10 @@ struct GroupsTpl {
     page: Page,
     groups: Vec<Group>,
     users: Vec<User>,
+    lists: usize,
+    ou_picker: OuPicker,
+    move_picker: OuPicker,
+    mail_domain: String,
 }
 
 async fn groups_page(
@@ -584,11 +607,20 @@ async fn groups_page(
     Auth(user): Auth,
     Query(f): Query<Flash>,
 ) -> HtmlResult<Html<String>> {
-    let dir = ad::list(&state).await?;
+    let (dir, organization) = futures::join!(ad::list(&state), org::load(&state));
+    let (dir, organization) = (dir?, organization?);
     render(GroupsTpl {
         page: page(&user, "groups", f),
+        lists: dir
+            .groups
+            .iter()
+            .filter(|g| g.kind.is_distribution())
+            .count(),
         groups: dir.groups,
         users: dir.users,
+        ou_picker: picker(&organization, &state.config.groups_ou, Pick::Objects, true),
+        move_picker: picker(&organization, &state.config.groups_ou, Pick::Objects, true),
+        mail_domain: state.config.mail_domain().to_string(),
     })
 }
 
@@ -597,6 +629,26 @@ struct CreateGroupForm {
     name: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    mail: String,
+    #[serde(default)]
+    managed_by: String,
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    new_ou: String,
+}
+
+fn group_kind(s: &str) -> GroupKind {
+    if s == "distribution" {
+        GroupKind::Distribution
+    } else {
+        GroupKind::Security
+    }
 }
 
 async fn create_group(
@@ -607,10 +659,43 @@ async fn create_group(
     let req = CreateGroupRequest {
         name: f.name,
         description: f.description,
+        kind: group_kind(&f.kind),
+        scope: if f.scope == "universal" {
+            GroupScope::Universal
+        } else {
+            GroupScope::Global
+        },
+        mail: Some(f.mail).filter(|s| !s.trim().is_empty()),
+        managed_by: Some(f.managed_by).filter(|s| !s.trim().is_empty()),
+        ou: Some(f.ou).filter(|s| !s.is_empty()),
+        new_ou: Some(f.new_ou).filter(|s| !s.trim().is_empty()),
     };
     flash_redirect(
         "/groups",
         ok_msg(ops::create_group(&state, &user, &req).await),
+    )
+}
+
+#[derive(Deserialize)]
+struct ConvertForm {
+    kind: String,
+    #[serde(default)]
+    mail: String,
+}
+
+async fn convert_group(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    Path(name): Path<String>,
+    CsrfForm(f): CsrfForm<ConvertForm>,
+) -> Response {
+    let req = ConvertGroupRequest {
+        kind: group_kind(&f.kind),
+        mail: Some(f.mail).filter(|s| !s.trim().is_empty()),
+    };
+    flash_redirect(
+        "/groups",
+        ok_msg(org::convert_group(&state, &user, &name, &req).await),
     )
 }
 
@@ -687,6 +772,7 @@ struct PolicyTpl {
     login_messages: Option<LoginMessages>,
     login_messages_path: String,
     login_messages_problem: Option<String>,
+    login_messages_defaults: bool,
 }
 
 fn section_views(p: &PolicyFile) -> Vec<SectionView> {
@@ -772,6 +858,7 @@ async fn policy_page(
         login_messages: view.login_messages,
         login_messages_path: view.login_messages_path,
         login_messages_problem: view.login_messages_problem,
+        login_messages_defaults: view.login_messages_defaults,
     })
 }
 
@@ -1111,6 +1198,15 @@ pub struct ServerView {
     pub last_job: Option<JobSummary>,
     pub last_job_label: String,
     pub last_job_class: &'static str,
+    /// OU new joins of this host use (host var, group var or the default).
+    pub computer_ou: String,
+    pub is_dc: bool,
+}
+
+pub struct GroupOuRow {
+    pub group: String,
+    /// Set on the group itself (empty = inherited).
+    pub own: String,
 }
 
 pub struct WinRow {
@@ -1167,6 +1263,13 @@ struct ServersTpl {
     inventory_groups: Vec<String>,
     windows: Vec<WinRow>,
     windows_error: Option<String>,
+    linux_picker: OuPicker,
+    group_picker: OuPicker,
+    win_move_picker: OuPicker,
+    group_ous: Vec<GroupOuRow>,
+    default_computer_ou: String,
+    linux_join_account: String,
+    org_error: Option<String>,
 }
 
 async fn servers_page(
@@ -1177,10 +1280,44 @@ async fn servers_page(
     let (_, inv) = files::load_inventory(&state)?;
     let doc = files::load_policy(&state)?;
     let policies = files::host_policies(&doc.policy, &inv);
-    let (statuses, win) = futures::join!(
+    let (statuses, win, organization) = futures::join!(
         dcs::host_statuses(&state, &inv.hosts, &policies),
-        crate::windows::overview(&state)
+        crate::windows::overview(&state),
+        org::load(&state)
     );
+    let default_computer_ou = files::default_computer_ou(&state);
+    let default_label = if default_computer_ou.is_empty() {
+        "CN=Computers (built-in default)".to_string()
+    } else {
+        default_computer_ou.clone()
+    };
+    let (organization, org_error) = match organization {
+        Ok(o) => (Some(o), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let empty_org = Organization {
+        base_dn: String::new(),
+        domain: state.config.domain.clone(),
+        ous: vec![],
+        objects: vec![],
+        gpos: vec![],
+        domain_links: vec![],
+        defaults: org::defaults(&state),
+    };
+    let o = organization.as_ref().unwrap_or(&empty_org);
+    let group_ous = inv
+        .groups
+        .iter()
+        .map(|g| GroupOuRow {
+            group: g.clone(),
+            own: inv
+                .group_vars
+                .get(g)
+                .and_then(|m| m.get(adctl_core::inventory::COMPUTER_OU_VAR))
+                .cloned()
+                .unwrap_or_default(),
+        })
+        .collect();
     let (windows, windows_error) = match win {
         Ok(o) => (o.machines.iter().map(win_row).collect(), None),
         Err(e) => (Vec::new(), Some(e.to_string())),
@@ -1194,8 +1331,8 @@ async fn servers_page(
                 .map(|j| job_status_view(j.status, j.exit_code))
                 .unwrap_or_default();
             ServerView {
-                name: s.host.name,
-                groups: s.host.groups,
+                name: s.host.name.clone(),
+                groups: s.host.groups.clone(),
                 join_class: join_class(&s.join),
                 join: s.join.label().to_string(),
                 join_detail: s.join_detail,
@@ -1220,6 +1357,13 @@ async fn servers_page(
                 last_job: s.last_job,
                 last_job_label,
                 last_job_class,
+                is_dc: matches!(s.join, JoinState::DcHealthy | JoinState::DcUnhealthy),
+                computer_ou: s
+                    .host
+                    .vars
+                    .get(adctl_core::inventory::COMPUTER_OU_VAR)
+                    .cloned()
+                    .unwrap_or_else(|| default_label.clone()),
             }
         })
         .collect();
@@ -1229,6 +1373,15 @@ async fn servers_page(
         inventory_groups: inv.groups,
         windows,
         windows_error,
+        linux_picker: picker(o, &state.config.linux_ou, Pick::OusOnly, true)
+            .with_inherit(format!("Inventory default ({default_label})")),
+        group_picker: picker(o, &state.config.linux_ou, Pick::OusOnly, true)
+            .with_inherit("Inherit (remove the group setting)".to_string()),
+        win_move_picker: picker(o, &state.config.windows_ou, Pick::OusOnly, true),
+        group_ous,
+        default_computer_ou: default_label,
+        linux_join_account: state.config.linux_join_account.clone(),
+        org_error,
     })
 }
 
@@ -1239,7 +1392,8 @@ async fn servers_page(
 struct WindowsNewTpl {
     page: Page,
     dcs: Vec<DcAddress>,
-    default_ou: String,
+    ou_picker: OuPicker,
+    join_account: String,
     domain: String,
     expiry_hours: u64,
 }
@@ -1249,11 +1403,13 @@ async fn windows_new(
     Admin(user): Admin,
     Query(f): Query<Flash>,
 ) -> HtmlResult<Html<String>> {
-    let ov = crate::windows::overview(&state).await?;
+    let (ov, organization) = futures::join!(crate::windows::overview(&state), org::load(&state));
+    let (ov, organization) = (ov?, organization?);
     render(WindowsNewTpl {
         page: page(&user, "servers", f),
         dcs: ov.dcs,
-        default_ou: ov.default_ou,
+        ou_picker: picker(&organization, &ov.default_ou, Pick::OusOnly, true),
+        join_account: state.config.windows_join_account.clone(),
         domain: ov.domain,
         expiry_hours: state.config.windows_expiry_hours,
     })
@@ -1275,6 +1431,7 @@ async fn windows_create(
     let req = AddWindowsRequest {
         name: field("name"),
         ou: Some(field("ou")).filter(|s| !s.is_empty()),
+        new_ou: Some(field("new_ou")).filter(|s| !s.is_empty()),
         description: field("description"),
         dns_dcs: pairs
             .iter()
@@ -1452,6 +1609,10 @@ struct AddHostForm {
     group: String,
     #[serde(default)]
     join: Option<String>,
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    new_ou: String,
 }
 
 async fn add_host(
@@ -1463,6 +1624,8 @@ async fn add_host(
         name: f.name.clone(),
         group: f.group,
         join: f.join.is_some(),
+        ou: Some(f.ou).filter(|s| !s.is_empty()),
+        new_ou: Some(f.new_ou).filter(|s| !s.trim().is_empty()),
     };
     match ops::add_host(&state, &user, &req).await {
         Ok(Some(job)) => Redirect::to(&format!("/jobs/{}", job.id)).into_response(),
@@ -1488,6 +1651,36 @@ async fn join_host(
         ops::start_job(&state, &user, JobKind::HostJoin, &name)
     })();
     job_redirect(res, "/servers")
+}
+
+#[derive(Deserialize)]
+struct GroupOuForm {
+    group: String,
+    #[serde(default)]
+    ou: String,
+    #[serde(default)]
+    new_ou: String,
+}
+
+/// Per-inventory-group `ad_computer_ou` (written to hosts.yml).
+async fn set_group_computer_ou(
+    State(state): State<SharedState>,
+    Admin(user): Admin,
+    CsrfForm(f): CsrfForm<GroupOuForm>,
+) -> Response {
+    flash_redirect(
+        "/servers",
+        ok_msg(
+            org::set_group_computer_ou(
+                &state,
+                &user,
+                &f.group,
+                Some(f.ou.as_str()),
+                Some(f.new_ou.as_str()),
+            )
+            .await,
+        ),
+    )
 }
 
 #[derive(Deserialize)]
@@ -1518,6 +1711,7 @@ struct OnboardFormTpl {
     inventory_groups: Vec<String>,
     public_key: String,
     pending: Vec<Onboarding>,
+    ou_picker: OuPicker,
 }
 
 async fn onboard_form(
@@ -1526,11 +1720,23 @@ async fn onboard_form(
     Query(f): Query<Flash>,
 ) -> HtmlResult<Html<String>> {
     let (_, inv) = files::load_inventory(&state)?;
+    let organization = org::load(&state).await?;
+    let default = files::default_computer_ou(&state);
     render(OnboardFormTpl {
         page: page(&user, "servers", f),
         inventory_groups: inv.groups,
         public_key: state.ssh.public_key.clone(),
         pending: state.onboard.list(),
+        ou_picker: picker(&organization, &state.config.linux_ou, Pick::OusOnly, true).with_inherit(
+            format!(
+                "Inventory default ({})",
+                if default.is_empty() {
+                    "CN=Computers"
+                } else {
+                    &default
+                }
+            ),
+        ),
     })
 }
 
@@ -1576,6 +1782,8 @@ async fn onboard_start(
         },
         password: Some(field("password")).filter(|p| !p.is_empty()),
         groups,
+        ou: Some(field("ou")).filter(|s| !s.is_empty()),
+        new_ou: Some(field("new_ou")).filter(|s| !s.is_empty()),
     };
     match crate::onboard::start(&state, &user, &req).await {
         Ok(o) => Redirect::to(&format!("/servers/onboard/{}", o.id)).into_response(),

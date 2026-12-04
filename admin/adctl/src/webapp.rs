@@ -85,8 +85,34 @@ pub fn unit() -> String {
     )
 }
 
+/// The running adctl.service still executes a binary that has since been
+/// replaced on disk (an upgrade by a re-run of the installer).
+fn service_runs_stale_binary() -> bool {
+    let Ok(out) = cmd::run(
+        &[
+            "systemctl",
+            "show",
+            "adctl.service",
+            "-p",
+            "MainPID",
+            "--value",
+        ],
+        None,
+    ) else {
+        return false;
+    };
+    let pid = out.stdout.trim();
+    if pid.is_empty() || pid == "0" {
+        return false;
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .map(|p| p.to_string_lossy().ends_with(" (deleted)"))
+        .unwrap_or(false)
+}
+
 /// Copy this very binary to /usr/local/sbin/adctl (unless it already is).
-pub fn install_binary() -> Result<()> {
+/// Returns whether the installed file changed.
+pub fn install_binary() -> Result<bool> {
     let me = std::env::current_exe().context("current_exe")?;
     let me = std::fs::canonicalize(&me)?;
     let dest = Path::new(layout::BIN);
@@ -95,7 +121,7 @@ pub fn install_binary() -> Result<()> {
         .unwrap_or(false)
     {
         ui::ok(&format!("{} is this binary", layout::BIN));
-        return Ok(());
+        return Ok(false);
     }
     let data = std::fs::read(&me)?;
     let changed = fsutil::write_if_changed(dest, &data, 0o755)?;
@@ -103,11 +129,11 @@ pub fn install_binary() -> Result<()> {
         changed,
         &format!("{} ({} MiB)", layout::BIN, data.len() / (1024 * 1024)),
     );
-    Ok(())
+    Ok(changed)
 }
 
 pub fn install(a: &Answers) -> Result<()> {
-    install_binary()?;
+    let new_binary = install_binary()?;
     fsutil::ensure_dir(Path::new(layout::ETC), 0o700)?;
     fsutil::ensure_dir(&layout::state(), 0o700)?;
     let c1 = fsutil::write_if_changed(&layout::service_env(), service_env(a).as_bytes(), 0o600)?;
@@ -118,7 +144,9 @@ pub fn install(a: &Answers) -> Result<()> {
         cmd::check(&["systemctl", "daemon-reload"], None)?;
     }
     let was_active = cmd::unit_active("adctl.service");
-    if c1 || c2 || !was_active {
+    // an upgraded binary only takes effect after a restart of the service
+    let stale = was_active && (new_binary || service_runs_stale_binary());
+    if c1 || c2 || !was_active || stale {
         cmd::check(&["systemctl", "enable", "--now", "adctl.service"], None)?;
         if was_active {
             cmd::check(&["systemctl", "restart", "adctl.service"], None)?;

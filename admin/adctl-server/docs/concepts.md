@@ -51,6 +51,13 @@ that way). Groups can contain groups; SSSD resolves the nesting, but keep it
 shallow and POSIX-enabled at every level. **Group permissions** marks nested
 groups and the POSIX audit flags members without attributes.
 
+The Groups page also creates **distribution lists**: groups that carry a
+mail address only, have no `gidNumber` and can never be named in the policy;
+see [Distribution lists](/help/distribution-lists). A [team](/help/teams)
+gets a security group `team-<slug>` and, optionally, a list. *Where* a user,
+group or computer sits in the directory tree (its OU) grants nothing by
+itself; see [Organization and OUs](/help/organization).
+
 Removing someone from a group cuts their access for **new** sessions once the
 hosts refresh their cache (see [Limits](/help/limits#sssd-propagation-timing)).
 Sessions that are already open keep the groups they logged in with until the

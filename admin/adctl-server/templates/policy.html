@@ -138,7 +138,7 @@
 </section>
 
 <section class="card" aria-labelledby="h-login-messages">
-  <div class="card-head"><h2 id="h-login-messages">Login messages</h2><span class="muted small">terminal text when SSH refuses an AD account · <code>{{ login_messages_path }}</code> · edit in git</span></div>
+  <div class="card-head"><h2 id="h-login-messages">Login messages{% if login_messages_defaults %} <span class="badge badge-plain badge-info">role defaults</span>{% endif %}</h2><span class="muted small">terminal text when SSH refuses an AD account · <code>{{ login_messages_path }}</code> · edit in git</span></div>
   {% if let Some(m) = login_messages %}
   <dl class="kv">
     <dt>Disabled account</dt><dd><code>{{ m.disabled }}</code>{% if !m.reveal_before_password %} <span class="badge badge-warn">replaced by the generic text (reveal_before_password: false)</span>{% endif %}</dd>
@@ -146,6 +146,7 @@
     <dt>Generic (refused)</dt><dd><code>{{ m.refused }}</code></dd>
     <dt>Shown for a disabled account</dt><dd><code>{{ m.disabled_effective() }}</code></dd>
   </dl>
+  {% if login_messages_defaults %}<p class="muted small">This inventory has no <code>login_messages.yml</code>, so the built-in defaults of the <code>sssd_client</code> role apply (shown above). Create the file to change the texts; re-running <code>adctl install</code> adds a commented copy.</p>{% endif %}
   <p class="muted small">Reaches the user only over keyboard-interactive SSH authentication, which the client playbook enables. The KDC reports a disabled account before checking the password, so this text is also shown with a wrong password unless <code>reveal_before_password</code> is false.</p>
   {% else %}
   <p class="text-danger">{{ login_messages_problem.as_deref().unwrap_or("login_messages.yml not readable") }}</p>

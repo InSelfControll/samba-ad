@@ -10,9 +10,11 @@ pub mod backups;
 pub mod dcs;
 pub mod groups;
 pub mod jobs;
+pub mod org;
 pub mod permissions;
 pub mod policy;
 pub mod servers;
+pub mod teams;
 pub mod users;
 pub mod widgets;
 pub mod windows;
@@ -35,6 +37,8 @@ pub enum Refresh {
     Groups,
     Hosts,
     Windows,
+    Org,
+    Teams,
 }
 
 /// Which screen started a job (to show its output in place).
@@ -51,6 +55,8 @@ pub enum Msg {
     LoggedOut,
     Users(Result<Vec<User>, Error>),
     Groups(Result<Vec<Group>, Error>),
+    Org(Box<Result<Organization, Error>>),
+    Teams(Box<Result<TeamsView, Error>>),
     Policy(Result<PolicyView, Error>),
     Permissions(Result<PermissionsReport, Error>),
     PolicySaved(Result<PolicyView, Error>),
@@ -109,6 +115,8 @@ impl Msg {
 pub enum Tab {
     Users,
     Groups,
+    Teams,
+    Organization,
     Permissions,
     Policy,
     Servers,
@@ -118,9 +126,11 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 8] = [
+    pub const ALL: [Tab; 10] = [
         Tab::Users,
         Tab::Groups,
+        Tab::Teams,
+        Tab::Organization,
         Tab::Permissions,
         Tab::Policy,
         Tab::Servers,
@@ -132,6 +142,8 @@ impl Tab {
         match self {
             Tab::Users => "Users",
             Tab::Groups => "Groups",
+            Tab::Teams => "Teams",
+            Tab::Organization => "Organization",
             Tab::Permissions => "Permissions",
             Tab::Policy => "Policy",
             Tab::Servers => "Servers",
@@ -173,6 +185,8 @@ pub struct App {
     pub status: Status,
     pub users: users::UsersState,
     pub groups: groups::GroupsState,
+    pub org: org::OrgState,
+    pub teams: teams::TeamsState,
     pub permissions: permissions::PermissionsState,
     pub policy: policy::PolicyState,
     pub servers: servers::ServersState,
@@ -216,6 +230,8 @@ impl App {
             status: Status::default(),
             users: Default::default(),
             groups: Default::default(),
+            org: Default::default(),
+            teams: Default::default(),
             permissions: Default::default(),
             policy: Default::default(),
             servers: Default::default(),
@@ -315,6 +331,8 @@ impl App {
             }
             Msg::Users(res) => self.on_users(res),
             Msg::Groups(res) => self.on_groups(res),
+            Msg::Org(r) => self.on_org(*r),
+            Msg::Teams(r) => self.on_teams(*r),
             Msg::Policy(res) => self.on_policy(res),
             Msg::Permissions(res) => self.on_permissions(res),
             Msg::PolicySaved(res) => self.on_policy_saved(res),
@@ -369,6 +387,11 @@ impl App {
                     Refresh::Groups => self.load_groups(),
                     Refresh::Hosts => self.load_hosts(),
                     Refresh::Windows => self.load_windows(),
+                    Refresh::Org => self.load_org(),
+                    Refresh::Teams => {
+                        self.load_teams();
+                        self.load_org();
+                    }
                 }
             }
         }
@@ -398,6 +421,8 @@ impl App {
         self.servers = Default::default();
         self.dcs = Default::default();
         self.windows = Default::default();
+        self.org = Default::default();
+        self.teams = Default::default();
         self.backups = Default::default();
         self.jobs = Default::default();
         self.audit = Default::default();
@@ -413,6 +438,9 @@ impl App {
                 if self.users.list.is_none() && !self.users.loading {
                     self.load_users();
                 }
+                if self.org.org.is_none() && !self.org.loading {
+                    self.load_org();
+                }
             }
             Tab::Groups => {
                 if self.groups.list.is_none() && !self.groups.loading {
@@ -420,6 +448,22 @@ impl App {
                 }
                 if self.users.list.is_none() && !self.users.loading {
                     self.load_users();
+                }
+                if self.org.org.is_none() && !self.org.loading {
+                    self.load_org();
+                }
+            }
+            Tab::Teams => {
+                if self.teams.view.is_none() && !self.teams.loading {
+                    self.load_teams();
+                }
+                if self.org.org.is_none() && !self.org.loading {
+                    self.load_org();
+                }
+            }
+            Tab::Organization => {
+                if self.org.org.is_none() && !self.org.loading {
+                    self.load_org();
                 }
             }
             Tab::Permissions => {
@@ -444,6 +488,9 @@ impl App {
                 }
                 if self.windows.overview.is_none() && !self.windows.loading {
                     self.load_windows();
+                }
+                if self.org.org.is_none() && !self.org.loading {
+                    self.load_org();
                 }
             }
             Tab::Dcs => {
@@ -775,6 +822,8 @@ impl App {
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Users => self.ui_users(ui),
             Tab::Groups => self.ui_groups(ui),
+            Tab::Teams => self.ui_teams(ui),
+            Tab::Organization => self.ui_org(ui),
             Tab::Permissions => self.ui_permissions(ui),
             Tab::Policy => self.ui_policy(ui),
             Tab::Servers => self.ui_servers(ui),

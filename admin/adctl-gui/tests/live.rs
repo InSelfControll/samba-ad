@@ -169,6 +169,7 @@ async fn live_server_round_trip() {
         .create_group(&CreateGroupRequest {
             name: group.clone(),
             description: "adctl-gui live test".into(),
+            ..Default::default()
         })
         .await;
     let created = created.expect("create group");
@@ -212,6 +213,7 @@ async fn live_server_round_trip() {
                 primary_group: None,
                 home: None,
                 shell: None,
+                ..Default::default()
             })
             .await?;
         assert!(r.ok, "{r:?}");
@@ -393,6 +395,125 @@ async fn live_server_round_trip() {
             .iter()
             .any(|a| a.action == "user.update" && a.target == user));
 
+        // ---- organization, distribution list, team ------------------------------------
+        let org = alice.organization().await?;
+        assert!(org.ou("CN=Users").is_some_and(|o| o.system && o.usable));
+        let ou_name = format!("GuiTest {tag}");
+        let ou = alice
+            .create_ou(&CreateOuRequest {
+                name: ou_name.clone(),
+                delegate_linux_join: true,
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(ou.rel, format!("OU={ou_name}"));
+        let e = alice
+            .update_ou(
+                "CN=Users",
+                &UpdateOuRequest {
+                    name: Some("Nope".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.status(), Some(409), "{e}");
+        let moved = alice
+            .move_objects(&MoveObjectsRequest {
+                kind: ObjectKind::User,
+                names: vec![user.clone()],
+                target: ou.rel.clone(),
+                new_ou: None,
+            })
+            .await?;
+        assert!(moved.changed, "{moved:?}");
+        let e = alice.delete_ou(&ou.rel).await.unwrap_err();
+        assert_eq!(
+            e.status(),
+            Some(409),
+            "non-empty OU must not be deleted: {e}"
+        );
+        let list = format!("dl-guitest-{tag}");
+        alice
+            .create_group(&CreateGroupRequest {
+                name: list.clone(),
+                kind: GroupKind::Distribution,
+                mail: Some(format!("{list}@ad.example.com")),
+                ou: Some(ou.rel.clone()),
+                ..Default::default()
+            })
+            .await?;
+        let g = alice.groups().await?;
+        let l = g.iter().find(|x| x.name == list).expect("list listed");
+        assert!(l.kind.is_distribution() && l.gid == 0 && l.ou == ou.rel);
+        let gpo = &org.gpos[0];
+        alice
+            .link_gpo(
+                &ou.rel,
+                &GpoLinkRequest {
+                    gpo: gpo.guid.clone(),
+                    enforced: true,
+                    disabled: false,
+                },
+            )
+            .await?;
+        let org2 = alice.organization().await?;
+        let o = org2.ou(&ou.rel).expect("new OU listed");
+        assert!(o.gp_links.len() == 1 && o.gp_links[0].enforced);
+        assert!(o
+            .join_delegations
+            .contains(&org.defaults.linux_join_account));
+        assert_eq!((o.counts.users, o.counts.groups), (1, 1));
+        alice.unlink_gpo(&ou.rel, &gpo.guid).await?;
+        let team = alice
+            .create_team(&CreateTeamRequest {
+                name: format!("Gui Team {tag}"),
+                slug: Some(format!("gui-{tag}")),
+                create_list: true,
+                members: vec![user.clone()],
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(
+            team.group.as_ref().map(|g| g.members.clone()),
+            Some(vec![user.clone()])
+        );
+        assert!(team.list.is_some());
+        assert!(alice
+            .teams()
+            .await?
+            .teams
+            .iter()
+            .any(|t| t.slug == team.slug));
+        let e = alice
+            .remove_team(&team.slug, &RemoveTeamRequest::default())
+            .await
+            .unwrap_err();
+        assert_eq!(e.status(), Some(409), "{e}");
+        alice
+            .remove_team(
+                &team.slug,
+                &RemoveTeamRequest {
+                    remove_members: true,
+                    move_contents_to: None,
+                },
+            )
+            .await?;
+        // the wizard created the default parent OU=Teams; drop it again if empty
+        let _ = alice.delete_ou("OU=Teams").await;
+        // tidy up: list, user back to CN=Users, OU
+        alice.delete_group(&list).await?;
+        alice
+            .move_objects(&MoveObjectsRequest {
+                kind: ObjectKind::User,
+                names: vec![user.clone()],
+                target: "CN=Users".into(),
+                new_ou: None,
+            })
+            .await?;
+        alice.delete_ou(&ou.rel).await?;
+        eprintln!("organization/list/team round trip ok ({})", ou.rel);
+
         // ---- carol (viewer): reads work, every mutation is 403 --------------------
         let (carol, me) = login(fp, "carol").await;
         let me = me.expect("carol login");
@@ -402,12 +523,21 @@ async fn live_server_round_trip() {
         let e = carol
             .create_group(&CreateGroupRequest {
                 name: "linux-guitest-carol".into(),
-                description: String::new(),
+                ..Default::default()
             })
             .await
             .unwrap_err();
         assert!(e.is_forbidden(), "{e}");
         eprintln!("carol create_group: {e}");
+        assert!(!carol.organization().await?.ous.is_empty());
+        let e = carol
+            .create_ou(&CreateOuRequest {
+                name: "viewer-try".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(e.is_forbidden(), "{e}");
         let e = carol.add_member(&group, "bob").await.unwrap_err();
         assert!(e.is_forbidden(), "{e}");
         let e = carol.disable_user(&user).await.unwrap_err();

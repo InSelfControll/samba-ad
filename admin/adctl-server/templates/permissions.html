@@ -22,7 +22,7 @@
   <tbody>
   {% for g in rows %}
   <tr data-filter-row data-name="{{ g.name }} {{ g.description }}"{% if !g.in_ad %} class="is-missing"{% endif %}>
-    <td class="row-title" data-label="Group"><div class="cell"><a href="/permissions/{{ g.name }}">{{ g.name }}</a>{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if !g.description.is_empty() %}<div class="sub">{{ g.description }}</div>{% endif %}</div></td>
+    <td class="row-title" data-label="Group"><div class="cell"><a href="/permissions/{{ g.name }}">{{ g.name }}</a>{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if g.distribution_list %} <span class="badge badge-danger">distribution list in policy</span>{% endif %}{% if !g.description.is_empty() %}<div class="sub">{{ g.description }}</div>{% endif %}</div></td>
     <td class="num" data-label="GID">{% if let Some(gid) = g.gid %}{{ gid }}{% else %}<span class="muted">—</span>{% endif %}</td>
     <td class="num" data-label="Members">{{ g.members.len() }}</td>
     <td data-label="Login"><div class="cell">{% if g.login.is_empty() %}<span class="muted">none</span>{% else %}{{ g.login_hosts.len() }} host{% if g.login_hosts.len() != 1 %}s{% endif %} via {{ g.login.len() }} group{% if g.login.len() != 1 %}s{% endif %}<div class="sub">{% for l in g.login %}<code>{{ l.inventory_group }}</code> {% endfor %}</div>{% endif %}</div></td>

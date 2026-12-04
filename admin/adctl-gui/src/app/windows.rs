@@ -395,6 +395,7 @@ impl App {
             let req = AddWindowsRequest {
                 name: f.name.trim().to_string(),
                 ou: Some(f.ou.trim().to_string()).filter(|s| !s.is_empty()),
+                new_ou: None,
                 description: f.description.trim().to_string(),
                 dns_dcs: f
                     .dcs

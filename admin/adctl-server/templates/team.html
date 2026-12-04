@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
+{% block title %}{{ t.name }} · Teams{% endblock %}
+{% block crumbs %}<li><a href="/teams">Teams</a></li><li aria-current="page">{{ t.name }}</li>{% endblock %}
+{% block heading %}{{ t.name }} <span class="badge badge-plain badge-info">team</span>{% if row.group_missing %} <span class="badge badge-warn">group missing</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede">{% if t.description.is_empty() %}Team <code>{{ t.slug }}</code>{% else %}{{ t.description }}{% endif %} · OU <a href="/organization?ou={{ t.ou|urlencode }}#ou"><code>{{ t.ou }}</code></a>{% if !t.manager.is_empty() %} · managed by <strong>{{ t.manager }}</strong>{% endif %}</p>{% endblock %}
+{% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/teams" aria-label="Help: teams" title="Help: teams"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
+{% block actions %}<a class="btn" href="/teams"><svg class="icon" aria-hidden="true"><use href="#i-team"></use></svg>All teams</a>{% endblock %}
+{% block content %}
+<div class="grid-2">
+<section class="card" aria-labelledby="h-members">
+  <div class="card-head"><h2 id="h-members"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg>Members <span class="count">{{ row.members }}</span></h2>{% if page.can_write && !row.group_missing %}<a class="btn btn-sm" href="/groups#add-{{ row.group }}">Edit on Groups</a>{% endif %}</div>
+  {% if let Some(g) = t.group %}
+    {% if g.members.is_empty() %}
+    <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><strong>No members</strong><span>Add people to <code>{{ g.name }}</code> on the Groups page.</span></div>
+    {% else %}
+    <div class="tags">{% for m in g.members %}<a class="tag tag-link" href="/users#user-{{ m }}">{{ m }}</a>{% endfor %}</div>
+    {% endif %}
+  {% else %}
+  <p class="text-warn">The group <code>{{ row.group }}</code> no longer exists in AD.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="h-groups">
+  <div class="card-head"><h2 id="h-groups"><svg class="icon" aria-hidden="true"><use href="#i-group"></use></svg>Groups of this team</h2></div>
+  <dl class="kv">
+    <dt>Security group</dt><dd>{% if let Some(g) = t.group %}<code>{{ g.name }}</code> · gid {{ g.gid }} <span class="badge badge-plain badge-info">security</span>{% else %}<span class="text-warn">missing</span>{% endif %}</dd>
+    <dt>Distribution list</dt><dd>{% if let Some(l) = t.list %}<code>{{ l.name }}</code> · <code>{{ l.mail }}</code> <span class="badge badge-plain">distribution list</span>{% else %}<span class="muted">none</span>{% endif %}</dd>
+    <dt>Manager</dt><dd>{% if t.manager.is_empty() %}<span class="muted">none</span>{% else %}{{ t.manager }}{% endif %}</dd>
+  </dl>
+  {% if t.list.is_some() %}<p class="muted small">The list delivers mail only when a mail system reads the directory. <a href="/help/distribution-lists">About distribution lists</a>.</p>{% endif %}
+</section>
+</div>
+
+<section class="card" aria-labelledby="h-access">
+  <div class="card-head"><h2 id="h-access"><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg>Access of {{ row.group }}</h2>{% if !row.group_missing %}<a class="btn btn-sm" href="/permissions/{{ row.group }}">Group permissions<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>{% endif %}</div>
+  {% if let Some(a) = access %}
+  <dl class="kv">
+    <dt>Login</dt><dd>{% if a.login_hosts.is_empty() %}no host{% else %}{% for h in a.login_hosts %}<code>{{ h }}</code> {% endfor %}{% endif %}</dd>
+    <dt>Sudo</dt><dd>{{ a.sudo_level.label() }}</dd>
+    <dt>Directories</dt><dd>{% if a.directories.is_empty() %}none{% else %}{% for d in a.directories %}<code>{{ d.path }}</code> {{ d.access }}{% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+  </dl>
+  {% if !a.referenced_in_policy %}<p class="muted small">The group is not named in the access policy yet, so the team has no rights on Linux hosts. Add it on <a href="/policy">Policy</a>.</p>{% endif %}
+  {% else %}
+  <p class="muted">No access information: the group is missing.</p>
+  {% endif %}
+</section>
+
+<section class="card card-flush" aria-labelledby="h-contents">
+  <div class="card-head"><h2 id="h-contents"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>Other objects in the team OU <span class="count">{{ others.len() }}</span></h2><a class="btn btn-ghost btn-sm" href="/organization?ou={{ t.ou|urlencode }}#ou">Open in Organization<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+  {% if others.is_empty() %}
+  <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg><strong>Only the team's own groups</strong><span>Accounts and computers can be moved into the team OU on the Organization page.</span></div>
+  {% else %}
+  <div class="table-wrap plain stackable">
+  <table class="data compact stackable">
+    <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Description</th></tr></thead>
+    <tbody>{% for x in others %}<tr><td class="row-title" data-label="Name"><a href="{{ x.href }}"><strong>{{ x.name }}</strong></a></td><td data-label="Type"><span class="badge badge-plain {{ x.kind_class }}">{{ x.kind }}</span></td><td data-label="Description" class="muted">{% if x.description.is_empty() %}—{% else %}{{ x.description }}{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if page.can_write %}
+<details class="disclosure" id="remove-team">
+  <summary><svg class="icon text-danger" aria-hidden="true"><use href="#i-trash"></use></svg>Remove this team<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <p class="muted small">Deletes the team's groups and its OU. Only empty structures are removed: nobody's account is ever deleted. The group must not be named in the access policy.</p>
+  <form method="post" action="/teams/{{ t.slug }}/remove" class="form-grid" data-confirm="Remove the team {{ t.name }}? Its groups {{ row.group }}{% if t.list.is_some() %} and the mail list{% endif %} and the OU are deleted. User accounts are kept." data-confirm-action="Remove team">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}">
+    {% if row.members > 0 %}
+    <div class="field span-all"><label class="check"><input type="checkbox" name="remove_members" value="1"> Remove the {{ row.members }} membership(s) of {{ row.group }} first (the accounts stay)</label></div>
+    {% endif %}
+    {% if !others.is_empty() %}
+    <div class="field span-all"><label class="check"><input type="checkbox" name="move_contents" value="1"> Move the {{ others.len() }} other object(s) out of the team OU first</label></div>
+    {% call ou::picker(move_picker, "rt-target", "move_contents_to", "Move them to", "Used only when the box above is ticked.") %}{% endcall %}
+    {% endif %}
+    <div class="form-actions"><button class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>Remove team</button></div>
+  </form>
+  </div>
+</details>
+{% endif %}
+{% endblock %}

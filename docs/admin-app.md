@@ -60,8 +60,10 @@ the lab `alice` is an admin and `carol` a viewer (created with
 
 | Page | Shows | Admin actions |
 |---|---|---|
-| Users | POSIX users (uid, gid, home, shell, enabled, groups) | create (password via stdin to `adposix user ensure --password-stdin`), enable/disable, reset password (`samba-tool user setpassword`, password on stdin) |
-| Groups | POSIX groups with gid, description, members | create, add/remove member |
+| Users | POSIX users (uid, gid, home, shell, enabled, OU, groups) | create (password via stdin to `adposix user ensure --password-stdin`) **in a chosen OU**, enable/disable, reset password (`samba-tool user setpassword`, password on stdin), tick one or many and **move** them to another OU |
+| Groups | security groups (POSIX gid) and **distribution lists** (type badge, mail, scope, managed by, OU), members | create a security group (`adposix group ensure --ou`) or a distribution list (`groupType` distribution, global/universal, `mail` required and unique, optional `managedBy`, **no gidNumber**), add/remove member, convert security ↔ distribution (confirm; refused while the policy names the group), bulk move |
+| Teams | `/teams`, `/teams/new`, `/teams/{slug}`: a team = OU (default under `OU=Teams`) + security group `team-<slug>` (POSIX gid) + optional distribution list `dl-<slug>` (`<slug>@<mail domain>`, containing the team group) + optional manager (`managedBy`). The detail page shows members, the groups, the access of the team group (link to Group permissions) and the other objects in the OU | wizard creates everything in one step; remove (confirm) deletes only empty structures: memberships must be dropped explicitly, other objects moved out to a chosen OU, never while the policy names the group |
+| Organization | `/organization?ou=<relative DN>`: the OU tree as nested `<details>` (collapsible without JS, stacks on phones) with object counts, `system` / `protected` / `team` badges; per OU its objects, join delegations and **GPO links** ([below](#organization-ous-moves-gpo-links)) | create OU (name, parent, description, optional Linux/Windows join delegation), rename, re-parent, delete **only when empty** (confirm), delegate joins, bulk-move the selected objects, link/unlink a GPO, enforce / disable a link |
 | Policy | `access_policy.yml` per inventory group + effective policy per host (Rust port of the `effective_access_policy` filter) | edit login groups / sudo rules / directories, add/remove sections, **Preview** (`lab.sh ansible --check --diff` as a job), **Apply + commit** (`lab.sh ansible`, then `git commit -- access_policy.yml`) |
 | Group permissions | per AD group (every group named in the policy, every `linux-*` group, the two adctl role groups): members with nested groups, login access per inventory group resolved to hosts (direct vs via `linux_clients`), sudo rules with hosts, directories with owner/group/mode, ACL perms, access vs default ACL and hosts, adctl role, the exact `access_policy.yml` keys; **missing in AD** badge for groups the policy names but AD lacks; `?q=` filter (JS live filter on top). `/permissions`, `/permissions/{group}`; computed by `adctl_core::permissions::compute`, cross-checked against `policy::effective` in the test suite | read-only for everyone |
 | Help | in-app documentation (`/help`, `/help/{page}`): getting started with the narrated tour video, concepts, how-to guides, security model, limits and known issues, troubleshooting, glossary; sidebar with pages + in-page TOC; every page header has a **?** link to its topic | — |
@@ -89,15 +91,26 @@ GET  /api/v1/directory | /users | /groups
 POST /api/v1/users {name,password,given,surname,primary_group?,home?,shell?}
 POST /api/v1/users/{n}/enable | /disable | /password {password,must_change}
 POST /api/v1/users/{n}/posix {home?,shell?}   (adposix user ensure --home/--shell)
-POST /api/v1/groups {name,description}
+POST /api/v1/users … also takes {ou?,new_ou?}: the container, and a new OU to create inside it
+POST /api/v1/groups {name,description,kind?:"security"|"distribution",scope?:"global"|"universal",mail?,managed_by?,ou?,new_ou?}
+POST /api/v1/groups/{g}/convert {kind,mail?}   DELETE /api/v1/groups/{g}   (empty, not in the policy, not built-in)
+GET  /api/v1/ous                               → {base_dn,domain,ous[],objects[],gpos[],domain_links[],defaults}
+POST /api/v1/ous {name,parent,description,delegate_linux_join?,delegate_windows_join?} → 201 {rel,…}
+PATCH /api/v1/ous?ou=REL {name?,parent?,description?}   DELETE /api/v1/ous?ou=REL   (409 unless empty; 409 for system/protected)
+POST /api/v1/ous/delegate?ou=REL {purpose:"linux"|"windows"}
+POST /api/v1/ous/gpo-links?ou=REL {gpo:"{GUID}",enforced,disabled}   DELETE /api/v1/ous/gpo-links?ou=REL&gpo={GUID}   (ou empty or @root = the domain)
+POST /api/v1/move {kind:"user"|"group"|"computer",names[],target,new_ou?}
+GET  /api/v1/teams | /teams/{slug}   POST /api/v1/teams {name,slug?,parent?,description,create_list,manager?,members[]} → 201 team
+DELETE /api/v1/teams/{slug}?remove_members=&move_contents_to=
+PUT  /api/v1/hosts/groups/{group}/computer_ou {ou?,new_ou?}   (both empty: inherit again)
 POST /api/v1/groups/{g}/members {member}      DELETE /api/v1/groups/{g}/members/{m}
 GET  /api/v1/policy            PUT /api/v1/policy {access_policy:{…}}  (validated, header kept)
 GET  /api/v1/policy/effective/{host}
 GET  /api/v1/permissions | /permissions/{group}   (404 for a group neither in the policy nor linux-*/role in AD)
 POST /api/v1/policy/preview | /apply          → 202 {job}
-GET  /api/v1/hosts             POST /api/v1/hosts {name,group,join}      DELETE /api/v1/hosts/{n}?group=
+GET  /api/v1/hosts             POST /api/v1/hosts {name,group,join,ou?,new_ou?}      DELETE /api/v1/hosts/{n}?group=
 POST /api/v1/hosts/{n}/join
-POST /api/v1/onboard {name,address,port,user,auth:"password"|"key",password?,groups[]}
+POST /api/v1/onboard {name,address,port,user,auth:"password"|"key",password?,groups[],ou?,new_ou?}
 POST /api/v1/onboard/{id}/confirm   POST /api/v1/onboard/{id}/join   GET /api/v1/onboard[/{id}]
 GET  /api/v1/ssh/public_key
 GET  /api/v1/dcs | /dcs/audit  POST /api/v1/dcs/backup → 202 {job}   (400 until backups are configured)
@@ -107,7 +120,7 @@ GET  /api/v1/backups/key/{token}   (armored private key; exactly once, 15 min)
 POST /api/v1/backups/key/import {public_key} → {fingerprint,uid}
 POST /api/v1/backups/test-connection {offhost_target} → {ok,detail,pinned_fingerprints}
 POST /api/v1/backups/run | /backups/verify → 202 {job}
-GET  /api/v1/windows | /windows/{name}      POST /api/v1/windows {name,ou?,description,dns_dcs[]} → 201 {machine,script_url,one_liner}
+GET  /api/v1/windows | /windows/{name}      POST /api/v1/windows {name,ou?,new_ou?,description,dns_dcs[]} → 201 {machine,script_url,one_liner}
 GET  /api/v1/windows/{name}/script/{token}  (join-NAME.ps1 with the one-time password; exactly once)
 POST /api/v1/windows/{name}/regenerate | /cancel      DELETE /api/v1/windows/{name}
 GET  /api/v1/jobs | /jobs/{id} | /jobs/{id}/events (SSE: `line` events, final `done`)
@@ -118,6 +131,63 @@ All types live in `adctl-core::types` so the GUI can share them. Each entry of
 `GET /api/v1/hosts` carries `join` (`joined`, `not_joined`, `unreachable`,
 `unknown`, `dc_healthy`, `dc_unhealthy`), `join_detail`, `probe` (how it was
 determined) and `vars` (the host's effective connection variables, nothing else).
+
+### Organization: OUs, moves, GPO links
+
+Everything here goes through `adctl-server/src/adorg.py`, run inside the
+primary DC as `podman exec -i -e ADORG_CMD=… <dc> python3 -c <script>` on
+SamDB/ldb: arguments travel in the environment only (no shell, nothing from
+the user in argv), and one JSON document comes back. DNs are *relative to the
+domain* (`OU=ProdApps,OU=Servers`, `CN=Users`); `adctl_core::dn` parses,
+validates and re-escapes them per RFC 4514 (`, + " \ < > ; =`, leading `#`
+or space, trailing space), and ldb validates the final DN again
+(`ldb.Dn.validate()`, only `OU=`/`CN=` components). New OU *names* are stricter
+than DN syntax (`validate::ou_name`): none of those characters, no `/`.
+
+- **Tree.** All `organizationalUnit` objects plus the top-level built-in
+  containers. `system` = `isCriticalSystemObject` or not an OU (`CN=Users`,
+  `CN=Computers`, `CN=Builtin`, `CN=System`, `OU=Domain Controllers`, …);
+  `protected` = the *Protect object from accidental deletion* ACE (deny
+  Everyone `SD`+`DT`). Both are shown and never renamed, moved or deleted;
+  the checks are in the script, so the API cannot bypass them. Objects may be
+  created in / moved into OUs, `CN=Users` and `CN=Computers` only.
+- **Delete** is a plain `ldb.delete` after a one-level search found nothing:
+  never recursive.
+- **OU picker.** Every create form has an *Organizational unit* select plus
+  *…or create a new OU inside it* (`ou` + `new_ou`; macro
+  `templates/partials/ou_picker.html`, works without JS). Defaults are service
+  settings: `ADCTL_USERS_OU` (`CN=Users`), `ADCTL_GROUPS_OU` (`CN=Users`),
+  `ADCTL_LINUX_OU` (`OU=Linux,OU=Computers`), `ADCTL_WINDOWS_OU`
+  (`OU=Windows,OU=Computers`), `ADCTL_TEAMS_OU` (`OU=Teams`),
+  `ADCTL_MAIL_DOMAIN` (the AD domain), `ADCTL_LINUX_JOIN_ACCOUNT`
+  (`svc-linux-join`), `ADCTL_WINDOWS_JOIN_ACCOUNT` (`svc-win-join`).
+- **Linux computer OUs.** The role joins into `ad_computer_ou`
+  (`adcli join --domain-ou`). adctl writes that variable itself: per host
+  (the *OU for the computer account* picker of *Add lab container* and *Add
+  machine over SSH* → host variable in `hosts.yml`) and per inventory group
+  (*Servers → Where Linux machines join* → the group's `vars:` in
+  `hosts.yml`, `adctl_core::inventory::set_group_var`, committed at once).
+  Choosing or creating an OU for Linux machines applies the create-computer
+  delegation for `svc-linux-join` (the two ACEs of
+  `admin/adctl/assets/seed_join_delegation.py`) to that OU; Windows OUs get
+  the same for `svc-win-join`. Renaming or moving such an OU rewrites the
+  affected `ad_computer_ou` values. Example flow "an OU `ProdApps` for the
+  Linux servers": help page *Organization and OUs → An OU for Linux servers*.
+- **Moves** are `ldb.rename` of each object inside one transaction; built-in
+  objects (RID < 1000, critical, DC accounts, builtin-local groups) are
+  refused. sAMAccountName, SID, uid/gid, memberships and keytabs do not
+  depend on the DN, so SSSD, `adcli testjoin` and the Windows secure channel
+  are unaffected (tested: smoke `client4`, acceptance B12, pilot).
+- **GPO links.** `adctl_core::gplink` parses and serialises `gPLink`
+  (`[LDAP://<gpo dn>;<0-3>]…`, 1 = link disabled, 2 = enforced). Link, unlink
+  and the two flags rewrite exactly that attribute of the OU (or the domain
+  root); nothing in SYSVOL changes (smoke compares a checksum of every SYSVOL
+  file). GPO objects are listed from `CN=Policies,CN=System`; creating and
+  editing GPOs stays in GPMC, and the UI says so.
+- **Distribution lists and the policy.** `policy::validate_file_with_lists`
+  rejects a policy that names a distribution list (form edits and
+  `PUT /policy`); the Group permissions pages flag one that got in by other
+  means. Lists hold users and groups; mail contacts are not supported.
 
 ### In-app help and the tour video
 

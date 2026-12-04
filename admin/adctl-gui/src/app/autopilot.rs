@@ -53,6 +53,12 @@ const STEPS: &[Step] = &[
     Step::Tab(Tab::Permissions),
     Step::WaitTab(Tab::Permissions),
     Step::Shot("09-permissions"),
+    Step::Tab(Tab::Organization),
+    Step::WaitTab(Tab::Organization),
+    Step::Shot("10-organization"),
+    Step::Tab(Tab::Teams),
+    Step::WaitTab(Tab::Teams),
+    Step::Shot("11-teams"),
     Step::Quit,
 ];
 
@@ -98,6 +104,11 @@ impl App {
     fn tab_ready(&self, tab: Tab) -> bool {
         let loaded = match tab {
             Tab::Users => self.users.list.is_some() || self.users.error.is_some(),
+            Tab::Organization => self.org.org.is_some() || self.org.error.is_some(),
+            Tab::Teams => {
+                (self.teams.view.is_some() || self.teams.error.is_some())
+                    && (self.org.org.is_some() || self.org.error.is_some())
+            }
             Tab::Groups => {
                 (self.groups.list.is_some() || self.groups.error.is_some())
                     && (self.users.list.is_some() || self.users.error.is_some())

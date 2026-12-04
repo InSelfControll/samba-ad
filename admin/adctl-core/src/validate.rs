@@ -219,6 +219,137 @@ pub fn ou_path(s: &str) -> Result<()> {
     }
 }
 
+/// Name of one new organizational unit (a single RDN value, not a path):
+/// 1–64 printable characters, no leading/trailing space, none of the RFC 4514
+/// specials (`, + " \ < > ; =`), no `#` first, no `/` (not valid in ldb DNs
+/// in our usage). The name is escaped when it becomes part of a DN anyway;
+/// this keeps names that read well in every tool.
+pub fn is_ou_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 64
+        && !s.starts_with(' ')
+        && !s.ends_with(' ')
+        && !s.starts_with('#')
+        && !s.starts_with('-')
+        && !s.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=' | '/' | '\u{a0}'
+                )
+        })
+}
+
+pub fn ou_name(s: &str) -> Result<()> {
+    if is_ou_name(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid OU name {s:?}: 1-64 characters, no , + \" \\ < > ; = / and no leading # - or space"
+        ))
+    }
+}
+
+/// A container path relative to the domain: `OU=…` and/or `CN=…` components
+/// (`CN=Users`, `OU=Linux,OU=Computers`); `""` is the domain root. Returns
+/// the normalised (re-escaped) form.
+pub fn container_path(s: &str) -> Result<String> {
+    let s = s.trim();
+    if s.len() > 1024 {
+        return err("container path too long");
+    }
+    crate::dn::normalize_rel_dn(s)
+}
+
+/// `container_path` that must not be the domain root.
+pub fn container_path_not_root(s: &str) -> Result<String> {
+    let n = container_path(s)?;
+    if n.is_empty() {
+        return err("the domain root cannot be used here");
+    }
+    Ok(n)
+}
+
+/// Mail address for a distribution list: `local@domain`, ASCII, one `@`,
+/// local part `[A-Za-z0-9._%+-]{1,64}`, domain a valid host name with a dot.
+pub fn is_mail(s: &str) -> bool {
+    let Some((local, domain)) = s.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && local.len() <= 64
+        && local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'))
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && is_hostname(&domain.to_ascii_lowercase())
+        && domain.contains('.')
+        && s.len() <= 254
+}
+
+pub fn mail(s: &str) -> Result<()> {
+    if is_mail(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid mail address {s:?} (expected name@domain.tld)"
+        ))
+    }
+}
+
+/// Mail domain (the part after `@`): a host name with at least one dot.
+pub fn mail_domain(s: &str) -> Result<()> {
+    if is_hostname(&s.to_ascii_lowercase()) && s.contains('.') {
+        Ok(())
+    } else {
+        err(format!("invalid mail domain {s:?}"))
+    }
+}
+
+/// Team slug: lower-case letters, digits and dashes, 2–24 characters, so that
+/// `team-<slug>` and `dl-<slug>` are valid POSIX names.
+pub fn is_slug(s: &str) -> bool {
+    (2..=24).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+}
+
+pub fn slug(s: &str) -> Result<()> {
+    if is_slug(s) {
+        Ok(())
+    } else {
+        err(format!(
+            "invalid team slug {s:?}: 2-24 lower-case letters, digits or dashes, starting with a letter"
+        ))
+    }
+}
+
+/// Derive a slug from a display name (`Front Office` → `front-office`).
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    out.chars()
+        .take(24)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
+}
+
 /// OpenPGP v4 fingerprint: 40 hex digits (v5: 64).
 pub fn is_gpg_fingerprint(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
@@ -379,6 +510,64 @@ mod tests {
         assert!(!is_ou_path("OU=,OU=x"));
         assert!(!is_ou_path("OU=a;b"));
         assert!(!is_ou_path(""));
+    }
+
+    #[test]
+    fn ou_names_mail_and_slugs() {
+        for ok in [
+            "ProdApps",
+            "Front Office",
+            "R&D",
+            "Team (EU)",
+            "a",
+            "Servers_2",
+            "Ärzte",
+        ] {
+            assert!(is_ou_name(ok), "{ok}");
+        }
+        for bad in [
+            "", " x", "x ", "#x", "-x", "a,b", "a=b", "a+b", "a\\b", "a;b", "<a>", "a\"b", "a/b",
+            "a\nb",
+        ] {
+            assert!(!is_ou_name(bad), "{bad}");
+        }
+        assert!(!is_ou_name(&"x".repeat(65)));
+        assert_eq!(
+            container_path(" ou=ProdApps, ou=Servers ").unwrap(),
+            "OU=ProdApps,OU=Servers"
+        );
+        assert_eq!(container_path("CN=Users").unwrap(), "CN=Users");
+        assert_eq!(container_path("").unwrap(), "");
+        assert!(container_path("DC=ad,DC=example,DC=com").is_err());
+        assert!(container_path_not_root("").is_err());
+        for ok in [
+            "team@example.com",
+            "front.office+x@mail.ad.example.com",
+            "A_b%c-d@x.io",
+        ] {
+            assert!(is_mail(ok), "{ok}");
+        }
+        for bad in [
+            "", "a", "a@", "@b.c", "a@b", "a b@c.d", "a@@b.c", ".a@b.c", "a.@b.c", "a..b@c.d",
+            "a@b..c", "a@-b.c", "ä@b.c",
+        ] {
+            assert!(!is_mail(bad), "{bad}");
+        }
+        assert!(mail_domain("example.com").is_ok() && mail_domain("localhost").is_err());
+        assert!(
+            is_slug("front-office")
+                && is_slug("it")
+                && !is_slug("a")
+                && !is_slug("-ab")
+                && !is_slug("Ab")
+                && !is_slug("1ab")
+                && !is_slug("ab-")
+        );
+        assert_eq!(slugify("Front Office"), "front-office");
+        assert_eq!(slugify("  R&D / Labs  "), "r-d-labs");
+        assert!(is_slug(&slugify(
+            "A very long team name that goes on and on"
+        )));
     }
 
     #[test]

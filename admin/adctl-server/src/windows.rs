@@ -496,6 +496,29 @@ pub async fn create(
         .to_string();
     validate::ou_path(&ou)?;
     validate::short_text(&req.description, "description")?;
+    // "create a new OU inside it": made first, with the Windows join delegation
+    let ou = match req
+        .new_ou
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(new_name) => {
+            crate::org::ensure_plain_ou(state, &ou).await?;
+            crate::org::resolve_target(
+                state,
+                user,
+                Some(&ou),
+                Some(new_name),
+                &ou,
+                &state.config.windows_join_account,
+            )
+            .await?
+            .0
+        }
+        None => ou,
+    };
+    validate::ou_path(&ou)?;
     let ov = overview(state).await?;
     for d in &req.dns_dcs {
         if !ov.dcs.iter().any(|x| x.name.eq_ignore_ascii_case(d)) {

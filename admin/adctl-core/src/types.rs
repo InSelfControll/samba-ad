@@ -55,7 +55,7 @@ pub struct Ok {
 
 // ----------------------------------------------------------------- identity --
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub name: String,
     pub uid: u64,
@@ -66,15 +66,73 @@ pub struct User {
     pub groups: Vec<String>,
     #[serde(default)]
     pub display_name: String,
+    /// Container relative to the domain (`CN=Users`, `OU=Staff`).
+    #[serde(default)]
+    pub ou: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Security groups carry access (and a POSIX gid); distribution lists only
+/// carry a mail address and can never be used in the access policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupKind {
+    #[default]
+    Security,
+    Distribution,
+}
+
+impl GroupKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupKind::Security => "security",
+            GroupKind::Distribution => "distribution list",
+        }
+    }
+    pub fn is_distribution(self) -> bool {
+        matches!(self, GroupKind::Distribution)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupScope {
+    #[default]
+    Global,
+    Universal,
+    DomainLocal,
+}
+
+impl GroupScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GroupScope::Global => "global",
+            GroupScope::Universal => "universal",
+            GroupScope::DomainLocal => "domain_local",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
+    /// POSIX gid; 0 for a distribution list (it has none).
+    #[serde(default)]
     pub gid: u64,
     pub members: Vec<String>,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub kind: GroupKind,
+    #[serde(default)]
+    pub scope: GroupScope,
+    /// `mail` attribute (required for distribution lists).
+    #[serde(default)]
+    pub mail: String,
+    /// sAMAccountName of the `managedBy` object, if any.
+    #[serde(default)]
+    pub managed_by: String,
+    #[serde(default)]
+    pub ou: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +141,7 @@ pub struct Directory {
     pub groups: Vec<Group>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateUserRequest {
     pub name: String,
     pub password: String,
@@ -97,6 +155,12 @@ pub struct CreateUserRequest {
     pub home: Option<String>,
     #[serde(default)]
     pub shell: Option<String>,
+    /// Container for the account (relative DN); default from the settings.
+    #[serde(default)]
+    pub ou: Option<String>,
+    /// Create `OU=<new_ou>` below `ou` first and put the object there.
+    #[serde(default)]
+    pub new_ou: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,11 +180,35 @@ pub struct UpdateUserRequest {
     pub shell: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateGroupRequest {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub kind: GroupKind,
+    /// Distribution lists only: global (default) or universal.
+    #[serde(default)]
+    pub scope: GroupScope,
+    /// Required for a distribution list.
+    #[serde(default)]
+    pub mail: Option<String>,
+    /// User or group name that manages the list (`managedBy`).
+    #[serde(default)]
+    pub managed_by: Option<String>,
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub new_ou: Option<String>,
+}
+
+/// `POST /groups/{name}/convert`: security <-> distribution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConvertGroupRequest {
+    pub kind: GroupKind,
+    /// Needed when converting to a distribution list without a mail address.
+    #[serde(default)]
+    pub mail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +234,9 @@ pub struct PolicyView {
     pub login_messages_path: String,
     #[serde(default)]
     pub login_messages_problem: Option<String>,
+    /// The file does not exist: `login_messages` holds the role defaults.
+    #[serde(default)]
+    pub login_messages_defaults: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +300,12 @@ pub struct AddHostRequest {
     /// Start the join/configure playbook right away (`--limit host`).
     #[serde(default = "default_true")]
     pub join: bool,
+    /// OU for the computer account (`ad_computer_ou` host variable);
+    /// default: the inventory's value.
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub new_ou: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -241,6 +338,11 @@ pub struct OnboardRequest {
     pub password: Option<String>,
     /// Inventory groups to add the host to (the first one carries the SSH vars).
     pub groups: Vec<String>,
+    /// OU for the computer account (written as `ad_computer_ou`).
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub new_ou: Option<String>,
 }
 
 fn default_port() -> u16 {
@@ -280,6 +382,9 @@ pub struct Onboarding {
     pub user: String,
     pub auth: SshAuth,
     pub groups: Vec<String>,
+    /// OU the computer account will be created in (empty = inventory default).
+    #[serde(default)]
+    pub ou: String,
     /// `ssh-keygen -l` lines for the scanned host keys.
     pub fingerprints: Vec<String>,
     pub host_key_pinned: bool,
@@ -362,13 +467,16 @@ impl WindowsStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AddWindowsRequest {
     /// NetBIOS computer name (1-15 chars; stored upper case).
     pub name: String,
     /// Relative OU, default `OU=Windows,OU=Computers`.
     #[serde(default)]
     pub ou: Option<String>,
+    /// Create `OU=<new_ou>` below `ou` first (with the join delegation).
+    #[serde(default)]
+    pub new_ou: Option<String>,
     #[serde(default)]
     pub description: String,
     /// DCs (container names as in `GET /dcs`) whose IPs the script sets as
@@ -775,6 +883,9 @@ pub struct GroupPermissions {
     pub sources: Vec<String>,
     /// Per-group remarks (missing in AD, grants nothing, …).
     pub notes: Vec<String>,
+    /// The group is a distribution list: it must not appear in the policy.
+    #[serde(default)]
+    pub distribution_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,4 +896,282 @@ pub struct PermissionsReport {
     pub groups: Vec<GroupPermissions>,
     /// Remarks that apply to the whole report.
     pub notes: Vec<String>,
+}
+
+// ------------------------------------------------------------- organization --
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerKind {
+    /// `organizationalUnit`
+    Ou,
+    /// Built-in container (`CN=Users`, `CN=Computers`, …).
+    Container,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectCounts {
+    pub users: u32,
+    pub groups: u32,
+    pub computers: u32,
+    pub ous: u32,
+    /// Anything else directly inside (contacts, printers, …).
+    pub other: u32,
+}
+
+impl ObjectCounts {
+    pub fn total(&self) -> u32 {
+        self.users + self.groups + self.computers + self.ous + self.other
+    }
+}
+
+/// A GPO link as shown on an OU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpoLinkView {
+    /// `{GUID}`
+    pub gpo: String,
+    /// Display name; the GUID again when the GPO object is gone.
+    pub name: String,
+    pub enforced: bool,
+    pub disabled: bool,
+    /// The linked GPO object no longer exists.
+    #[serde(default)]
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgUnit {
+    /// DN relative to the domain (`OU=Linux,OU=Computers`).
+    pub rel: String,
+    pub name: String,
+    pub kind: ContainerKind,
+    #[serde(default)]
+    pub description: String,
+    /// System container or critical object: never renamed, moved or deleted.
+    pub system: bool,
+    /// "Protect object from accidental deletion" is set.
+    pub protected: bool,
+    pub counts: ObjectCounts,
+    #[serde(default)]
+    pub gp_links: Vec<GpoLinkView>,
+    #[serde(default)]
+    pub block_inheritance: bool,
+    /// Accounts holding the create-computer (join) delegation on this OU.
+    #[serde(default)]
+    pub join_delegations: Vec<String>,
+    /// Team slug when this OU was created by the team wizard.
+    #[serde(default)]
+    pub team: Option<String>,
+    /// sAMAccountName of `managedBy`, if set.
+    #[serde(default)]
+    pub managed_by: String,
+    /// Objects may be created in / moved into this container.
+    pub usable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpoInfo {
+    /// `{GUID}`
+    pub guid: String,
+    pub name: String,
+    pub dn: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    User,
+    Group,
+    Computer,
+}
+
+impl ObjectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ObjectKind::User => "user",
+            ObjectKind::Group => "group",
+            ObjectKind::Computer => "computer",
+        }
+    }
+}
+
+/// An object directly inside a container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgObject {
+    /// sAMAccountName (computers without the trailing `$`).
+    pub name: String,
+    pub kind: ObjectKind,
+    /// Container relative to the domain.
+    pub ou: String,
+    #[serde(default)]
+    pub description: String,
+    /// Built-in / critical object: adctl will not move it.
+    #[serde(default)]
+    pub system: bool,
+}
+
+/// Where new objects go when nothing is chosen (adctl settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OuDefaults {
+    pub users: String,
+    pub groups: String,
+    pub linux: String,
+    pub windows: String,
+    pub teams: String,
+    pub mail_domain: String,
+    pub linux_join_account: String,
+    pub windows_join_account: String,
+}
+
+/// `GET /api/v1/ous`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Organization {
+    pub base_dn: String,
+    pub domain: String,
+    /// Flat list; build the tree with `adctl_core::dn::build_tree`.
+    pub ous: Vec<OrgUnit>,
+    pub objects: Vec<OrgObject>,
+    pub gpos: Vec<GpoInfo>,
+    /// GPO links on the domain root itself.
+    #[serde(default)]
+    pub domain_links: Vec<GpoLinkView>,
+    pub defaults: OuDefaults,
+}
+
+impl Organization {
+    pub fn ou(&self, rel: &str) -> Option<&OrgUnit> {
+        self.ous
+            .iter()
+            .find(|o| crate::dn::same_rel_dn(&o.rel, rel))
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateOuRequest {
+    pub name: String,
+    /// Parent container (relative DN); empty = domain root.
+    #[serde(default)]
+    pub parent: String,
+    #[serde(default)]
+    pub description: String,
+    /// Apply the Linux join delegation (`svc-linux-join` may create computer
+    /// accounts here).
+    #[serde(default)]
+    pub delegate_linux_join: bool,
+    #[serde(default)]
+    pub delegate_windows_join: bool,
+}
+
+/// `PATCH /api/v1/ous?ou=…`: any combination of rename, re-parent,
+/// description.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateOuRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Answer of the OU mutations: where the OU is now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OuResult {
+    pub rel: String,
+    pub changed: bool,
+    #[serde(default)]
+    pub messages: Vec<String>,
+}
+
+/// `PUT /hosts/groups/{group}/computer_ou`; both empty = inherit again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ComputerOuRequest {
+    #[serde(default)]
+    pub ou: Option<String>,
+    #[serde(default)]
+    pub new_ou: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegateOuRequest {
+    /// `linux` or `windows`
+    pub purpose: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveObjectsRequest {
+    pub kind: ObjectKind,
+    pub names: Vec<String>,
+    /// Target container (relative DN).
+    pub target: String,
+    #[serde(default)]
+    pub new_ou: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpoLinkRequest {
+    /// `{GUID}` of an existing GPO.
+    pub gpo: String,
+    #[serde(default)]
+    pub enforced: bool,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+// -------------------------------------------------------------------- teams --
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub slug: String,
+    /// Display name = name of the team OU.
+    pub name: String,
+    pub ou: String,
+    #[serde(default)]
+    pub description: String,
+    /// `team-<slug>`; `None` when the group is missing.
+    pub group: Option<Group>,
+    /// `dl-<slug>` distribution list, if the team has one.
+    pub list: Option<Group>,
+    #[serde(default)]
+    pub manager: String,
+    /// Everything directly inside the team OU.
+    pub contents: Vec<OrgObject>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateTeamRequest {
+    /// Display name (becomes the OU name).
+    pub name: String,
+    /// Default: derived from the name.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// Parent OU; default `OU=Teams` (created if missing).
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    /// Also create the distribution list `dl-<slug>` with `<slug>@<mail domain>`.
+    #[serde(default)]
+    pub create_list: bool,
+    #[serde(default)]
+    pub manager: Option<String>,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RemoveTeamRequest {
+    /// Remove the remaining members from the team's groups first.
+    #[serde(default)]
+    pub remove_members: bool,
+    /// Move every other object in the team OU here before deleting it.
+    #[serde(default)]
+    pub move_contents_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamsView {
+    pub teams: Vec<Team>,
+    pub default_parent: String,
+    pub mail_domain: String,
 }

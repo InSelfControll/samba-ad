@@ -21,6 +21,8 @@ REALM=AD.EXAMPLE.COM
 RUN_TAG=$(date +%H%M%S)
 SMOKE_USER=adctlsmoke$RUN_TAG
 SMOKE_GROUP=linux-adctl-smoke-$RUN_TAG
+PROD_NAME=ProdApps$RUN_TAG
+SRV_NAME=Servers$RUN_TAG
 CLIENT4_IP=10.89.250.24
 TMP=$(mktemp -d)
 chmod 700 "$TMP"
@@ -98,7 +100,7 @@ api carol GET /api/v1/users >/dev/null; [[ $CODE == 200 ]] && ok "viewer can rea
 api carol POST /api/v1/groups '{"name":"linux-viewer-try"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer mutation (API) -> 403" || fail "viewer mutation -> $CODE"
 code=$(curl -sk -b "$TMP/cj-carol" -o /dev/null -w '%{http_code}' --data-urlencode "csrf=$(cat "$TMP/csrf-carol")" --data-urlencode "name=linux-viewer-try" "$BASE/groups"); [[ $code == 403 ]] && ok "viewer mutation (form) -> 403" || fail "viewer form mutation -> $code"
 n=$(curl -sk -b "$TMP/cj-carol" "$BASE/users" | grep -c 'Create user'); [[ $n == 0 ]] && ok "viewer page hides write forms" || fail "viewer page shows write forms"
-for p in users groups policy permissions servers servers/windows/new dcs dcs/backups jobs audit help help/windows help/backups; do
+for p in users groups teams teams/new organization 'organization?ou=@root' 'organization?ou=CN%3DUsers' policy permissions servers servers/onboard servers/windows/new dcs dcs/backups jobs audit help help/windows help/backups help/organization help/teams help/distribution-lists help/gpo-links; do
   code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/$p"); [[ $code == 200 ]] && ok "page /$p renders" || fail "page /$p -> $code"
 done
 
@@ -258,10 +260,18 @@ else
   ok "client4 container already exists"
 fi
 api alice GET /api/v1/hosts | python3 -c "import json,sys; hs=json.load(sys.stdin); assert all(h['join']=='joined' for h in hs if h['name']!='client4'), hs; assert all(h['probe']=='podman exec '+h['name'] and h['vars']['ansible_connection']=='containers.podman.podman' for h in hs if h['name']!='client4'), hs" && ok "existing lab hosts report joined, probed with podman exec (explicit ansible_connection)" || fail "existing hosts not all joined via podman"
-api alice POST /api/v1/hosts '{"name":"client4","group":"staging","join":true}' > "$TMP/add.json"; [[ $CODE == 202 ]] && ok "client4 added to staging, join job started" || fail "add host -> $CODE $(cat "$TMP/out")"
+# "Can I create an OU for Linux servers? Example: ProdApps": the OU is created from the
+# Add form (new OU inside OU=Linux,OU=Computers), delegated to svc-linux-join, written
+# to the inventory as ad_computer_ou, and the join lands there.
+PRODOU="OU=$PROD_NAME,OU=Linux,OU=Computers"
+api alice POST /api/v1/hosts "{\"name\":\"client4\",\"group\":\"staging\",\"join\":true,\"ou\":\"OU=Linux,OU=Computers\",\"new_ou\":\"$PROD_NAME\"}" > "$TMP/add.json"; [[ $CODE == 202 ]] && ok "client4 added to staging with a new computer OU $PROD_NAME, join job started" || fail "add host -> $CODE $(cat "$TMP/out")"
 grep -q 'client4' "$ROOT/ansible/inventories/lab/hosts.yml" && ok "hosts.yml contains client4" || fail "hosts.yml not updated"
+grep -A2 'client4:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ad_computer_ou: $PRODOU" && ok "hosts.yml: client4 has ad_computer_ou: $PRODOU (written by adctl)" || fail "ad_computer_ou host var missing: $(grep -A2 'client4:' "$ROOT/ansible/inventories/lab/hosts.yml")"
+api alice GET /api/v1/ous | python3 -c "import json,sys; d=json.load(sys.stdin); o=[x for x in d['ous'] if x['rel']=='$PRODOU'][0]; assert 'svc-linux-join' in o['join_delegations'], o" && ok "new OU $PROD_NAME has the svc-linux-join delegation" || fail "delegation on $PRODOU"
 JID=$(jq_ 'd["job"]["id"]' < "$TMP/add.json"); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "join/configure job succeeded ($JID)" || { fail "join job $st"; job_tail "$JID" 25; }
 podman exec client4 adcli testjoin --domain=$DOMAIN >/dev/null 2>&1 && ok "client4: adcli testjoin OK" || fail "client4: adcli testjoin failed"
+podman exec dc1 samba-tool computer show client4 2>/dev/null | grep -qi "^dn: CN=client4,$PRODOU," && ok "AD: computer account CLIENT4 was created in $PRODOU" || fail "client4 computer DN: $(podman exec dc1 samba-tool computer show client4 2>&1 | head -1)"
+api alice GET /api/v1/hosts | python3 -c "import json,sys; h=[x for x in json.load(sys.stdin) if x['name']=='client4'][0]; assert h['vars']['ad_computer_ou']=='$PRODOU', h['vars']" && ok "Servers API shows client4's computer OU" || fail "hosts API computer OU"
 api alice GET /api/v1/hosts | python3 -c "import json,sys; h=[x for x in json.load(sys.stdin) if x['name']=='client4'][0]; assert h['join']=='joined' and h['groups']==['linux_clients','staging'] and h['effective']['Ok']['login_groups']==['linux-login-all']" && ok "API shows client4 joined with staging policy" || fail "API host status for client4"
 for _ in 1 2 3 4 5 6; do podman exec client4 id dave >/dev/null 2>&1 && break; sleep 5; done
 podman exec client4 id dave >/dev/null 2>&1 && ok "client4 resolves AD user dave via SSSD" || fail "client4 cannot resolve dave"
@@ -290,9 +300,15 @@ for _ in $(seq 1 20); do ssh-keyscan -T 5 -p 22 "$SSH_IP" 2>/dev/null | grep -q 
 ssh-keyscan -T 5 -p 22 "$SSH_IP" 2>/dev/null | grep -q ssh-ed25519 && ok "client4 reachable over SSH at $SSH_IP" || fail "client4 not reachable at $SSH_IP"
 # ensure a stale pinned key for 10.0.11.2 from an earlier run does not break TOFU
 sed -i "/^\(\[\)\?$SSH_IP\b/d" "$ADMIN_STATE/ssh/known_hosts" 2>/dev/null || true
-python3 -c 'import json,sys; print(json.dumps({"name":"client4","address":sys.argv[1],"port":22,"user":"onboard","auth":"password","password":open(sys.argv[2]).read().strip(),"groups":["staging"]}))' "$SSH_IP" "$TMP/onboard_pw" > "$TMP/ob.json"
+# second placement: OU=<ProdApps>,OU=<Servers> outside the Linux OU; OU=Servers exists without
+# any delegation, the ProdApps OU is typed into the onboarding form and must get it automatically
+api alice POST /api/v1/ous "{\"name\":\"$SRV_NAME\"}" >/dev/null; [[ $CODE == 201 ]] && ok "OU=$SRV_NAME created at the domain root (no delegation)" || fail "create OU=$SRV_NAME -> $CODE $(cat "$TMP/out")"
+PRODOU2="OU=$PROD_NAME,OU=$SRV_NAME"
+python3 -c 'import json,sys; print(json.dumps({"name":"client4","address":sys.argv[1],"port":22,"user":"onboard","auth":"password","password":open(sys.argv[2]).read().strip(),"groups":["staging"],"ou":"OU="+sys.argv[3],"new_ou":sys.argv[4]}))' "$SSH_IP" "$TMP/onboard_pw" "$SRV_NAME" "$PROD_NAME" > "$TMP/ob.json"
 api alice POST /api/v1/onboard "$(cat "$TMP/ob.json")" > "$TMP/ob1.json"; [[ $CODE == 201 ]] && ok "onboard start: host key scanned" || fail "onboard start -> $CODE $(cat "$TMP/out")"
 OBID=$(jq_ 'd["id"]' < "$TMP/ob1.json")
+[[ $(jq_ 'd["ou"]' < "$TMP/ob1.json") == "$PRODOU2" ]] && ok "onboarding carries the computer OU $PRODOU2" || fail "onboarding ou: $(jq_ 'd["ou"]' < "$TMP/ob1.json")"
+api alice GET /api/v1/ous | python3 -c "import json,sys; d=json.load(sys.stdin); o={x['rel']:x for x in d['ous']}; assert 'svc-linux-join' in o['$PRODOU2']['join_delegations']; assert o['OU=$SRV_NAME']['join_delegations']==[]" && ok "$PRODOU2 created with the svc-linux-join delegation (its parent has none)" || fail "delegation on $PRODOU2"
 jq_ 'd["state"]' < "$TMP/ob1.json" | grep -q awaiting_confirm && ok "state awaiting_confirm with $(jq_ 'len(d["fingerprints"])' < "$TMP/ob1.json") fingerprint(s)" || fail "unexpected state"
 real_fp=$(podman exec client4 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
 grep -q "$real_fp" "$TMP/ob1.json" && ok "shown fingerprint matches client4's ed25519 host key" || fail "fingerprint mismatch"
@@ -305,6 +321,14 @@ api alice POST "/api/v1/onboard/$OBID/join" > "$TMP/ob3.json"; [[ $CODE == 202 ]
 grep -A3 'client4:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ansible_host: $SSH_IP" && ok "hosts.yml has client4 with ansible_host/ansible_user/known_hosts args" || fail "hosts.yml vars missing"
 JID=$(jq_ 'd["job"]["id"]' < "$TMP/ob3.json"); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "SSH join job (become via sudo) succeeded ($JID)" || { fail "ssh join job $st"; job_tail "$JID" 25; }
 podman exec client4 adcli testjoin --domain=$DOMAIN >/dev/null 2>&1 && ok "client4: adcli testjoin OK after SSH onboarding" || fail "client4 testjoin failed"
+podman exec dc1 samba-tool computer show client4 2>/dev/null | grep -qi "^dn: CN=client4,$PRODOU2," && ok "AD: SSH-onboarded client4 joined into $PRODOU2" || fail "client4 computer DN: $(podman exec dc1 samba-tool computer show client4 2>&1 | head -1)"
+grep -A8 'client4:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ad_computer_ou: $PRODOU2" && ok "hosts.yml: ad_computer_ou: $PRODOU2 for the onboarded host" || fail "ad_computer_ou after onboarding"
+# an already-joined server moved to another OU keeps working (lookups are by name, not DN)
+api alice POST /api/v1/move "{\"kind\":\"computer\",\"names\":[\"client4\"],\"target\":\"$PRODOU\"}" >/dev/null; [[ $CODE == 200 ]] && ok "computer account client4 moved to $PRODOU" || fail "move client4 -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool computer show client4 2>/dev/null | grep -qi "^dn: CN=client4,$PRODOU," && ok "AD: client4 now in $PRODOU" || fail "client4 DN after move"
+podman exec client4 sss_cache -E >/dev/null 2>&1; podman exec client4 adcli testjoin --domain=$DOMAIN >/dev/null 2>&1 && ok "client4: adcli testjoin still OK after its computer account moved" || fail "client4 testjoin after move"
+for _ in 1 2 3 4 5 6; do podman exec client4 id dave >/dev/null 2>&1 && break; sleep 5; done
+podman exec client4 id dave >/dev/null 2>&1 && ok "client4 still resolves AD users after the move" || fail "client4 id dave after move"
 api alice GET /api/v1/hosts > "$TMP/hosts.json"
 python3 -c "import json; h=[x for x in json.load(open('$TMP/hosts.json')) if x['name']=='client4'][0]; assert h['join']=='joined' and h['effective']['Ok']['login_groups']==['linux-login-all'], h; assert h['probe']=='ssh onboard@$SSH_IP:22', h['probe']; assert h['vars']['ansible_user']=='onboard' and h['vars']['ansible_become']=='true'" && ok "Servers API: client4 joined via SSH probe (ssh onboard@$SSH_IP:22, sudo -n adcli testjoin)" || fail "client4 host status: $(python3 -c "import json; print([x for x in json.load(open('$TMP/hosts.json')) if x['name']=='client4'])" | cut -c1-400)"
 podman exec client4 cat /etc/sudoers.d/40-adctl-join-probe 2>/dev/null | grep -qxF "onboard ALL=(root) NOPASSWD: /usr/sbin/adcli testjoin --domain\\=$DOMAIN" && ok "client4 has the narrow join-probe sudo rule (visudo-validated)" || fail "join-probe sudoers rule missing/wrong: $(podman exec client4 cat /etc/sudoers.d/40-adctl-join-probe 2>&1)"
@@ -364,6 +388,179 @@ api alice DELETE "/api/v1/windows/$WIN" >/dev/null; [[ $CODE == 200 ]] && ok "re
 podman exec dc1 samba-tool computer show "$WIN" >/dev/null 2>&1 && fail "AD still has $WIN\$" || ok "AD: computer account gone"
 api alice GET "/api/v1/windows/$WIN" >/dev/null; [[ $CODE == 404 ]] && ok "removed machine -> 404" || fail "after remove -> $CODE"
 api alice GET '/api/v1/audit?limit=200' | python3 -c "import json,sys; a={e['action'] for e in json.load(sys.stdin)}; need={'windows.create','windows.script_download','windows.regenerate','windows.remove'}; assert need<=a, need-a" && ok "audit has windows.create/script_download/regenerate/remove" || fail "windows audit entries"
+
+# ---- 4d. organization: OUs, object moves, distribution lists, teams, GPO links ---
+section "organization, distribution lists, teams, GPO links"
+T=$RUN_TAG
+OU_A="Smoke Org $T"; OU_A_REL="OU=$OU_A"; OU_B_REL="OU=Staff,$OU_A_REL"
+q() { python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
+api alice GET /api/v1/ous > "$TMP/org0.json"; [[ $CODE == 200 ]] && ok "GET ous" || fail "GET ous -> $CODE"
+python3 -c "import json; d=json.load(open('$TMP/org0.json')); o={x['rel']:x for x in d['ous']}; assert o['CN=Users']['system'] and o['CN=Users']['usable'] and o['CN=Users']['counts']['users']>=5; assert o['CN=Builtin']['system'] and not o['CN=Builtin']['usable']; assert o['OU=Domain Controllers']['system'] and o['OU=Domain Controllers']['counts']['computers']==2; assert 'svc-linux-join' in o['OU=Linux,OU=Computers']['join_delegations']; assert d['defaults']['users']=='CN=Users' and d['defaults']['linux']=='OU=Linux,OU=Computers' and d['defaults']['teams']=='OU=Teams'; assert len(d['gpos'])>=2 and d['domain_links'][0]['name']=='Default Domain Policy'" && ok "tree: system containers flagged, counts, join delegation on the Linux OU, defaults, GPOs, domain link" || fail "organization content"
+api alice POST /api/v1/ous "{\"name\":\"$OU_A\",\"description\":\"adctl smoke\"}" > "$TMP/ou1.json"; [[ $CODE == 201 && $(jq_ 'd["rel"]' < "$TMP/ou1.json") == "$OU_A_REL" ]] && ok "create $OU_A_REL (name with a space)" || fail "create OU -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/ous "{\"name\":\"Staff\",\"parent\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 201 ]] && ok "create child $OU_B_REL" || fail "create child OU -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/ous "{\"name\":\"Staff\",\"parent\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 409 ]] && ok "duplicate OU -> 409" || fail "duplicate OU -> $CODE"
+badnames=0
+for bad in 'a,b' 'a=b' 'x+y' '#x' '-x' 'a\b' 'a;b' '<x>' 'a/b' '' '   '; do
+  python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "parent": sys.argv[2]}))' "$bad" "$OU_A_REL" > "$TMP/bad.json"
+  api alice POST /api/v1/ous "$(cat "$TMP/bad.json")" >/dev/null; [[ $CODE == 400 ]] || { badnames=1; fail "OU name $(printf %q "$bad") -> $CODE (expected 400)"; }
+done; [[ $badnames == 0 ]] && ok "OU names with , = + ; \\ < > / or a leading # or - (and empty names) are rejected (400)"
+api alice POST /api/v1/ous '{"name":"x","parent":"DC=ad,DC=example,DC=com"}' >/dev/null; [[ $CODE == 400 ]] && ok "parent with DC= components -> 400" || fail "DC parent -> $CODE"
+api alice POST /api/v1/ous '{"name":"x","parent":"CN=Users"}' >/dev/null; [[ $CODE == 409 ]] && ok "OU inside a system container -> 409" || fail "OU in CN=Users -> $CODE"
+api carol POST /api/v1/ous '{"name":"viewer-try"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot create an OU -> 403" || fail "viewer OU -> $CODE"
+api carol GET /api/v1/ous >/dev/null; [[ $CODE == 200 ]] && ok "viewer can read the tree" || fail "viewer GET ous -> $CODE"
+api alice POST "/api/v1/ous/delegate?ou=$(q "$OU_B_REL")" '{"purpose":"linux"}' > "$TMP/del.json"; [[ $CODE == 200 ]] && grep -q "join delegation to svc-linux-join set on $OU_B_REL" "$TMP/del.json" && ok "explicit Linux join delegation on an existing OU" || fail "delegate -> $CODE $(cat "$TMP/out")"
+api alice POST "/api/v1/ous/delegate?ou=$(q "$OU_B_REL")" '{"purpose":"linux"}' | jq_ 'd["changed"]' | grep -q False && ok "delegation is idempotent (second call: no change)" || fail "delegate twice"
+api alice POST "/api/v1/ous/delegate?ou=$(q "$OU_B_REL")" '{"purpose":"mail"}' >/dev/null; [[ $CODE == 400 ]] && ok "unknown delegation purpose -> 400" || fail "delegate purpose -> $CODE"
+api alice POST "/api/v1/ous/delegate?ou=$(q CN=Computers)" '{"purpose":"linux"}' >/dev/null; [[ $CODE == 409 ]] && ok "delegation on a built-in container refused" || fail "delegate CN=Computers -> $CODE"
+# system containers and OUs: never renamed, moved or deleted
+api alice PATCH "/api/v1/ous?ou=$(q CN=Users)" '{"name":"People"}' >/dev/null; [[ $CODE == 409 ]] && ok "rename CN=Users -> 409 (system container)" || fail "rename CN=Users -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q CN=Computers)" >/dev/null; [[ $CODE == 409 ]] && ok "delete CN=Computers -> 409" || fail "delete CN=Computers -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q 'OU=Domain Controllers')" >/dev/null; [[ $CODE == 409 ]] && ok "delete OU=Domain Controllers -> 409 (system OU)" || fail "delete DC OU -> $CODE"
+api alice PATCH "/api/v1/ous?ou=$(q 'OU=Domain Controllers')" "{\"parent\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 409 ]] && ok "move OU=Domain Controllers -> 409" || fail "move DC OU -> $CODE"
+podman exec dc1 samba-tool ou list 2>/dev/null | grep -q '^OU=Domain Controllers$' && ok "AD: Domain Controllers OU untouched" || fail "Domain Controllers OU changed"
+# user and groups created in an OU (existing OU, and "new OU inside it")
+python3 -c 'import json,sys; print(json.dumps({"name": sys.argv[1], "password": open(sys.argv[2]).read().strip(), "ou": sys.argv[3]}))' "orgu$T" "$TMP/smoke_pw" "$OU_B_REL" > "$TMP/cu2.json"
+api alice POST /api/v1/users "$(cat "$TMP/cu2.json")" >/dev/null; [[ $CODE == 201 ]] && ok "create user orgu$T in $OU_B_REL" || fail "create user in OU -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool user show "orgu$T" 2>/dev/null | grep -q "^dn: CN=orgu$T,$OU_B_REL," && ok "AD: user DN is under $OU_B_REL" || fail "user DN: $(podman exec dc1 samba-tool user show "orgu$T" 2>&1 | head -1)"
+api alice POST /api/v1/groups "{\"name\":\"linux-org-$T\",\"ou\":\"$OU_A_REL\",\"new_ou\":\"Groups\"}" > "$TMP/cg2.json"; [[ $CODE == 201 ]] && grep -q "OU created: OU=Groups,$OU_A_REL" "$TMP/cg2.json" && ok "create security group in a new OU typed into the picker (OU=Groups created)" || fail "group in new OU -> $CODE $(cat "$TMP/out")"
+api alice GET /api/v1/groups | python3 -c "import json,sys; g=[x for x in json.load(sys.stdin) if x['name']=='linux-org-$T'][0]; assert g['kind']=='security' and g['gid']>=200000 and g['ou']=='OU=Groups,$OU_A_REL', g" && ok "group: security, POSIX gid, OU reported" || fail "group in OU content"
+api alice GET /api/v1/users | python3 -c "import json,sys; u=[x for x in json.load(sys.stdin) if x['name']=='orgu$T'][0]; assert u['ou']=='$OU_B_REL' and u['uid']>=200000, u" && ok "user: uid allocated, OU reported" || fail "user OU content"
+# distribution lists
+DL=dl-smoke-$T
+api alice POST /api/v1/groups "{\"name\":\"$DL\",\"kind\":\"distribution\"}" >/dev/null; [[ $CODE == 400 ]] && ok "distribution list without mail -> 400" || fail "DL without mail -> $CODE"
+api alice POST /api/v1/groups "{\"name\":\"$DL\",\"kind\":\"distribution\",\"mail\":\"not-an-address\"}" >/dev/null; [[ $CODE == 400 ]] && ok "distribution list with an invalid mail -> 400" || fail "DL bad mail -> $CODE"
+api alice POST /api/v1/groups "{\"name\":\"linux-nomail-$T\",\"mail\":\"x@$DOMAIN\"}" >/dev/null; [[ $CODE == 400 ]] && ok "mail on a security group -> 400" || fail "mail on security group -> $CODE"
+api alice POST /api/v1/groups "{\"name\":\"$DL\",\"kind\":\"distribution\",\"scope\":\"universal\",\"mail\":\"smoke-$T@$DOMAIN\",\"description\":\"smoke list\",\"managed_by\":\"alice\",\"ou\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 201 ]] && ok "create distribution list $DL <smoke-$T@$DOMAIN>" || fail "create DL -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/groups "{\"name\":\"${DL}b\",\"kind\":\"distribution\",\"mail\":\"smoke-$T@$DOMAIN\"}" >/dev/null; [[ $CODE == 409 ]] && ok "duplicate mail address -> 409" || fail "duplicate mail -> $CODE"
+api alice POST "/api/v1/groups/$DL/members" "{\"member\":\"orgu$T\"}" >/dev/null; [[ $CODE == 200 ]] && ok "add a member to the list" || fail "DL member -> $CODE $(cat "$TMP/out")"
+api alice GET /api/v1/groups | python3 -c "import json,sys; g=[x for x in json.load(sys.stdin) if x['name']=='$DL'][0]; assert g['kind']=='distribution' and g['scope']=='universal' and g['gid']==0 and g['mail']=='smoke-$T@$DOMAIN' and g['managed_by']=='alice' and g['members']==['orgu$T'] and g['ou']=='$OU_A_REL', g" && ok "API: kind distribution, universal, no gid, mail, managed_by, member, OU" || fail "DL content"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=$DL)" groupType gidNumber mail 2>/dev/null > "$TMP/dl.ldif"
+grep -q '^groupType: 8$' "$TMP/dl.ldif" && grep -q "^mail: smoke-$T@$DOMAIN" "$TMP/dl.ldif" && ! grep -q '^gidNumber' "$TMP/dl.ldif" && ok "AD: groupType 8 (universal distribution), mail set, no gidNumber" || fail "DL in AD: $(grep -E 'groupType|gidNumber|mail' "$TMP/dl.ldif" | tr '\n' ' ')"
+podman exec client1 sss_cache -E >/dev/null 2>&1; podman exec client1 getent group "$DL" >/dev/null 2>&1 && fail "distribution list visible on Linux" || ok "client1: the list is not a Linux group (getent finds nothing)"
+curl -sk -b "$TMP/cj-alice" "$BASE/groups" > "$TMP/groups.html"
+grep -q 'distribution list</span>' "$TMP/groups.html" && grep -q 'badge-info">security</span>' "$TMP/groups.html" && grep -q 'only when a mail system reads it' "$TMP/groups.html" && ok "HTML Groups: type badges and the mail-system note" || fail "groups page badges/note"
+# a list can never be used in the policy
+python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["policy"]; p["access_policy"]["staging"]["login_groups"].append(sys.argv[2]); print(json.dumps(p))' "$TMP/policy0.json" "$DL" > "$TMP/policy_dl.json"
+api alice PUT /api/v1/policy "$(cat "$TMP/policy_dl.json")" >/dev/null; [[ $CODE == 400 ]] && grep -q 'distribution list' "$TMP/out" && ok "policy naming a distribution list rejected (400)" || fail "policy with DL -> $CODE $(cut -c1-200 "$TMP/out")"
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "csrf=$FORM_CSRF" --data-urlencode "login_groups=linux-login-all $DL" "$BASE/policy/staging/login_groups"); [[ $code == 303*err=*distribution* ]] && ok "policy form naming a distribution list refused" || fail "policy form with DL: $code"
+grep -q "$DL" "$ROOT/ansible/inventories/lab/group_vars/all/access_policy.yml" && fail "DL written to access_policy.yml" || ok "access_policy.yml unchanged"
+# conversion security <-> distribution
+api alice POST /api/v1/groups/linux-login-all/convert "{\"kind\":\"distribution\",\"mail\":\"la-$T@$DOMAIN\"}" >/dev/null; [[ $CODE == 409 ]] && grep -q 'referenced in the access policy' "$TMP/out" && ok "converting a group the policy names -> 409" || fail "convert policy group -> $CODE"
+api alice POST /api/v1/groups/linux-identity-admins/convert "{\"kind\":\"distribution\",\"mail\":\"ia-$T@$DOMAIN\"}" >/dev/null; [[ $CODE == 409 ]] && ok "converting an adctl role group -> 409" || fail "convert role group -> $CODE"
+api alice POST "/api/v1/groups/linux-org-$T/convert" "{\"kind\":\"distribution\",\"mail\":\"org-$T@$DOMAIN\"}" > "$TMP/conv.json"; [[ $CODE == 200 ]] && grep -q 'gidNumber .* removed' "$TMP/conv.json" && ok "security -> distribution list (gidNumber removed)" || fail "convert to DL -> $CODE $(cat "$TMP/out")"
+api alice POST "/api/v1/groups/linux-org-$T/convert" '{"kind":"security"}' > "$TMP/conv2.json"; [[ $CODE == 200 ]] && grep -q 'gidNumber=' "$TMP/conv2.json" && ok "distribution list -> security (new gid allocated)" || fail "convert to security -> $CODE $(cat "$TMP/out")"
+api carol POST "/api/v1/groups/linux-org-$T/convert" '{"kind":"distribution","mail":"v@x.io"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot convert -> 403" || fail "viewer convert -> $CODE"
+# moving objects (single, bulk, into a new OU); identity is unchanged
+uid_before=$(podman exec dc1 adposix --json show "$SMOKE_USER" | jq_ 'd["object"]["uidNumber"]')
+api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\",\"orgu$T\"],\"target\":\"$OU_A_REL\",\"new_ou\":\"Moved\"}" > "$TMP/mv.json"; [[ $CODE == 200 ]] && ok "bulk move of 2 users into a new OU (OU=Moved)" || fail "bulk move -> $CODE $(cat "$TMP/out")"
+MOVED="OU=Moved,$OU_A_REL"
+podman exec dc1 samba-tool user show "$SMOKE_USER" 2>/dev/null | grep -q "^dn: CN=.*,$MOVED," && ok "AD: $SMOKE_USER is now under $MOVED" || fail "moved user DN"
+podman exec dc1 adposix --json show "$SMOKE_USER" > "$TMP/show2.json"
+python3 -c "import json; d=json.load(open('$TMP/show2.json'))['object']; assert d['uidNumber']=='$uid_before'; assert any('CN=$SMOKE_GROUP,' in m for m in d['memberOf'])" && ok "moved user keeps uidNumber and group membership" || fail "identity changed by the move"
+podman exec -i -e KRB5CCNAME=MEMORY:smoke dc1 kinit "$SMOKE_USER@$REALM" < "$TMP/smoke_pw" >/dev/null 2>&1 && ok "moved user still authenticates (kinit)" || fail "kinit after move"
+for _ in $(seq 1 20); do podman exec dc2 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=$SMOKE_USER)" dn 2>/dev/null | grep -q "$MOVED" && break; sleep 2; done
+podman exec client1 sss_cache -E >/dev/null 2>&1; for _ in 1 2 3 4 5 6; do podman exec client1 id "$SMOKE_USER" > "$TMP/id2" 2>&1 && break; sleep 5; done
+grep -q "uid=$uid_before(" "$TMP/id2" && grep -q "($SMOKE_GROUP)" "$TMP/id2" && ok "client1: id of the moved user unchanged (uid, groups)" || fail "client1 id after move: $(cat "$TMP/id2")"
+api alice POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"$SMOKE_GROUP\"],\"target\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 200 ]] && ok "move a group" || fail "move group -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\"],\"target\":\"CN=Builtin\"}" >/dev/null; [[ $CODE == 400 ]] && ok "move into CN=Builtin refused" || fail "move to Builtin -> $CODE"
+api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\"],\"target\":\"\"}" >/dev/null; [[ $CODE == 400 ]] && ok "move to the domain root refused" || fail "move to root -> $CODE"
+api alice POST /api/v1/move '{"kind":"user","names":["krbtgt"],"target":"'"$OU_A_REL"'"}' >/dev/null; [[ $CODE == 409 ]] && ok "built-in account krbtgt cannot be moved (409)" || fail "move krbtgt -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/move '{"kind":"computer","names":["dc1"],"target":"'"$OU_A_REL"'"}' >/dev/null; [[ $CODE == 409 ]] && ok "a domain controller cannot be moved (409)" || fail "move dc1 -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"nosuchuser$T\"],\"target\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 404 ]] && ok "unknown object -> 404" || fail "move unknown -> $CODE"
+api carol POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\"],\"target\":\"CN=Users\"}" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot move -> 403" || fail "viewer move -> $CODE"
+# HTML forms: bulk move back with repeated names, flash on the Users page
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "csrf=$FORM_CSRF" --data-urlencode "kind=user" --data-urlencode "back=/users" --data-urlencode "names=$SMOKE_USER" --data-urlencode "names=orgu$T" --data-urlencode "target=CN=Users" "$BASE/organization/move")
+[[ $code == 303*"/users?ok="* ]] && ok "HTML bulk move form (2 users back to CN=Users) redirects with a flash" || fail "HTML move: $code"
+podman exec dc1 samba-tool user show "orgu$T" 2>/dev/null | grep -q "^dn: CN=orgu$T,CN=Users," && ok "AD: users are back in CN=Users" || fail "HTML move result"
+code=$(curl -sk -b "$TMP/cj-carol" -o /dev/null -w '%{http_code}' --data-urlencode "csrf=$(cat "$TMP/csrf-carol")" --data-urlencode "kind=user" --data-urlencode "names=$SMOKE_USER" --data-urlencode "target=$OU_A_REL" "$BASE/organization/move"); [[ $code == 403 ]] && ok "viewer HTML move -> 403" || fail "viewer HTML move -> $code"
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code}' --data-urlencode "names=$SMOKE_USER" --data-urlencode "target=$OU_A_REL" "$BASE/organization/move"); [[ $code == 403 ]] && ok "HTML move without CSRF -> 403" || fail "HTML move without CSRF -> $code"
+# rename / re-parent an OU; delete only when empty; protected flag
+api alice PATCH "/api/v1/ous?ou=$(q "$MOVED")" '{"name":"Archive","description":"renamed"}' > "$TMP/ren.json"; [[ $CODE == 200 && $(jq_ 'd["rel"]' < "$TMP/ren.json") == "OU=Archive,$OU_A_REL" ]] && ok "rename OU=Moved -> OU=Archive (+description)" || fail "rename -> $CODE $(cat "$TMP/out")"
+api alice PATCH "/api/v1/ous?ou=$(q "OU=Archive,$OU_A_REL")" "{\"parent\":\"$OU_B_REL\"}" > "$TMP/mvou.json"; [[ $CODE == 200 && $(jq_ 'd["rel"]' < "$TMP/mvou.json") == "OU=Archive,$OU_B_REL" ]] && ok "re-parent OU=Archive under OU=Staff" || fail "move OU -> $CODE $(cat "$TMP/out")"
+api alice PATCH "/api/v1/ous?ou=$(q "$OU_A_REL")" "{\"parent\":\"$OU_B_REL\"}" >/dev/null; [[ $CODE == 409 ]] && ok "moving an OU into its own subtree -> 409" || fail "move into itself -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q "$OU_A_REL")" >/dev/null; [[ $CODE == 409 ]] && grep -q 'not empty' "$TMP/out" && ok "delete of a non-empty OU refused (409)" || fail "delete non-empty -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool ou list 2>/dev/null | grep -qx "$OU_A_REL" && ok "AD: the non-empty OU still exists" || fail "non-empty OU vanished"
+podman exec dc1 samba-tool dsacl set --objectdn="OU=Archive,$OU_B_REL,DC=ad,DC=example,DC=com" --sddl='(D;;SDDT;;;WD)' >/dev/null 2>&1
+api alice GET /api/v1/ous | python3 -c "import json,sys; o=[x for x in json.load(sys.stdin)['ous'] if x['rel']=='OU=Archive,$OU_B_REL'][0]; assert o['protected'] and not o['system'], o" && ok "protected-from-accidental-deletion flag detected" || fail "protected flag not detected"
+api alice DELETE "/api/v1/ous?ou=$(q "OU=Archive,$OU_B_REL")" >/dev/null; [[ $CODE == 409 ]] && grep -q 'protected' "$TMP/out" && ok "delete of a protected (empty) OU refused" || fail "delete protected -> $CODE $(cat "$TMP/out")"
+api alice PATCH "/api/v1/ous?ou=$(q "OU=Archive,$OU_B_REL")" '{"name":"Other"}' >/dev/null; [[ $CODE == 409 ]] && ok "rename of a protected OU refused" || fail "rename protected -> $CODE"
+curl -sk -b "$TMP/cj-alice" "$BASE/organization?ou=$(q "OU=Archive,$OU_B_REL")" > "$TMP/orgp.html"
+grep -q 'badge-warn">protected' "$TMP/orgp.html" && grep -q 'Protected from accidental deletion' "$TMP/orgp.html" && ok "HTML: protected badge and explanation" || fail "protected HTML"
+podman exec dc1 samba-tool dsacl delete --objectdn="OU=Archive,$OU_B_REL,DC=ad,DC=example,DC=com" --sddl='(D;;SDDT;;;WD)' >/dev/null 2>&1
+api alice DELETE "/api/v1/ous?ou=$(q "OU=Archive,$OU_B_REL")" >/dev/null; [[ $CODE == 200 ]] && ok "flag cleared: the empty OU is deleted" || fail "delete after clearing the flag -> $CODE $(cat "$TMP/out")"
+# HTML organization page
+curl -sk -b "$TMP/cj-alice" "$BASE/organization?ou=$(q "$OU_A_REL")" > "$TMP/org.html"
+grep -q '<ul class="tree">' "$TMP/org.html" && grep -q '<details open><summary class="tree-row">' "$TMP/org.html" && grep -q "Smoke Org $T" "$TMP/org.html" && grep -q 'aria-current="true"' "$TMP/org.html" && ok "HTML tree: nested <details> (works without JS), selected node marked" || fail "organization tree HTML"
+grep -q 'Group Policy links' "$TMP/org.html" && grep -q 'Group Policy Management' "$TMP/org.html" && grep -q 'href="/help/gpo-links"' "$TMP/org.html" && ok "HTML: GPO links card says GPOs are edited in GPMC, with a help link" || fail "GPO card HTML"
+grep -q 'Only an empty OU can be deleted' "$TMP/org.html" && ok "HTML: Delete OU disabled with the reason while not empty" || fail "delete disabled reason"
+curl -sk -b "$TMP/cj-carol" "$BASE/organization?ou=$(q "$OU_A_REL")" > "$TMP/orgv.html"
+grep -q 'action="/organization' "$TMP/orgv.html" && fail "viewer sees organization forms" || ok "viewer: organization page has no forms"
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "csrf=$FORM_CSRF" --data-urlencode "name=FormOU" --data-urlencode "parent=$OU_A_REL" --data-urlencode "description=via form" --data-urlencode "delegate_linux_join=1" "$BASE/organization/ous")
+[[ $code == 303*"ok="* ]] && ok "HTML New OU form (with the Linux join delegation)" || fail "HTML create OU: $code"
+api alice GET /api/v1/ous | python3 -c "import json,sys; o=[x for x in json.load(sys.stdin)['ous'] if x['rel']=='OU=FormOU,$OU_A_REL'][0]; assert o['join_delegations']==['svc-linux-join'] and o['description']=='via form', o" && ok "form-created OU has description and svc-linux-join delegation" || fail "form OU content"
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "csrf=$FORM_CSRF" --data-urlencode "ou=OU=FormOU,$OU_A_REL" "$BASE/organization/ou/delete"); [[ $code == 303*"ok="* ]] && ok "HTML Delete OU form (empty OU)" || fail "HTML delete OU: $code"
+pickers=0; for pg in users groups servers servers/onboard servers/windows/new teams/new; do curl -sk -b "$TMP/cj-alice" "$BASE/$pg" | grep -q 'name="new_ou"\|name="parent"' || { pickers=1; fail "OU picker missing on /$pg"; }; done; [[ $pickers == 0 ]] && ok "OU picker (select + create new OU inside it) on users, groups, servers, onboard, windows/new, teams/new"
+# per-group computer OU in the inventory
+api alice PUT /api/v1/hosts/groups/production/computer_ou "{\"ou\":\"$OU_A_REL\",\"new_ou\":\"Prod Servers\"}" > "$TMP/gou.json"; [[ $CODE == 200 ]] && grep -q 'join delegation to svc-linux-join set' "$TMP/gou.json" && ok "per-group computer OU set (OU created + delegated)" || fail "group computer OU -> $CODE $(cat "$TMP/out")"
+grep -A3 '^        production:' "$ROOT/ansible/inventories/lab/hosts.yml" | grep -q "ad_computer_ou: OU=Prod Servers,$OU_A_REL" && ok "hosts.yml: production.vars.ad_computer_ou written" || fail "group var not in hosts.yml"
+api alice GET /api/v1/hosts | python3 -c "import json,sys; hs={h['name']:h for h in json.load(sys.stdin)}; assert hs['client1']['vars']['ad_computer_ou']=='OU=Prod Servers,$OU_A_REL'; assert 'ad_computer_ou' not in hs['client3']['vars']" && ok "production hosts inherit the group's computer OU, staging does not" || fail "effective computer OU"
+api alice PATCH "/api/v1/ous?ou=$(q "OU=Prod Servers,$OU_A_REL")" '{"name":"Prod"}' >/dev/null
+grep -q "ad_computer_ou: OU=Prod,$OU_A_REL" "$ROOT/ansible/inventories/lab/hosts.yml" && ok "renaming the OU rewrites ad_computer_ou in hosts.yml" || fail "inventory did not follow the OU rename"
+api alice PUT /api/v1/hosts/groups/production/computer_ou '{}' >/dev/null; [[ $CODE == 200 ]] && ! grep -q 'ad_computer_ou' <(sed -n '/^        production:/,/^        staging:/p' "$ROOT/ansible/inventories/lab/hosts.yml") && ok "per-group computer OU removed again" || fail "remove group computer OU"
+[[ -z $(git -C "$ROOT" status --porcelain -- ansible/inventories/lab/hosts.yml) ]] && ok "hosts.yml changes were committed by adctl (tree clean)" || fail "hosts.yml has uncommitted changes"
+api carol PUT /api/v1/hosts/groups/production/computer_ou '{"ou":"OU=Linux,OU=Computers"}' >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot change the computer OU -> 403" || fail "viewer computer OU -> $CODE"
+api alice DELETE "/api/v1/ous?ou=$(q "OU=Prod,$OU_A_REL")" >/dev/null
+# GPO links: only gPLink changes
+GPO='{6AC1786C-016F-11D2-945F-00C04FB984F9}'
+sysvol_sum() { podman exec dc1 sh -c 'cd /var/lib/samba/sysvol && find . -type f -exec sha256sum {} + | sort | sha256sum'; }
+SV0=$(sysvol_sum)
+api alice POST "/api/v1/ous/gpo-links?ou=$(q "$OU_A_REL")" "{\"gpo\":\"$GPO\",\"enforced\":true}" >/dev/null; [[ $CODE == 200 ]] && ok "link the Default Domain Controllers Policy to $OU_A_REL (enforced)" || fail "link GPO -> $CODE $(cat "$TMP/out")"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb -b "$OU_A_REL,DC=ad,DC=example,DC=com" -s base gPLink 2>/dev/null | sed -n '/^gPLink:/,/^$/p' | tr -d '\n ' | grep -qiF "gPLink:[LDAP://CN=$GPO,CN=Policies,CN=System,DC=ad,DC=example,DC=com;2]" && ok "AD: gPLink = [LDAP://CN=$GPO,…;2]" || fail "gPLink in AD"
+api alice POST "/api/v1/ous/gpo-links?ou=$(q "$OU_A_REL")" "{\"gpo\":\"$GPO\",\"disabled\":true}" >/dev/null
+api alice GET /api/v1/ous | python3 -c "import json,sys; o=[x for x in json.load(sys.stdin)['ous'] if x['rel']=='$OU_A_REL'][0]; l=o['gp_links']; assert len(l)==1 and l[0]['disabled'] and not l[0]['enforced'] and l[0]['name']=='Default Domain Controllers Policy', l" && ok "flags changed in place: link disabled, not enforced, name resolved" || fail "GPO link flags"
+api alice POST "/api/v1/ous/gpo-links?ou=$(q "$OU_A_REL")" '{"gpo":"{00000000-0000-0000-0000-000000000000}"}' >/dev/null; [[ $CODE == 404 ]] && ok "linking an unknown GPO -> 404" || fail "unknown GPO -> $CODE"
+api alice POST "/api/v1/ous/gpo-links?ou=$(q CN=Users)" "{\"gpo\":\"$GPO\"}" >/dev/null; [[ $CODE == 404 || $CODE == 400 || $CODE == 409 ]] && ok "GPO link on a built-in container refused ($CODE)" || fail "GPO on CN=Users -> $CODE"
+api carol POST "/api/v1/ous/gpo-links?ou=$(q "$OU_A_REL")" "{\"gpo\":\"$GPO\"}" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot link a GPO -> 403" || fail "viewer GPO -> $CODE"
+api alice DELETE "/api/v1/ous/gpo-links?ou=$(q "$OU_A_REL")&gpo=$(q "$GPO")" >/dev/null; [[ $CODE == 200 ]] && ok "unlink" || fail "unlink -> $CODE $(cat "$TMP/out")"
+podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb -b "$OU_A_REL,DC=ad,DC=example,DC=com" -s base gPLink 2>/dev/null | grep -qi '^gPLink:' && fail "gPLink still present after unlink" || ok "AD: gPLink attribute removed"
+[[ $(sysvol_sum) == "$SV0" ]] && ok "SYSVOL untouched by link/flag/unlink (checksum of every file identical)" || fail "SYSVOL changed"
+api alice GET /api/v1/ous | python3 -c "import json,sys; d=json.load(sys.stdin); assert [l['name'] for l in d['domain_links']]==['Default Domain Policy']" && ok "domain root link (Default Domain Policy) untouched" || fail "domain links changed"
+# teams
+TS=smk$T
+api alice POST /api/v1/teams '{"name":"x","slug":"Bad Slug"}' >/dev/null; [[ $CODE == 400 ]] && ok "invalid team slug -> 400" || fail "bad slug -> $CODE"
+api alice POST /api/v1/teams "{\"name\":\"Smoke Team $T\",\"slug\":\"$TS\",\"members\":[\"nosuch$T\"]}" >/dev/null; [[ $CODE == 400 ]] && ok "team with an unknown member -> 400 (nothing created)" || fail "team unknown member -> $CODE"
+api carol POST /api/v1/teams "{\"name\":\"Smoke Team $T\",\"slug\":\"$TS\"}" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot create a team -> 403" || fail "viewer team -> $CODE"
+code=$(curl -sk -b "$TMP/cj-form" -o /dev/null -w '%{http_code} %{redirect_url}' --data-urlencode "csrf=$FORM_CSRF" --data-urlencode "name=Smoke Team $T" --data-urlencode "slug=$TS" --data-urlencode "description=smoke" --data-urlencode "create_list=1" --data-urlencode "manager=alice" --data-urlencode "members=$SMOKE_USER" --data-urlencode "members=orgu$T" "$BASE/teams")
+[[ $code == 303*"/teams/$TS?ok="* ]] && ok "team wizard (HTML form): team created, redirect to its page" || fail "team wizard: $code"
+api alice GET "/api/v1/teams/$TS" > "$TMP/team.json"
+python3 -c "import json; t=json.load(open('$TMP/team.json')); assert t['ou']=='OU=Smoke Team $T,OU=Teams' and t['manager']=='alice' and t['description']=='smoke', t; g=t['group']; assert g['name']=='team-$TS' and g['gid']>=200000 and sorted(g['members'])==sorted(['$SMOKE_USER','orgu$T']) and g['ou']==t['ou'], g; l=t['list']; assert l['name']=='dl-$TS' and l['kind']=='distribution' and l['mail']=='$TS@$DOMAIN' and l['members']==['team-$TS'] and l['managed_by']=='alice', l" && ok "team: OU under OU=Teams, team-$TS (POSIX gid, 2 members), dl-$TS <$TS@$DOMAIN> containing the group, manager" || fail "team content: $(cut -c1-400 "$TMP/team.json")"
+api alice GET /api/v1/ous | python3 -c "import json,sys; o={x['rel']:x for x in json.load(sys.stdin)['ous']}; assert o['OU=Smoke Team $T,OU=Teams']['team']=='$TS' and o['OU=Teams']['team'] is None" && ok "tree marks the team OU" || fail "team marker"
+for _ in $(seq 1 20); do podman exec dc2 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=team-$TS)" member 2>/dev/null | grep -q '^member:' && break; sleep 2; done
+podman exec client1 sss_cache -E >/dev/null 2>&1; for _ in 1 2 3 4 5 6; do podman exec client1 id "$SMOKE_USER" 2>/dev/null | grep -q "(team-$TS)" && break; sleep 5; done
+podman exec client1 id "$SMOKE_USER" 2>/dev/null | grep -q "(team-$TS)" && ok "client1: the team group is a Linux group of its member" || fail "client1 id lacks team-$TS: $(podman exec client1 id "$SMOKE_USER" 2>&1)"
+curl -sk -b "$TMP/cj-alice" "$BASE/teams/$TS" > "$TMP/team.html"
+grep -q "href=\"/permissions/team-$TS\"" "$TMP/team.html" && grep -q "$TS@$DOMAIN" "$TMP/team.html" && grep -q 'not named in the access policy yet' "$TMP/team.html" && ok "HTML team page: members, list, link to Group permissions, no-access note" || fail "team page HTML"
+code=$(curl -sk -b "$TMP/cj-alice" -o /dev/null -w '%{http_code}' "$BASE/permissions/team-$TS"); [[ $code == 200 ]] && ok "Group permissions page exists for team-$TS" || fail "permissions/team -> $code"
+curl -sk -b "$TMP/cj-alice" "$BASE/teams" | grep -q "href=\"/teams/$TS\"" && ok "Teams list shows the team" || fail "teams list"
+api alice POST /api/v1/teams "{\"name\":\"Other $T\",\"slug\":\"$TS\"}" >/dev/null; [[ $CODE == 409 ]] && ok "duplicate team slug -> 409" || fail "duplicate team -> $CODE"
+api alice DELETE "/api/v1/teams/$TS" >/dev/null; [[ $CODE == 409 ]] && grep -q 'still has 2 member' "$TMP/out" && ok "removing a team with members refused (409)" || fail "remove team with members -> $CODE $(cat "$TMP/out")"
+api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"orgu$T\"],\"target\":\"OU=Smoke Team $T,OU=Teams\"}" >/dev/null
+api alice DELETE "/api/v1/teams/$TS?remove_members=true" >/dev/null; [[ $CODE == 409 ]] && grep -q 'choose an OU to move them' "$TMP/out" && ok "team OU still holding an account: removal refused, offers to move it out" || fail "remove team with contents -> $CODE $(cat "$TMP/out")"
+api carol DELETE "/api/v1/teams/$TS?remove_members=true" >/dev/null; [[ $CODE == 403 ]] && ok "viewer cannot remove a team -> 403" || fail "viewer remove team -> $CODE"
+api alice DELETE "/api/v1/teams/$TS?remove_members=true&move_contents_to=$(q CN=Users)" > "$TMP/rmteam.json"; [[ $CODE == 200 ]] && ok "team removed after moving the account out and dropping the memberships" || fail "remove team -> $CODE $(cat "$TMP/out")"
+podman exec dc1 samba-tool user show "orgu$T" 2>/dev/null | grep -q "^dn: CN=orgu$T,CN=Users," && podman exec dc1 samba-tool user show "$SMOKE_USER" >/dev/null 2>&1 && ok "accounts survive the team removal (moved back to CN=Users)" || fail "accounts after team removal"
+podman exec dc1 samba-tool group show "team-$TS" >/dev/null 2>&1 && fail "team group still exists" || ok "AD: team group, list and OU are gone"
+api alice GET "/api/v1/teams/$TS" >/dev/null; [[ $CODE == 404 ]] && ok "removed team -> 404" || fail "team after removal -> $CODE"
+# clean up the organization test objects through the API (delete only works on empty OUs)
+api alice POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"$SMOKE_GROUP\"],\"target\":\"CN=Users\"}" >/dev/null
+podman exec dc1 samba-tool group removemembers "$DL" "orgu$T" >/dev/null 2>&1
+api alice DELETE "/api/v1/groups/$DL" >/dev/null; [[ $CODE == 200 ]] && ok "distribution list deleted" || fail "delete DL -> $CODE $(cat "$TMP/out")"
+api alice DELETE "/api/v1/groups/linux-org-$T" >/dev/null; [[ $CODE == 200 ]] && ok "test group deleted" || fail "delete group -> $CODE $(cat "$TMP/out")"
+api alice DELETE /api/v1/groups/linux-login-all >/dev/null; [[ $CODE == 409 ]] && ok "deleting a group the policy names -> 409" || fail "delete policy group -> $CODE"
+podman exec dc1 samba-tool user delete "orgu$T" >/dev/null 2>&1
+for o in "OU=Groups,$OU_A_REL" "$OU_B_REL" "$OU_A_REL" "OU=Teams"; do api alice DELETE "/api/v1/ous?ou=$(q "$o")" >/dev/null; [[ $CODE == 200 ]] || fail "cleanup: delete $o -> $CODE $(cat "$TMP/out")"; done
+api alice GET /api/v1/ous | python3 -c "import json,sys; d=json.load(sys.stdin); assert not [o for o in d['ous'] if 'Smoke' in o['rel'] or o['rel']=='OU=Teams'], [o['rel'] for o in d['ous']]" && ok "organization test OUs removed (tree as before)" || fail "organization cleanup"
+api alice GET '/api/v1/audit?limit=600' | python3 -c "import json,sys; a={e['action'] for e in json.load(sys.stdin)}; need={'ou.create','ou.update','ou.delete','ou.delegate','object.move','list.create','group.convert','group.delete','gpo.link','gpo.unlink','team.create','team.remove','inventory.computer_ou'}; assert need<=a, need-a" && ok "audit has ou.*, object.move, list.create, group.convert/delete, gpo.link/unlink, team.*, inventory.computer_ou" || fail "organization audit entries"
 
 # ---- 5. DCs and backup --------------------------------------------------------
 section "DCs"
@@ -463,6 +660,9 @@ if [[ ${KEEP:-0} != 1 ]]; then
   podman rm -f client4 >/dev/null 2>&1 && ok "client4 container removed" || fail "client4 rm"
   podman exec client2 sh -c 'grep -v adctl@ /root/.ssh/authorized_keys > /root/.ssh/ak.tmp; mv /root/.ssh/ak.tmp /root/.ssh/authorized_keys' >/dev/null 2>&1 || true
   podman exec dc1 samba-tool computer delete client4 >/dev/null 2>&1 && ok "AD computer account CLIENT4 deleted" || ok "no AD computer account CLIENT4 to delete"
+  for o in "OU=$PROD_NAME,OU=Linux,OU=Computers" "OU=$PROD_NAME,OU=$SRV_NAME" "OU=$SRV_NAME"; do
+    api alice DELETE "/api/v1/ous?ou=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$o")" >/dev/null; [[ $CODE == 200 ]] && ok "computer OU $o deleted (empty)" || fail "delete $o -> $CODE $(cat "$TMP/out")"
+  done
   podman exec dc1 samba-tool dns delete localhost $DOMAIN client4 A $CLIENT4_IP -P >/dev/null 2>&1 || true
   podman exec dc1 samba-tool computer delete "$WIN" >/dev/null 2>&1 || true
   podman exec dc1 samba-tool user delete "$SMOKE_USER" >/dev/null 2>&1 && ok "smoke user deleted" || fail "user delete"

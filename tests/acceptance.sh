@@ -405,6 +405,41 @@ t_login_messages() {
   (( ok )) && pass "configured text shown on Rocky 9 and Debian 13; absent for erin; dave re-enabled" || fail
 }
 
+t_ou_move() {
+  begin B12 "Moving a computer account and a user to another OU keeps the Linux client working"
+  local ok=1 r base=DC=ad,DC=example,DC=com ou=OU=AcceptMove uid0 uid1
+  uid0=$(podman exec client2 id -u dave)
+  dc_exec samba-tool ou create "$ou" >/dev/null 2>&1 || true
+  r=$(dc_exec samba-tool computer move client2 "$ou" 2>&1); ev "computer move: $r"
+  r=$(dc_exec samba-tool user move dave "$ou" 2>&1); ev "user move: $r"
+  r=$(dc_exec samba-tool computer show client2 2>/dev/null | head -1); ev "$r"
+  [[ $r == "dn: CN=client2,$ou,$base" || $r == "dn: CN=CLIENT2,$ou,$base" ]] || ok=0
+  r=$(dc_exec samba-tool user show dave 2>/dev/null | head -1); ev "$r"
+  [[ $r == "dn: CN=dave,$ou,$base" ]] || ok=0
+  # the other DC must have the new DNs before the client is asked
+  for _ in $(seq 1 30); do
+    podman exec dc2 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=dave)" dn 2>/dev/null | grep -q "$ou" && break; sleep 2
+  done
+  podman exec client2 sss_cache -E >/dev/null 2>&1
+  r=$(podman exec client2 adcli testjoin --domain=$DOMAIN 2>&1); ev "client2 adcli testjoin: $r"
+  [[ $r == *"validated join to domain"* ]] || ok=0   # Debian adcli prints "Sucessfully"
+  r=$(podman exec -e KRB5CCNAME=/tmp/b12cc client2 sh -c 'kinit -k "$(hostname -s | tr a-z A-Z)\$@AD.EXAMPLE.COM" && klist | grep -m1 "Default principal"; kdestroy' 2>&1)
+  ev "client2 machine keytab: $r"; [[ $r == *'CLIENT2$@AD.EXAMPLE.COM'* ]] || ok=0
+  for _ in 1 2 3 4 5 6; do uid1=$(podman exec client2 id -u dave 2>/dev/null) && break; sleep 5; done
+  ev "client2: id dave -> $(podman exec client2 id dave 2>&1) (uid before the move: $uid0)"
+  [[ -n $uid0 && $uid1 == "$uid0" ]] || ok=0
+  r=$(ssh_as client1 dave client2 'echo LOGIN-OK $(id -un) $(hostname -s)'); ev "ssh dave -> client2 after the move: $(echo "$r" | tail -1)"
+  [[ $r == *"LOGIN-OK dave client2"* ]] || ok=0
+  # back where they were; the OU is deleted only when empty
+  dc_exec samba-tool computer move client2 "OU=Linux,OU=Computers" >/dev/null 2>&1 || ok=0
+  dc_exec samba-tool user move dave "CN=Users" >/dev/null 2>&1 || ok=0
+  r=$(dc_exec samba-tool ou delete "$ou" 2>&1); ev "cleanup: $r"; [[ $r == *"Deleted ou"* ]] || ok=0
+  podman exec client2 sss_cache -E >/dev/null 2>&1
+  r=$(podman exec client2 adcli testjoin --domain=$DOMAIN 2>&1); ev "client2 adcli testjoin after moving back: $r"
+  [[ $r == *"validated join to domain"* ]] || ok=0   # Debian adcli prints "Sucessfully"
+  (( ok )) && pass "DN changes do not affect the join, the keytab, POSIX IDs or SSH login" || fail
+}
+
 t_windows() {
   begin W01 "Windows domain join, RSAT administration, GPO"
   ev "No Windows host is available in this lab. Procedure and evidence checklist: docs/windows-administration.md"
@@ -564,7 +599,7 @@ report "Scope: ${1:-all}"
 
 PHASE=${1:-all}; shift || true
 A=(t_image_pinned t_privileges t_dns_srv t_password_hygiene t_linux_join t_dyndns t_no_reprovision t_container_recreate t_state_dir_selfheal t_windows)
-B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages)
+B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages t_ou_move)
 C=(t_replication t_sysvol t_dc_failover t_backup_restore t_sysvol_access)
 case $PHASE in
   phaseA) T=("${A[@]}") ;; phaseB) T=("${B[@]}") ;; phaseC) T=("${C[@]}") ;;

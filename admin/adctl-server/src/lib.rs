@@ -17,9 +17,12 @@ pub mod jobs;
 pub mod media;
 pub mod onboard;
 pub mod ops;
+pub mod org;
 pub mod ssh;
 pub mod state;
+pub mod teams;
 pub mod web;
+pub mod web_org;
 pub mod windows;
 
 use std::net::SocketAddr;

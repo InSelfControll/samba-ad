@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "partials/ou_picker.html" as ou %}
 {% block title %}Users{% endblock %}
 {% block crumbs %}<li aria-current="page">Users</li>{% endblock %}
 {% block heading %}Users <span class="count">{{ users.len() }}</span>{% endblock %}
@@ -15,16 +16,18 @@
 
 <div class="table-wrap stackable">
 <table class="data stackable">
-  <thead><tr><th scope="col">User</th><th scope="col" class="num">UID</th><th scope="col" class="num">GID</th><th scope="col">Home</th><th scope="col">Shell</th><th scope="col">State</th><th scope="col">Groups</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+  <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">User</th><th scope="col" class="num">UID</th><th scope="col" class="num">GID</th><th scope="col">Home</th><th scope="col">Shell</th><th scope="col">State</th><th scope="col">OU</th><th scope="col">Groups</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for u in users %}
   <tr id="user-{{ u.name }}"{% if !u.enabled %} class="is-disabled"{% endif %}>
+    {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ u.name }}" form="move-users"><span class="visually-hidden">Select {{ u.name }}</span></label></td>{% endif %}
     <td class="row-title" data-label="User"><strong>{{ u.name }}</strong>{% if !u.display_name.is_empty() %}<span class="sub">{{ u.display_name }}</span>{% endif %}</td>
     <td class="num" data-label="UID">{{ u.uid }}</td>
     <td class="num" data-label="GID">{{ u.gid }}</td>
     <td data-label="Home"><code>{{ u.home }}</code></td>
     <td data-label="Shell"><code>{{ u.shell }}</code></td>
     <td data-label="State">{% if u.enabled %}<span class="badge badge-ok">enabled</span>{% else %}<span class="badge badge-warn">disabled</span>{% endif %}</td>
+    <td data-label="OU"><a class="cell-link" href="/organization?ou={{ u.ou|urlencode }}#ou"><code>{{ u.ou }}</code></a></td>
     <td data-label="Groups" class="cell-wide"><div class="tags">{% for g in u.groups %}<span class="tag">{{ g }}</span>{% endfor %}{% if u.groups.is_empty() %}<span class="muted">—</span>{% endif %}</div></td>
     {% if page.can_write %}
     <td class="actions">
@@ -50,10 +53,23 @@
     {% endif %}
   </tr>
   {% endfor %}
-  {% if users.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}8{% else %}7{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><strong>No POSIX users yet</strong>Create one with <em>New user</em>; adposix allocates the UID.</td></tr>{% endif %}
+  {% if users.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}10{% else %}8{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><strong>No POSIX users yet</strong>Create one with <em>New user</em>; adposix allocates the UID.</td></tr>{% endif %}
   </tbody>
 </table>
 </div>
+
+{% if page.can_write && !users.is_empty() %}
+<details class="disclosure" id="move-users-box">
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected users to another OU<svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <div class="body">
+  <form method="post" action="/organization/move" id="move-users" class="form-grid" data-confirm="Move the selected users? Only the place in the directory changes: user name, password, UID, groups and logins stay the same." data-confirm-action="Move">
+    <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="user"><input type="hidden" name="back" value="/users">
+    {% call ou::picker(move_picker, "mu-target", "target", "Move to", "Tick the users in the table first (one or many).") %}{% endcall %}
+    <div class="form-actions"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected</button></div>
+  </form>
+  </div>
+</details>
+{% endif %}
 
 {% if page.can_write %}
 <details class="disclosure" id="new-user">
@@ -82,6 +98,7 @@
     </div>
     <div class="field"><label for="nu-home">Home directory</label><input id="nu-home" name="home" placeholder="/home/&lt;user&gt;" aria-describedby="nu-home-help"><span class="help" id="nu-home-help">Leave empty for the default.</span></div>
     <div class="field"><label for="nu-shell">Login shell</label><input id="nu-shell" name="shell" placeholder="/bin/bash"></div>
+    {% call ou::picker(ou_picker, "nu-ou", "ou", "Organizational unit", "Where the account is created. It can be moved later.") %}{% endcall %}
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Create user</button>
       <span class="muted small">The UID is allocated by <code>adposix</code> on the PDC emulator.</span>

@@ -26,14 +26,18 @@ function pw(user) { return fs.readFileSync(path.join(ROOT, "tests/lab/state/user
 
 const ADMIN_PAGES = [
   ["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["policy", "/policy"],
+  ["teams", "/teams"], ["team-new", "/teams/new"], ["team", "__first_team__"],
+  ["organization", "/organization"], ["organization-ou", "/organization?ou=" + encodeURIComponent("OU=Linux,OU=Computers")],
+  ["organization-users", "/organization?ou=" + encodeURIComponent("CN=Users")], ["organization-root", "/organization?ou=@root"],
   ["permissions", "/permissions"], ["permission", "/permissions/linux-app-writers"],
   ["servers", "/servers"], ["onboard", "/servers/onboard"], ["windows-new", "/servers/windows/new"], ["windows", "__first_windows__"],
   ["dcs", "/dcs"], ["backups", "/dcs/backups"], ["jobs", "/jobs"],
   ["job", "__latest_job__"], ["audit", "/audit"], ["help", "/help"], ["help-howto", "/help/how-to"], ["help-windows", "/help/windows"], ["help-backups", "/help/backups"],
+  ["help-organization", "/help/organization"], ["help-teams", "/help/teams"], ["help-lists", "/help/distribution-lists"], ["help-gpo", "/help/gpo-links"],
   ["notfound", "/no/such/page"],
 ];
-const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["backups", "/dcs/backups"], ["help", "/help/concepts"]];
-const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers", "permissions", "permission", "help", "help-howto", "windows-new", "windows", "backups"]);
+const VIEWER_PAGES = [["dashboard", "/"], ["users", "/users"], ["groups", "/groups"], ["teams", "/teams"], ["organization-ou", "/organization?ou=" + encodeURIComponent("OU=Linux,OU=Computers")], ["policy", "/policy"], ["permissions", "/permissions"], ["permission", "/permissions/linux-admins-production"], ["servers", "/servers"], ["backups", "/dcs/backups"], ["help", "/help/concepts"]];
+const FINAL_PAGES = new Set(["dashboard", "users", "onboard", "policy", "job", "login", "servers", "permissions", "permission", "help", "help-howto", "windows-new", "windows", "backups", "groups", "teams", "team", "team-new", "organization", "organization-ou", "organization-users"]);
 
 const VIEWPORTS = [
   ["desktop", { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }],
@@ -91,6 +95,12 @@ async function sweep(browser, user, pages) {
           if (!w.machines.length) { continue; }
           url = "/servers/windows/" + w.machines[0].name;
         }
+        if (url === "__first_team__") {
+          const r = await page.request.get(BASE + "/api/v1/teams");
+          const t = await r.json();
+          if (!t.teams.length) { continue; }
+          url = "/teams/" + t.teams[0].slug;
+        }
         if (url === "__latest_job__") {
           if (!latestJob) {
             const r = await page.request.get(BASE + "/api/v1/jobs");
@@ -112,6 +122,30 @@ async function sweep(browser, user, pages) {
           await page.click("a[href='#new-user']");
           await page.waitForTimeout(200);
           await page.screenshot({ path: path.join(OUT, `${user}-newuser-${device}-${theme}.png`), fullPage: true });
+          shots++;
+        }
+        if (name === "organization-ou" && user === "alice") {
+          // the tree is collapsible without JS (<details>); collapse and re-open one branch
+          const sum = page.locator(".tree details > summary").first();
+          if (await sum.count()) {
+            await sum.locator(".chev").click();
+            const open = await page.locator(".tree details").first().evaluate((d) => d.open);
+            if (open) { problems.push(`${user}/${name}/${device}/${theme}: tree branch did not collapse`); }
+            await page.screenshot({ path: path.join(OUT, `${user}-organization-collapsed-${device}-${theme}.png`), fullPage: true });
+            shots++;
+            await sum.locator(".chev").click();
+          }
+          // the New OU disclosure opens from the page-header action
+          await page.click("a[href='#new-ou']");
+          await page.waitForTimeout(200);
+          await page.fill("#no-name", "ProdApps");
+          await page.screenshot({ path: path.join(OUT, `${user}-organization-newou-${device}-${theme}.png`), fullPage: true });
+          shots++;
+        }
+        if (name === "groups" && user === "alice" && device === "phone") {
+          await page.click("a[href='#new-group']");
+          await page.waitForTimeout(200);
+          await page.screenshot({ path: path.join(OUT, `${user}-newgroup-${device}-${theme}.png`), fullPage: true });
           shots++;
         }
         if (name === "permissions" && user === "alice" && device === "desktop") {

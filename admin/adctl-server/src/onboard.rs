@@ -129,6 +129,12 @@ pub async fn start(
         SshAuth::Key => None,
     };
     let (host_keys, fingerprints) = state.ssh.scan_host_keys(&t).await?;
+    // the OU for the computer account: created (with the join delegation)
+    // now, so a typo shows up before anything happens on the machine
+    let (ou, ou_notes) =
+        crate::org::linux_computer_ou(state, user, req.ou.as_deref(), req.new_ou.as_deref())
+            .await?
+            .unwrap_or_default();
     let id = crate::auth::random_hex(8);
     let view = Onboarding {
         id: id.clone(),
@@ -141,6 +147,7 @@ pub async fn start(
         user: req.user.clone(),
         auth: req.auth,
         groups: req.groups.clone(),
+        ou: ou.clone(),
         fingerprints,
         host_key_pinned: false,
         os: None,
@@ -148,10 +155,13 @@ pub async fn start(
         python3: None,
         uses_sudo: false,
         preflight: Vec::new(),
-        log: vec![format!(
+        log: std::iter::once(format!(
             "scanned SSH host key of {}:{}",
             req.address, req.port
-        )],
+        ))
+        .chain(ou_notes)
+        .chain((!ou.is_empty()).then(|| format!("computer account will be created in {ou}")))
+        .collect(),
         error: None,
         job: None,
     };
@@ -466,6 +476,12 @@ pub async fn join(
     if uses_sudo {
         vars.push(("ansible_become".into(), "true".into()));
     }
+    if !view.ou.is_empty() {
+        vars.push((
+            adctl_core::inventory::COMPUTER_OU_VAR.into(),
+            view.ou.clone(),
+        ));
+    }
     {
         let _g = state.files_lock.lock().await;
         let mut first = true;
@@ -473,7 +489,7 @@ pub async fn join(
             let res = if first {
                 files::add_host_with_vars(state, g, &view.name, &vars)
             } else {
-                files::add_host(state, g, &view.name)
+                files::add_host(state, g, &view.name, None)
             };
             first = false;
             match res {

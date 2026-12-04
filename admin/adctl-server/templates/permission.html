@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}{{ g.name }} · Group permissions{% endblock %}
 {% block crumbs %}<li><a href="/permissions">Group permissions</a></li><li aria-current="page">{{ g.name }}</li>{% endblock %}
-{% block heading %}{{ g.name }}{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if let Some(r) = g.role %} <span class="badge badge-info">adctl {{ r.as_str() }}</span>{% endif %}{% if g.sudo_level == SudoLevel::Full %} <span class="badge badge-danger">full sudo</span>{% else if g.sudo_level == SudoLevel::Limited %} <span class="badge badge-warn">limited sudo</span>{% endif %}{% endblock %}
-{% block lede %}<p class="lede">{% if let Some(gid) = g.gid %}POSIX group, gid <code>{{ gid }}</code>{% else %}Referenced by the policy; no POSIX group with this name exists in AD{% endif %}{% if !g.description.is_empty() %} · {{ g.description }}{% endif %}. Everything below is read-only; edit membership on <a href="/groups">Groups</a>, rules on <a href="/policy">Policy</a>.</p>{% endblock %}
+{% block heading %}{{ g.name }}{% if !g.in_ad %} <span class="badge badge-warn">missing in AD</span>{% endif %}{% if g.distribution_list %} <span class="badge badge-danger">distribution list</span>{% endif %}{% if let Some(r) = g.role %} <span class="badge badge-info">adctl {{ r.as_str() }}</span>{% endif %}{% if g.sudo_level == SudoLevel::Full %} <span class="badge badge-danger">full sudo</span>{% else if g.sudo_level == SudoLevel::Limited %} <span class="badge badge-warn">limited sudo</span>{% endif %}{% endblock %}
+{% block lede %}<p class="lede">{% if g.distribution_list %}Distribution list (no gid){% else if let Some(gid) = g.gid %}POSIX group, gid <code>{{ gid }}</code>{% else %}Referenced by the policy; no POSIX group with this name exists in AD{% endif %}{% if !g.description.is_empty() %} · {{ g.description }}{% endif %}. Everything below is read-only; edit membership on <a href="/groups">Groups</a>, rules on <a href="/policy">Policy</a>.</p>{% endblock %}
 {% block help %}<a class="btn btn-ghost btn-icon help-link" href="/help/concepts#permissions-by-group" aria-label="Help: permissions by group" title="Help: permissions by group"><svg class="icon" aria-hidden="true"><use href="#i-help"></use></svg></a>{% endblock %}
 {% block actions %}<a class="btn" href="/permissions"><svg class="icon" aria-hidden="true"><use href="#i-perm"></use></svg>All groups</a>{% endblock %}
 {% block content %}
-{% for n in g.notes %}<div class="alert {% if n.contains("no POSIX group") %}alert-warn{% else %}alert-info{% endif %}" role="status"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="alert-body">{{ n }}</div></div>{% endfor %}
+{% for n in g.notes %}<div class="alert {% if n.contains("this is an error") %}alert-danger{% else if n.contains("no POSIX group") %}alert-warn{% else %}alert-info{% endif %}" role="status"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><div class="alert-body">{{ n }}</div></div>{% endfor %}
 
 <div class="grid-2">
 <section class="card" aria-labelledby="h-members">
