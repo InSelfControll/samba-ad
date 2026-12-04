@@ -10,3 +10,4 @@ admin/state/
 tests/vm-pilot/images/
 tests/vm-pilot/tmp/
 tests/vm-pilot/shots/*.ppm
+tests/vm-pilot/secrets/

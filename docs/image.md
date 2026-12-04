@@ -22,7 +22,7 @@ longer in the archive, so a build never silently picks up a different version.
 ## Publishing and referencing
 
 1. Build, push to your registry, record the pushed digest:
-   `podman push localhost/samba-ad-dc:4.22.11-deb13u1-r1 registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r1 --digestfile /tmp/digest`
+   `podman push localhost/samba-ad-dc:4.22.11-deb13u1-r2 registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r2 --digestfile /tmp/digest`
 2. Optionally sign: `cosign sign registry.example.com/infra/samba-ad-dc@$(cat /tmp/digest)`.
 3. Reference **by digest** everywhere: `dc_image` in Ansible (the role asserts
    `@sha256:`) and `images[].digest` in the Kubernetes overlays.

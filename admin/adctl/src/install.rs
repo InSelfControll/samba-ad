@@ -56,7 +56,7 @@ pub fn run(a: &Answers, secrets: &Secrets, opts: &Options) -> Result<()> {
             );
         }
     }
-    files(a, &vars)?;
+    let changed_units = files(a, &vars)?;
 
     ui::step(if opts.join {
         "Join the domain (one-shot container)"
@@ -72,7 +72,9 @@ pub fn run(a: &Answers, secrets: &Secrets, opts: &Options) -> Result<()> {
     }
 
     ui::step("Start samba-dc.service and wait for readiness");
-    start_dc(a, opts.health_timeout)?;
+    // Re-run/upgrade path: an existing DC whose unit changed (new image
+    // digest, options) is restarted so the change actually applies.
+    start_dc(a, opts.health_timeout, changed_units && existing.is_some())?;
 
     if !opts.join {
         ui::step("Seed identities (ID range, groups, join account, first admin)");
@@ -216,13 +218,48 @@ fn image_exists(reference: &str) -> Result<bool> {
     Ok(cmd::run(&["podman", "image", "exists", reference], None)?.success())
 }
 
-/// Same files, same places, same modes as the samba_dc_podman role.
-fn files(a: &Answers, vars: &DcVars) -> Result<()> {
-    for d in ["state", "etc", "backup"] {
-        fsutil::ensure_dir(&a.data_root.join(d), 0o700)?;
+/// The persistent DC directories, same modes as the samba_dc_podman role.
+/// `state/` (= /var/lib/samba in the container) must be
+/// [`layout::STATE_DIR_MODE`]: SYSVOL is read as the requesting user. Returns
+/// whether the state directory was created or its mode repaired, so a 0700
+/// directory left by an earlier installer is reported as a change on re-run.
+pub fn data_dirs(data_root: &Path) -> Result<bool> {
+    fsutil::ensure_dir(data_root, layout::RESTRICTED_DIR_MODE)?;
+    for d in ["etc", "backup"] {
+        fsutil::ensure_dir(&data_root.join(d), layout::RESTRICTED_DIR_MODE)?;
     }
-    fsutil::ensure_dir(&a.data_root, 0o700)?;
-    fsutil::ensure_dir(Path::new(layout::SAMBA_ETC), 0o700)?;
+    let state = data_root.join("state");
+    let before = if state.is_dir() {
+        Some(fsutil::dir_mode(&state)?)
+    } else {
+        None
+    };
+    let changed = fsutil::ensure_dir_changed(&state, layout::STATE_DIR_MODE)?;
+    match (changed, before) {
+        (true, Some(old)) => ui::changed(&format!(
+            "{} mode {old:04o} -> {:04o} (SYSVOL is read as the requesting user; 0700 denied every non-root principal and broke Group Policy)",
+            state.display(),
+            layout::STATE_DIR_MODE
+        )),
+        (true, None) => ui::changed(&format!(
+            "{} created (mode {:04o})",
+            state.display(),
+            layout::STATE_DIR_MODE
+        )),
+        (false, _) => ui::ok(&format!(
+            "{} mode {:04o}",
+            state.display(),
+            layout::STATE_DIR_MODE
+        )),
+    }
+    Ok(changed)
+}
+
+/// Same files, same places, same modes as the samba_dc_podman role. Returns
+/// whether a systemd unit changed (the running DC then needs a restart).
+fn files(a: &Answers, vars: &DcVars) -> Result<bool> {
+    data_dirs(&a.data_root)?;
+    fsutil::ensure_dir(Path::new(layout::SAMBA_ETC), layout::RESTRICTED_DIR_MODE)?;
     fsutil::ensure_dir(Path::new(layout::QUADLET_DIR), 0o755)?;
     let mut changed_units = false;
     for (name, text) in render::render_all(vars)? {
@@ -256,7 +293,7 @@ fn files(a: &Answers, vars: &DcVars) -> Result<()> {
         cmd::check(&["systemctl", "daemon-reload"], None)?;
         ui::changed("systemctl daemon-reload");
         if cmd::unit_active("samba-dc.service") {
-            ui::warn("samba-dc.service is running with the previous unit; `systemctl restart samba-dc` applies the change");
+            ui::info("samba-dc.service is running with the previous unit (image/options); it is restarted in the start step");
         }
     }
     // Quadlet must have produced the units
@@ -275,7 +312,7 @@ fn files(a: &Answers, vars: &DcVars) -> Result<()> {
             out.message()
         );
     }
-    Ok(())
+    Ok(changed_units)
 }
 
 /// The explicit one-shot creation through the installed wrapper (it creates
@@ -313,9 +350,15 @@ fn provision(a: &Answers, secrets: &Secrets, mode: &str) -> Result<()> {
     Ok(())
 }
 
-fn start_dc(a: &Answers, timeout: Duration) -> Result<()> {
+fn start_dc(a: &Answers, timeout: Duration, restart: bool) -> Result<()> {
     if cmd::unit_active("samba-dc.service") {
-        ui::ok("samba-dc.service active");
+        if restart {
+            cmd::check(&["systemctl", "restart", "samba-dc.service"], None)
+                .map_err(|e| anyhow!("{e}\n{}", journal("samba-dc.service")))?;
+            ui::changed("samba-dc.service restarted (unit changed: new image/options now apply)");
+        } else {
+            ui::ok("samba-dc.service active");
+        }
     } else {
         // Quadlet-generated units cannot be `enable`d; their [Install] section
         // makes them start at boot. `start` is all that is needed.
@@ -445,6 +488,47 @@ fn indent(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    /// Regression: the state dir (/var/lib/samba in the container) was created
+    /// 0700, which denied SYSVOL to every non-root principal (Group Policy
+    /// event 1058 on the pilot). It must be 0755; the rest stays 0700.
+    #[test]
+    fn data_dirs_create_state_0755_and_rest_0700() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("srv/samba-dc");
+        assert!(data_dirs(&root).unwrap(), "first run creates the state dir");
+        assert_eq!(mode(&root.join("state")), 0o755);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join("etc")), 0o700);
+        assert_eq!(mode(&root.join("backup")), 0o700);
+        assert!(!data_dirs(&root).unwrap(), "re-run: nothing to change");
+    }
+
+    /// Regression: a re-run repairs a 0700 state dir left by the old
+    /// installer/role and reports it as a change.
+    #[test]
+    fn data_dirs_repair_0700_state_dir_on_rerun() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("data");
+        let state = root.join("state");
+        std::fs::create_dir_all(state.join("private")).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            state.join("private"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        assert!(data_dirs(&root).unwrap(), "0700 -> 0755 is a change");
+        assert_eq!(mode(&state), 0o755);
+        // private/ is Samba's own (0700, enforced by Samba); never touched
+        assert_eq!(mode(&state.join("private")), 0o700);
+        assert!(!data_dirs(&root).unwrap());
+    }
 
     #[test]
     fn existing_domain_detection() {

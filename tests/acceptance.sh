@@ -11,6 +11,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 STATE=$HERE/lab/state
+VOL=${LAB_VOL:-/var/lib/adlab/lab}   # lab.sh: <VOL>/<dc>/state is /var/lib/samba
 RESULTS=$HERE/results
 mkdir -p "$RESULTS"
 REPORT=$RESULTS/$(date -u +%Y%m%dT%H%M%SZ)-${1:-all}.md
@@ -191,6 +192,27 @@ t_no_reprovision() {
   ev "existing domain, provision -> rc=$rc2: $out2"
   rm -rf "${d:?}"
   [[ $rc == 64 && $rc2 == 66 ]] && pass || fail
+}
+
+# Regression for the pilot bug: the state dir (/var/lib/samba) was created 0700
+# by the role/installer. Samba reads SYSVOL as the requesting user's uid, so
+# every non-root principal got NT_STATUS_ACCESS_DENIED and Group Policy broke.
+t_state_dir_selfheal() {
+  begin A09 "Entrypoint repairs a 0700 state directory on start (SYSVOL must be traversable)"
+  local ok=1 s=$VOL/dc1/state
+  ev "host state dir before: $(stat -c %a "$s") (private: $(stat -c %a "$s/private"))"
+  podman stop -t 20 dc1 >/dev/null
+  chmod 0700 "$s"
+  ev "chmod 0700 applied while stopped: $(stat -c %a "$s"); starting dc1"
+  podman start dc1 >/dev/null
+  podman exec dc1 sh -c 'for i in $(seq 1 40); do dc-health >/dev/null 2>&1 && exit 0; sleep 3; done; exit 1' || ok=0
+  local after priv; after=$(stat -c %a "$s"); priv=$(stat -c %a "$s/private")
+  ev "host state dir after start: $after (private: $priv)"
+  [[ $after == 755 && $priv == 700 ]] || ok=0
+  local w; w=$(podman logs --tail 200 dc1 2>&1 | grep -m1 'WARNING: /var/lib/samba was mode 700')
+  ev "entrypoint log: ${w:-NO WARNING LOGGED}"
+  [[ -n $w ]] || ok=0
+  (( ok )) && pass || fail
 }
 
 # ---- Phase B -----------------------------------------------------------------
@@ -479,6 +501,61 @@ t_backup_restore() {
   (( rc == 0 )) && pass || fail
 }
 
+# Default Domain Policy: every Windows member reads its gpt.ini on each gpupdate.
+DFLT_GPO='{31B2F340-016D-11D2-945F-00C04FB984F9}'
+# sysvol_read ORIGIN TARGET — with the ticket in KRB5CCNAME=/tmp/c05cc inside
+# ORIGIN, list <domain>/Policies on //TARGET/sysvol and fetch the Default Domain
+# Policy's GPT.INI (what Group Policy does). stdout+stderr; rc = smbclient's.
+sysvol_read() {
+  # a TCP-level failure (e.g. NT_STATUS_IO_TIMEOUT right after C03/C04 restarted
+  # a DC) is retried; an SMB-level ACCESS_DENIED is the bug and is never retried
+  local out rc
+  for _ in 1 2 3 4; do
+    out=$(podman exec -e KRB5CCNAME=/tmp/c05cc -e TARGET="$2.$DOMAIN" -e POL="$DOMAIN/Policies" -e GPO="$DFLT_GPO" "$1" sh -c \
+      'smbclient --use-kerberos=required "//$TARGET/sysvol" -D "$POL" -c "ls; get $GPO/GPT.INI /tmp/c05.gpt.ini"; rc=$?; rm -f /tmp/c05.gpt.ini; exit $rc' 2>&1); rc=$?
+    [[ $rc != 0 && $out == *"do_connect: Connection to"* ]] || break
+    sleep 5
+  done
+  printf '%s\n' "$out"; return $rc
+}
+sysvol_summary() { grep -E "$DFLT_GPO|getting file|NT_STATUS|failed" <<<"$1" | head -3 | tr -s ' \n' ' '; }
+
+# Regression for the pilot bug (W01): only uid-0 Administrator could read SYSVOL;
+# ordinary users and computer accounts got NT_STATUS_ACCESS_DENIED (gpt.ini,
+# event 1058). Checked for a plain domain user AND a joined machine account,
+# against BOTH DCs, plus the two misconfigurations behind it.
+t_sysvol_access() {
+  begin C05 "SYSVOL readable by an ordinary user and a computer account on both DCs (Group Policy)"
+  local ok=1 r rc
+  for d in dc1 dc2; do
+    r=$(DC=$d dc_exec grep -ci 'ignore system acls' /etc/samba/smb.conf)
+    ev "$d smb.conf 'acl_xattr:ignore system acls' occurrences: $r (breaks ntacl sysvolreset POSIX ACLs)"
+    [[ $r == 0 ]] || ok=0
+    r=$(stat -c %a "$VOL/$d/state"); ev "$d host state dir mode: $r"
+    [[ $r == 755 ]] || ok=0
+  done
+  # ordinary domain user bob: ticket from the password on stdin, SMB from the OTHER DC's smbclient
+  for pair in "dc2 dc1" "dc1 dc2"; do
+    set -- $pair
+    podman exec -i -e KRB5CCNAME=/tmp/c05cc "$1" kinit bob@AD.EXAMPLE.COM < "$STATE/user_bob" >/dev/null 2>&1 || ok=0
+    r=$(sysvol_read "$1" "$2"); rc=$?
+    ev "user bob -> //$2/sysvol (smbclient on $1): rc=$rc $(sysvol_summary "$r")"
+    [[ $rc == 0 && $r == *"getting file"* && $r == *"$DFLT_GPO"* ]] || ok=0
+    podman exec -e KRB5CCNAME=/tmp/c05cc "$1" kdestroy >/dev/null 2>&1
+  done
+  # domain-joined computer account: client1's machine keytab (kinit -k), SMB to each DC
+  for d in dc1 dc2; do
+    r=$(podman exec -e KRB5CCNAME=/tmp/c05cc client1 sh -c 'kinit -k "$(hostname -s | tr a-z A-Z)\$@AD.EXAMPLE.COM" && klist | grep -m1 "Default principal"' 2>&1)
+    ev "client1 machine ticket: $r"
+    [[ $r == *'Default principal: CLIENT1$@AD.EXAMPLE.COM'* ]] || ok=0
+    r=$(sysvol_read client1 "$d"); rc=$?
+    ev "computer CLIENT1\$ -> //$d/sysvol: rc=$rc $(sysvol_summary "$r")"
+    [[ $rc == 0 && $r == *"getting file"* && $r == *"$DFLT_GPO"* ]] || ok=0
+    podman exec -e KRB5CCNAME=/tmp/c05cc client1 kdestroy >/dev/null 2>&1
+  done
+  (( ok )) && pass || fail
+}
+
 # ---- runner --------------------------------------------------------------------
 report "# Acceptance test run $(date -u +%FT%TZ)"
 report ""
@@ -486,9 +563,9 @@ report "Host: $(hostname) / $(uname -r) / podman $(podman --version | awk '{prin
 report "Scope: ${1:-all}"
 
 PHASE=${1:-all}; shift || true
-A=(t_image_pinned t_privileges t_dns_srv t_password_hygiene t_linux_join t_dyndns t_no_reprovision t_container_recreate t_windows)
+A=(t_image_pinned t_privileges t_dns_srv t_password_hygiene t_linux_join t_dyndns t_no_reprovision t_container_recreate t_state_dir_selfheal t_windows)
 B=(t_same_ids t_ssh_access t_home_dirs t_sudo t_directory_acl t_revocation t_disabled_online t_disabled_offline t_audit t_idempotent t_login_messages)
-C=(t_replication t_sysvol t_dc_failover t_backup_restore)
+C=(t_replication t_sysvol t_dc_failover t_backup_restore t_sysvol_access)
 case $PHASE in
   phaseA) T=("${A[@]}") ;; phaseB) T=("${B[@]}") ;; phaseC) T=("${C[@]}") ;;
   all) T=("${A[@]}" "${B[@]}" "${C[@]}") ;;

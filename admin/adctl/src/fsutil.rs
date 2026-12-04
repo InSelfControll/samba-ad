@@ -7,16 +7,44 @@ use anyhow::{Context, Result};
 
 /// Create `dir` (and parents) with `mode` if missing; fix the mode if present.
 pub fn ensure_dir(dir: &Path, mode: u32) -> Result<()> {
+    ensure_dir_changed(dir, mode).map(|_| ())
+}
+
+/// Like [`ensure_dir`], but reports whether anything changed: the directory
+/// was created, or an existing one had a different mode (e.g. a state
+/// directory left at 0700 by an earlier installer, repaired on re-run).
+pub fn ensure_dir_changed(dir: &Path, mode: u32) -> Result<bool> {
     if !dir.is_dir() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(mode)
             .create(dir)
             .with_context(|| format!("mkdir {}", dir.display()))?;
+        // the umask may have narrowed the mode
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("chmod {}", dir.display()))?;
+        return Ok(true);
+    }
+    let current = std::fs::metadata(dir)
+        .with_context(|| format!("stat {}", dir.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if current == mode {
+        return Ok(false);
     }
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
         .with_context(|| format!("chmod {}", dir.display()))?;
-    Ok(())
+    Ok(true)
+}
+
+/// Mode bits of an existing directory (`0o7777` mask), for reporting.
+pub fn dir_mode(dir: &Path) -> Result<u32> {
+    Ok(std::fs::metadata(dir)
+        .with_context(|| format!("stat {}", dir.display()))?
+        .permissions()
+        .mode()
+        & 0o7777)
 }
 
 /// Write `data` to `path` (atomically, via a temp file in the same directory)
@@ -95,6 +123,18 @@ pub fn remove_tree(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ensure_dir_changed_creates_then_repairs_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a/b");
+        assert!(ensure_dir_changed(&p, 0o755).unwrap());
+        assert_eq!(dir_mode(&p).unwrap(), 0o755);
+        assert!(!ensure_dir_changed(&p, 0o755).unwrap());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(ensure_dir_changed(&p, 0o755).unwrap());
+        assert_eq!(dir_mode(&p).unwrap(), 0o755);
+    }
 
     #[test]
     fn write_if_changed_detects_content_and_mode() {

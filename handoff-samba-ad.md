@@ -88,7 +88,7 @@ You are continuing work from a previous chat. That chat is gone; this file is th
 | Repo | `/root/claude-remote/samba-ad` (git init, NOT committed, no remote) |
 | Placeholders (prod) | realm `AD.EXAMPLE.COM`, domain `ad.example.com`, NetBIOS `EXAMPLE`, DC IPs `192.0.2.10/.11`, forwarder `192.0.2.1` |
 | Base image | `docker.io/library/debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d` |
-| Pins | SAMBA `2:4.22.11+dfsg-0+deb13u1`, CHRONY `4.6.1-3+deb13u2`, KRB5 `1.21.3-5+deb13u2`; image `localhost/samba-ad-dc:4.22.11-deb13u1-r1` |
+| Pins | SAMBA `2:4.22.11+dfsg-0+deb13u1`, CHRONY `4.6.1-3+deb13u2`, KRB5 `1.21.3-5+deb13u2`; image `localhost/samba-ad-dc:4.22.11-deb13u1-r2` |
 | Extra pkgs needed | `samba-ad-provision`, `tdb-tools` (backup) |
 | ID range | uid/gid `200000-299999`; linux-users gid 200000; alice uid 200000 |
 | Lab net `adlab` | 10.89.250.0/24, --internal --disable-dns; dc1 .10, dc2 .11, client1 .21 (Rocky 9), client2 .22 (Debian 13), client3 .23 (Rocky 9, staging) |

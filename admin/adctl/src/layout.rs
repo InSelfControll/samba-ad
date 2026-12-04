@@ -16,6 +16,14 @@ pub const SYSTEMD_DIR: &str = "/etc/systemd/system";
 pub const CONTAINER: &str = "samba-dc";
 pub const NETWORK: &str = "samba-dc-lan";
 pub const INVENTORY: &str = "ansible/inventories/prod";
+/// `<data_root>/state` is /var/lib/samba in the container. Samba serves SYSVOL
+/// as the requesting user's uid, so the directory must be traversable by
+/// everyone (upstream 0755; `private/` stays 0700, enforced by Samba). 0700
+/// here denied SYSVOL to every non-root principal and broke Group Policy.
+pub const STATE_DIR_MODE: u32 = 0o755;
+/// `data_root`, `etc/` (smb.conf) and `backup/` hold nothing a non-root
+/// principal is ever served; they stay restricted.
+pub const RESTRICTED_DIR_MODE: u32 = 0o700;
 
 pub fn venv() -> PathBuf {
     Path::new(OPT).join("venv")

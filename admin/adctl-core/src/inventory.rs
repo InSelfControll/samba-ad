@@ -591,12 +591,23 @@ mod tests {
         ];
         let two = add_host_with_vars(&one, "production", "adpilot-ubuntu", &two_vars).unwrap();
         let inv = Inventory::parse(&two).unwrap();
-        assert!(inv.host("adpilot-rocky").unwrap().groups.contains(&"production".to_string()));
-        assert!(inv.host("adpilot-ubuntu").unwrap().groups.contains(&"production".to_string()));
+        assert!(inv
+            .host("adpilot-rocky")
+            .unwrap()
+            .groups
+            .contains(&"production".to_string()));
+        assert!(inv
+            .host("adpilot-ubuntu")
+            .unwrap()
+            .groups
+            .contains(&"production".to_string()));
         // Both must be real hosts of the group, not one nested under the other.
         let root: serde_yaml::Value = serde_yaml::from_str(&two).unwrap();
         let hosts = &root["all"]["children"]["linux_clients"]["children"]["production"]["hosts"];
-        assert!(hosts["adpilot-rocky"].is_mapping() && hosts["adpilot-ubuntu"].is_mapping(), "{two}");
+        assert!(
+            hosts["adpilot-rocky"].is_mapping() && hosts["adpilot-ubuntu"].is_mapping(),
+            "{two}"
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@
   "dc_host_ip": "10.1.0.11",
   "dc_resolvers": ["10.1.0.11", "10.1.0.10"],
   "dc_data_root": "/data/dc",
-  "dc_image": "registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r1@sha256:feedface",
+  "dc_image": "registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r2@sha256:feedface",
   "dc_parent_iface": "bond0",
   "dc_network_driver": "bridge",
   "dc_lan_subnet": "10.1.0.0/16",

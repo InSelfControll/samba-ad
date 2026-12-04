@@ -18,6 +18,15 @@
 | `/etc/systemd/system/samba-dc-backup.{service,timer}` | `podman/quadlet/` |
 | `/etc/samba-dc/dc.env`, `backup.env` (0600, no secrets) | role templates |
 | `/usr/local/sbin/samba-dc-provision`, `samba-dc-backup`, `samba-dc-sysvol-sync` | `podman/*.sh` |
+| `dc_data_root/` (0700), `etc/` (0700), `backup/` (0700), **`state/` (0755)**, `/etc/samba-dc/` (0700) | role tasks |
+
+`state/` is `/var/lib/samba` in the container and **must be 0755**: Samba reads
+SYSVOL as the requesting user, and a 0700 directory denies Group Policy to every
+non-root principal (the real-pilot bug; details in
+[privileges.md](privileges.md#state-directory-mode-sysvol)). `state/private/`
+stays 0700. The role sets the mode on every run, the entrypoint repairs it on
+start (with a `WARNING` in the container log), and the bind mount works with a
+0700 `dc_data_root` because mount sources are resolved by root.
 
 ## First DC (provision)
 

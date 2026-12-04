@@ -58,6 +58,11 @@ spec:
               setfattr -n user.probe -v 1 $f
               setfattr -n security.NTACL -v 0sAA== $f
               setfacl -m u:65534:r $f; rm -f $f
+              # SYSVOL is served as the requesting user's uid: the state dir
+              # (PVC subPath "state") must be 0755 or every non-root principal
+              # gets ACCESS_DENIED and Group Policy breaks. private/ stays 0700.
+              chmod 0755 /var/lib/samba
+              test ! -d /var/lib/samba/private || chmod 0700 /var/lib/samba/private
               test -f /var/lib/samba/private/sam.ldb || { echo "not provisioned: run the provision/join Job first"; exit 1; }
           securityContext: &sc
             privileged: false

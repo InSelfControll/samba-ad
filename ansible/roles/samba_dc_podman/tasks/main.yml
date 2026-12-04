@@ -27,7 +27,7 @@
     state: started
     enabled: true
 
-- name: Persistent DC directories
+- name: Persistent DC directories (restricted)
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
@@ -36,10 +36,22 @@
     mode: "0700"
   loop:
     - "{{ dc_data_root }}"
-    - "{{ dc_data_root }}/state"
     - "{{ dc_data_root }}/etc"
     - "{{ dc_data_root }}/backup"
     - /etc/samba-dc
+
+# /var/lib/samba inside the container. Samba serves SYSVOL as the requesting
+# user's uid, so this directory MUST be traversable by everyone (upstream
+# layout: 0755; private/ stays 0700 and Samba enforces that itself). A 0700
+# state dir made every non-root principal fail with NT_STATUS_ACCESS_DENIED
+# and broke Group Policy (event 1058, gpt.ini) on the real pilot.
+- name: Persistent DC state directory (SYSVOL readable by every principal)
+  ansible.builtin.file:
+    path: "{{ dc_data_root }}/state"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
 
 - name: Storage supports security.* xattrs, user xattrs and POSIX ACLs
   ansible.builtin.shell: |

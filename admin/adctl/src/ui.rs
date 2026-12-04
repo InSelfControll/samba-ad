@@ -21,10 +21,6 @@ pub fn skip(msg: &str) {
     println!("    skip    {msg}");
 }
 
-pub fn warn(msg: &str) {
-    println!("    WARN    {msg}");
-}
-
 pub fn info(msg: &str) {
     println!("            {msg}");
 }

@@ -3,7 +3,7 @@
 FROM quay.io/rockylinux/rockylinux:9
 RUN dnf -y install systemd openssh-server openssh-clients python3 sudo \
       sssd sssd-ad sssd-tools adcli krb5-workstation oddjob oddjob-mkhomedir \
-      authselect samba-common-tools acl policycoreutils procps-ng bind-utils && \
+      authselect samba-common-tools samba-client acl policycoreutils procps-ng bind-utils && \
     dnf clean all && dnf makecache && systemctl enable sshd && \
     rm -f /etc/ssh/ssh_host_* && systemctl mask systemd-resolved.service 2>/dev/null; true
 STOPSIGNAL SIGRTMIN+3

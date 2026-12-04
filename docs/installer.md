@@ -62,7 +62,15 @@ Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
    reference given in `image` (must be `…@sha256:…`). The Quadlet always
    references the image **by digest** (`localhost/samba-ad-dc@sha256:…`,
    `Pull=never`).
-3. **Units, env files, scripts.** `/etc/containers/systemd/samba-dc.{network,container}`,
+3. **Directories, units, env files, scripts.** `data_root` (0700) with
+   `etc/` and `backup/` (0700) and **`state/` (0755)** — `state/` is
+   `/var/lib/samba` in the container and Samba reads SYSVOL as the requesting
+   user's uid, so it must be traversable by everyone (`private/` inside it
+   stays 0700, enforced by Samba). A `state/` left at 0700 by an earlier
+   version is repaired and reported as `changed` (that mode denied SYSVOL to
+   every non-root principal and broke Windows Group Policy — see
+   `docs/acceptance-results.md`, pilot bug). Then
+   `/etc/containers/systemd/samba-dc.{network,container}`,
    `/etc/systemd/system/samba-dc-backup.{service,timer}`,
    `/etc/samba-dc/{dc,backup}.env` (0600, no secrets),
    `/usr/local/sbin/samba-dc-{provision,backup,sysvol-sync}`; `daemon-reload`
@@ -77,8 +85,13 @@ Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
    reported as such).
 5. **Start.** `systemctl start samba-dc.service` (Quadlet units start at boot
    through their `[Install]` section) and waits for `podman exec samba-dc
-   dc-health` (`--health-timeout`, default 300 s). The backup timer is enabled
-   only when `backup_gpg_recipient` and `backup_offhost_target` are set.
+   dc-health` (`--health-timeout`, default 300 s). **Re-run / upgrade:** when
+   the DC already exists and a unit changed in step 3 (typically a new image
+   digest after an `IMAGE_TAG` bump in the binary), the running
+   `samba-dc.service` is restarted so the change applies, reported as
+   `changed samba-dc.service restarted`; otherwise `ok … active`. The backup
+   timer is enabled only when `backup_gpg_recipient` and
+   `backup_offhost_target` are set.
 6. **Seed** (first DC only): `adposix range set` (default `200000-299999`;
    refuses to change an existing different range), groups `linux-users`,
    `linux-identity-admins`, `linux-identity-viewers` and the login/sudo groups
@@ -104,7 +117,7 @@ Each step prints `ok` / `changed` / `skip` lines and is safe to re-run.
 
 | Path | Content |
 |---|---|
-| `/srv/samba-dc` (`data_root`) | `state/` (sam.ldb, SYSVOL, …), `etc/smb.conf`, `backup/` — **the domain** |
+| `/srv/samba-dc` (`data_root`, 0700) | `state/` (**0755**: sam.ldb, SYSVOL, …; `state/private/` 0700), `etc/smb.conf` (0700), `backup/` (0700) — **the domain** |
 | `/etc/samba-dc/` | `dc.env`, `backup.env` (0600) |
 | `/etc/containers/systemd/`, `/etc/systemd/system/` | Quadlets and backup units, `adctl.service` |
 | `/etc/adctl/` | `answers.toml`, `adctl.env`, `secrets/join_password` (0700/0600) |

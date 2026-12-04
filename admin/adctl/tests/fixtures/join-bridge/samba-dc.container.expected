@@ -13,7 +13,7 @@ ConditionPathExists=/data/dc/etc/smb.conf
 
 [Container]
 ContainerName=samba-dc
-Image=registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r1@sha256:feedface
+Image=registry.example.org/infra/samba-ad-dc:4.22.11-deb13u1-r2@sha256:feedface
 Pull=never
 Exec=run
 HostName=dc2.corp.example.org

@@ -39,6 +39,28 @@ setup_krb5() {
   [[ -f $STATE/private/krb5.conf ]] && cp "$STATE/private/krb5.conf" /etc/krb5.conf
 }
 
+# Samba serves SYSVOL by switching to the requesting user's uid, so $STATE
+# (upstream /var/lib/samba: 0755) must be traversable by others. A bind-mount
+# source created 0700 by an older installer/role denied SYSVOL to every
+# non-root principal (NT_STATUS_ACCESS_DENIED; Windows Group Policy event 1058
+# on gpt.ini) while uid-0 Administrator kept working. Repair it here as the
+# last line of defence; $STATE/private must stay 0700 (Samba enforces it).
+ensure_state_modes() {
+  local mode
+  mode=$(stat -c %a "$STATE")
+  if (( (8#$mode & 8#001) == 0 )); then
+    chmod 0755 "$STATE"
+    log "WARNING: $STATE was mode $mode (not traversable by others); fixed to 0755 so SYSVOL can be read by non-root principals (Group Policy). Fix the bind-mount source on the host too."
+  fi
+  if [[ -d $STATE/private ]]; then
+    mode=$(stat -c %a "$STATE/private")
+    if [[ $mode != 700 ]]; then
+      chmod 0700 "$STATE/private"
+      log "WARNING: $STATE/private was mode $mode; fixed to 0700 (Samba requires it)"
+    fi
+  fi
+}
+
 write_chrony_conf() {
   local f=/etc/chrony/chrony.conf
   {
@@ -59,6 +81,7 @@ cmd_run() {
     fi
     die "partial/inconsistent DC state in $STATE (sam.ldb or smb.conf missing); refusing to start and NOT re-provisioning" 65
   fi
+  ensure_state_modes
   setup_krb5
   install -d -m 0750 -g _chrony "$STATE/ntp_signd"
 

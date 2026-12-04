@@ -2,7 +2,8 @@
 
 Environment: single lab host (Rocky Linux 9, kernel 5.14, Podman 5.8.2, ext4,
 no SELinux), Podman lab from `tests/lab/` on an `--internal` network. DC image
-`samba-ad-dc:4.22.11-deb13u1-r1` (Samba 4.22.11, Debian 13). Clients: Rocky 9
+`samba-ad-dc:4.22.11-deb13u1-r1` for the runs up to 2026-12-03, `-r2` (SYSVOL
+state-dir fix, see the last section) from 2026-12-04 (Samba 4.22.11, Debian 13). Clients: Rocky 9
 (SSSD 2.9) ×2 and Debian 13 (SSSD 2.10) as systemd containers. DC1 is
 `podman run`; DC2 is systemd-managed from the production Quadlet template.
 Raw reports with evidence: `tests/results/*.md`.
@@ -27,7 +28,7 @@ Raw reports with evidence: `tests/results/*.md`.
 | A06 | secure dynamic DNS registration (GSS-TSIG) | PASS |
 | A07 | container recreation preserves domain identity/data | PASS |
 | A08 | no re-provision on restart; empty volumes refuse to start | PASS |
-| W01 | Windows join, RSAT, GPO | **NOT RUN** (no Windows host) |
+| W01 | Windows join, RSAT, GPO | NOT RUN in the lab (no Windows host); **PASS on the VM pilot 2026-12-04** (join, RSAT GPO creation, GPO applied via either DC — last section) |
 | B01 | identical UID/GID on two clients and in AD | PASS |
 | B02 | allowed SSH logins succeed, unauthorized fail (9 cases) | PASS |
 | B03 | home directories on first login | PASS |
@@ -73,8 +74,8 @@ were removed afterwards; logs: `tests/results/adctl-*.log`.
    caused the B05 re-run failure. It didn't reproduce on a deliberate retry.
    Investigate on pilot VMs (SSSD debug level 6, memcache, PAC) before you
    commit to a revocation window.
-2. **Windows (W01)** not executed. Run
-   [windows-administration.md](windows-administration.md) on the pilot network.
+2. ~~**Windows (W01)** not executed.~~ Done on the VM pilot (2026-12-03/04):
+   join, RSAT, GPO applied via either DC after the SYSVOL state-dir fix.
 3. **SELinux enforcing** hosts not covered (the lab host and client containers
    have no SELinux). Re-run A02/A07 on an enforcing DC host and B02–B05 on an
    enforcing RHEL VM.
@@ -138,7 +139,7 @@ DC @ .3, web admin), `adpilot-dc2` (Rocky 9.9, DC @ .4), `adpilot-win10`
 | `adctl install` first DC (macvlan, real LAN) | PASS — provision, dc-health, web login, `adctl status` all ok |
 | `adctl install --join` second DC | PASS — replication `[ALL GOOD]` both ways, SYSVOL sync (after a fix) |
 | W01 Windows: join + domain-user auth + DC failover | PASS — joined with delegated acct, `nltest`/`klist`/RDP login as `ADPILOT\pilotuser`, logon via dc2 when dc1 down |
-| W01 Windows: **Group Policy application** | **FAIL (bug)** — non-admin/computer principals can't read SYSVOL (only uid-0 Administrator can), so `gpupdate` can't apply the GPO. Needs a Samba token/idmap investigation; W01 stays open on this. |
+| W01 Windows: **Group Policy application** | **FAIL on 2026-12-03, fixed and PASS on 2026-12-04** — root cause was the DC state dir created 0700 by the role/installer (SYSVOL is read as the requesting uid; only uid-0 Administrator passed). After the fix (image `-r2`, installer re-run) `gpupdate /force` applies `Pilot-Test-Banner` from either DC. See the last section. |
 | Linux clients onboarded via adctl web app (Rocky 9, Ubuntu 20.04) | PASS after 6 role/installer fixes for Ubuntu 20.04 |
 | B01–B04, B07, login messages on the real VMs | PASS — same uid/gid both hosts, unauthorized denied, sudo allowed/denied, home dirs, disabled-account message |
 | SELinux enforcing (issue #3) | PASS — rocky enforcing, `ausearch -m avc` empty |
@@ -147,5 +148,61 @@ DC @ .3, web admin), `adpilot-dc2` (Rocky 9.9, DC @ .4), `adpilot-win10`
 Bugs fixed in this pilot (committed): sysvol-sync remote quoting; adctl-core
 2nd-host inventory insert; `ad_client_join` krb5.conf.d; `sssd_client` sssctl/-c,
 sssd.conf mode, OpenSSH-version-aware keyboard-interactive, non-interactive
-pam-auth-update; installer `ansible-core<2.19`. Open: Windows SYSVOL/GPO bug;
-`adctl install` seeds no break-glass vault.
+pam-auth-update; installer `ansible-core<2.19`. The Windows SYSVOL/GPO bug was
+fixed on 2026-12-04 (last section). Still open: `adctl install` seeds no
+break-glass vault.
+
+## SYSVOL state-directory mode fix and regression tests (2026-12-04)
+
+**Bug (found on the VM pilot, W01):** the `samba_dc_podman` role and
+`adctl install` created `<data_root>/state` — `/var/lib/samba` in the
+container — with mode **0700**, and the installer's preflight storage probe
+re-applied 0700 on every run. Samba serves SYSVOL by switching to the
+requesting user's uid, so every non-root principal (ordinary users, computer
+accounts) got `NT_STATUS_ACCESS_DENIED` on `sysvol/<domain>/Policies/…/gpt.ini`
+and Windows Group Policy failed (event 1058); only `Administrator` (uid 0)
+worked. The lab used `mkdir -p` (0755) and never showed it. Upstream layout is
+`/var/lib/samba` 0755 with `private/` 0700 (enforced by Samba). Reproduced
+negatively on the lab: a live `chmod 0700` on dc1's state dir → bob
+`NT_STATUS_ACCESS_DENIED`, Administrator fine; `chmod 0755` → fixed.
+
+**Fix (defence in depth), image `localhost/samba-ad-dc:4.22.11-deb13u1-r2`**
+(same pinned packages, new revision):
+
+| Layer | Change |
+|---|---|
+| `samba_dc_podman` role | `state/` 0755 (own task, commented); `data_root`, `etc/`, `backup/`, `/etc/samba-dc` stay 0700 |
+| `adctl install` | `install::data_dirs`: `state/` 0755, repairs an existing 0700 dir and reports `changed … mode 0700 -> 0755`; preflight probe only creates a missing dir, never re-modes; unit change on an existing DC now restarts `samba-dc.service` (`changed … restarted`) so an image bump applies; `adctl status` adds `state dir mode` |
+| `dc-entrypoint run` | `ensure_state_modes`: chmod `$STATE` 0755 with a `WARNING` if others lack `x`; `private/` forced back to 0700 |
+| Kubernetes | `storage-check` init container chmods the PVC subPath (`/var/lib/samba` 0755, `private` 0700) |
+| Hygiene | nothing writes `acl_xattr:ignore system acls` (grep-clean; C05 asserts absence on every DC) |
+
+**Regression tests:**
+
+| Test | What | Result |
+|---|---|---|
+| adctl unit (`cargo test`): `data_dirs_create_state_0755_and_rest_0700`, `data_dirs_repair_0700_state_dir_on_rerun`, `storage_probe_never_remodes_an_existing_state_dir`, `ensure_dir_changed_creates_then_repairs_mode` | created/rendered mode 0755, repair reported, rest 0700, preflight never re-modes | PASS — adctl 29, core 25, server 14, gui 12; `cargo fmt --check` and `clippy --all-targets -D warnings` clean |
+| A09 `t_state_dir_selfheal` | dc1 stopped, host state dir `chmod 0700`, dc1 started: `dc-health` ready, host dir back to 755, `private` 700, entrypoint `WARNING: /var/lib/samba was mode 700 …` logged | PASS |
+| C05 `t_sysvol_access` | user `bob` (ticket from a password file via stdin; `smbclient --use-kerberos=required` from the other DC) and the machine account `CLIENT1$` (`kinit -k` on the Rocky client, smbclient now in the lab client images) list `ad.example.com/Policies` and fetch the Default Domain Policy `GPT.INI` on **dc1 and dc2**; `ignore system acls` absent; host dirs 755 | PASS |
+| `tests/acceptance.sh all` (lab rolled to `-r2`: dc1 recreated, dc2 Quadlet re-rendered + restarted, clients rebuilt) | first run 23 pass / 2 fail / 1 not run (W01): C05 hit a transient `NT_STATUS_IO_TIMEOUT` to dc2 right after C04 (retry on TCP-level failure added; ACCESS_DENIED is never retried); B09 failed because the `sssd_client` role from the pilot fixes evaluated `sssd_dir_mode` *after* the directory task (0700↔0740 flip on Debian 13 every run) — reordered, lint clean. Re-run of B09 + C05: PASS; second full run: see below | see below |
+| `admin/tests/smoke.sh` (adctl-server rebuilt from this tree, `systemctl restart adctl`) | auth, users/groups, policy edit→preview→apply→revert, client4 join/onboarding, DCs/backup, audit hygiene | **161 passed, 0 failed** |
+
+**Pilot re-verification (adpilot-dc1 10.0.11.7 / adpilot-dc2 10.0.11.8):**
+image `-r2` loaded, `adctl install` re-run with the pilot answers files
+(`tests/vm-pilot/answers/dc{1,2}.toml`; passwords from 0600 files only).
+First re-run (`tests/results/vm-pilot-adctl-reinstall-r2-dc{1,2}.log`):
+`changed /srv/samba-dc/state mode 0700 -> 0755`, Quadlet `Image=` →
+`localhost/samba-ad-dc@sha256:0495e5d0…` (`-r2`), `changed samba-dc.service
+restarted`, `dc-health ready (3s)`, provision/join skipped (never
+re-provisioned), seed/venv/repo converged (repo commit of the updated role).
+Second re-run (`…-rerun2-r2-dc{1,2}.log`): only `changed /usr/local/sbin/adctl`
+(new build), `ok /srv/samba-dc/state mode 0755`, no restart — idempotent.
+`adctl status` on both: `ok state dir mode … 0755`, `ok DC image …0495e5d0…`,
+`drs showrepl --summary` `[ALL GOOD]`.
+
+**Windows (W01) — PASS** (`tests/results/vm-pilot-win-gpo-r2.log`):
+`gpupdate /force; gpresult /scope computer /r` on `ADPILOT-WIN10` → "Computer
+Policy update has completed successfully", **Applied Group Policy Objects:
+Pilot-Test-Banner**, applied from `dc2.adpilot.internal`. `samba-dc` stopped
+on dc1 → applied from `dc2`; dc1 started, `samba-dc` stopped on dc2 → applied
+from `dc1`; both started → `[ALL GOOD]` on both DCs.

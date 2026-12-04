@@ -1,5 +1,5 @@
 # Image MUST be referenced by digest in production (docs/image.md).
-dc_image: "registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r1@sha256:REPLACE_WITH_DIGEST"
+dc_image: "registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r2@sha256:REPLACE_WITH_DIGEST"
 dc_data_root: /srv/samba-dc
 dc_fqdn: "{{ inventory_hostname }}"
 dc_parent_iface: eth0

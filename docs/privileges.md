@@ -41,6 +41,27 @@ only partially). Both the entrypoint (`provision`/`join`/`restore`) and the
 `samba_dc_podman` role probe this before use, and so does the Kubernetes
 `storage-check` init container.
 
+### State directory mode (SYSVOL)
+
+The state directory (`<data_root>/state`, bind-mounted as `/var/lib/samba`;
+the PVC `subPath` `state` on Kubernetes) must be **0755**, like upstream
+`/var/lib/samba`. Samba serves the `sysvol` and `netlogon` shares by switching
+to the requesting user's uid, so a 0700 directory makes every non-root
+principal — ordinary domain users and computer accounts — fail with
+`NT_STATUS_ACCESS_DENIED`; only the domain `Administrator` (mapped to uid 0)
+still reads it, and Windows Group Policy breaks (event 1058, `gpt.ini`). This
+is exactly what the first real-machine pilot hit (`docs/acceptance-results.md`).
+`state/private/` stays **0700** (Samba enforces it); `data_root`, `etc/` and
+`backup/` stay 0700. The role and `adctl install` create/repair the mode, the
+entrypoint fixes it on `run` with a `WARNING` log line, `adctl status` reports
+it (`state dir mode`), and acceptance tests A09/C05 cover it.
+
+Never set `acl_xattr:ignore system acls = yes` in `smb.conf`: it makes
+`samba-tool ntacl sysvolreset` stop writing the POSIX ACLs the kernel checks,
+so the DC itself can no longer grant `Authenticated Users` read access to
+SYSVOL. Nothing in this repository writes that option; C05 asserts it is
+absent on every DC.
+
 ## Time
 
 The container has no `CAP_SYS_TIME`. `chronyd -x` runs inside **only** to serve

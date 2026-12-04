@@ -128,7 +128,13 @@ fn time_sync(skip: bool) -> Result<String> {
 /// `data_root/state` must support user.* and security.* xattrs and POSIX ACLs.
 pub fn storage(data_root: &Path) -> Result<String> {
     let state = data_root.join("state");
-    crate::fsutil::ensure_dir(&state, 0o700)?;
+    // Only create a missing directory here (with the SYSVOL-safe mode). Never
+    // re-mode an existing one: the mode is owned by `install::data_dirs`,
+    // which repairs and REPORTS it. An earlier version forced 0700 here on
+    // every run, which both denied SYSVOL on a live DC and undid any fix.
+    if !state.is_dir() {
+        crate::fsutil::ensure_dir(&state, crate::layout::STATE_DIR_MODE)?;
+    }
     let probe = state.join(".storage-probe");
     std::fs::write(&probe, b"")?;
     let res = (|| -> Result<()> {
@@ -407,6 +413,31 @@ pub fn run(a: &Answers, join: bool, need_python: bool) -> Result<(OsInfo, Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the storage probe used to force the state dir to 0700 on
+    /// every run (denying SYSVOL on a live DC and undoing any fix). It must
+    /// create a missing dir SYSVOL-safe and leave an existing dir's mode alone
+    /// (`install::data_dirs` owns and reports the mode).
+    #[test]
+    fn storage_probe_never_remodes_an_existing_state_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("state");
+        // missing: created with the SYSVOL-safe mode
+        let probe = storage(d.path());
+        if let Err(e) = &probe {
+            // filesystems without security.* xattr/ACL support (CI tmpfs) are
+            // the probe's job to reject; the mode contract still holds
+            eprintln!("storage probe unavailable here: {e}");
+        }
+        assert_eq!(mode(&state), crate::layout::STATE_DIR_MODE);
+        // existing 0700 (old layout): left untouched by preflight
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = storage(d.path());
+        assert_eq!(mode(&state), 0o700);
+        assert!(!state.join(".storage-probe").exists());
+    }
 
     #[test]
     fn versions() {

@@ -50,20 +50,11 @@
     group: root
     mode: "0644"
 
-- name: Ensure /etc/sssd and conf.d exist with restricted permissions
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "{{ sssd_dir_mode }}"
-  loop: [/etc/sssd, /etc/sssd/conf.d]
-
 # SSSD requires sssd.conf to be 0600, but Debian 13's sssd.service re-chmods
 # /etc/sssd g+r on every start; match that (0640) only where it actually
 # happens, else keep the strict 0600 that older SSSD (Ubuntu 20.04) demands.
 - name: Read this host's sssd.service unit
-  ansible.builtin.command: systemctl cat sssd.service
+  ansible.builtin.command: systemctl cat sssd.service  # noqa: command-instead-of-module (no module shows a unit)
   register: _sssd_unit
   changed_when: false
   failed_when: false
@@ -72,6 +63,15 @@
   ansible.builtin.set_fact:
     sssd_conf_mode: "{{ '0640' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0600' }}"
     sssd_dir_mode: "{{ '0740' if (_sssd_unit.stdout is search('chmod.*g\\+r.*/etc/sssd')) else '0700' }}"
+
+- name: Ensure /etc/sssd and conf.d exist with the mode this host's SSSD keeps
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ sssd_dir_mode }}"
+  loop: [/etc/sssd, /etc/sssd/conf.d]
 
 # Older sssctl (e.g. SSSD 2.2 on Ubuntu 20.04) has no `-c`/`-s` options for
 # config-check, so it cannot validate an arbitrary temp file before install.

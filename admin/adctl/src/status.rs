@@ -77,6 +77,27 @@ pub fn run(answers: Option<&Answers>) -> Result<i32> {
             bad(false);
         }
     }
+    // SYSVOL is read as the requesting user: a 0700 state dir denies Group
+    // Policy to every non-root principal (`adctl install` re-run repairs it).
+    let state = data_root.join("state");
+    if state.is_dir() {
+        let m = crate::fsutil::dir_mode(&state)?;
+        let ok = m & 0o001 != 0;
+        line(
+            "state dir mode",
+            Some(ok),
+            &format!(
+                "{} is {m:04o}{}",
+                state.display(),
+                if ok {
+                    ""
+                } else {
+                    " (must be 0755: others need x to read SYSVOL; re-run `adctl install`)"
+                }
+            ),
+        );
+        bad(ok);
+    }
     let dc_env = layout::dc_env();
     let image = std::fs::read_to_string(&dc_env).ok().and_then(|t| {
         t.lines()
