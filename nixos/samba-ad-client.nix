@@ -57,12 +57,25 @@ in
   # (simple_allow_groups) is ignored and the following pam_unix lets the AD
   # user in: found on the booted pilot, where a user in no login group could
   # log in. sssdStrictAccess turns the line into
-  # `[default=bad success=ok user_unknown=ignore]`; local users (root, the
-  # break-glass account) are unknown to SSSD and fall through to pam_unix.
+  # `[default=bad success=ok user_unknown=ignore]`.
+  #
+  # That strict line alone would lock out LOCAL users whenever SSSD is not
+  # running (pam_sss answers "authinfo unavailable", not "user unknown") —
+  # also found on the pilot: the break-glass login failed with sssd stopped.
+  # So accounts from /etc/passwd jump over the pam_sss account line (the same
+  # job pam_localuser does in the RHEL authselect sssd profile) and are still
+  # checked by pam_unix.
   options.security.pam.services = lib.mkOption {
-    type = lib.types.attrsOf (lib.types.submodule {
-      config.sssdStrictAccess = lib.mkIf cfg.enable (lib.mkDefault true);
-    });
+    type = lib.types.attrsOf (lib.types.submodule ({ config, ... }: {
+      config = lib.mkIf cfg.enable {
+        sssdStrictAccess = lib.mkDefault true;
+        rules.account.local-users-skip-sss = {
+          order = config.rules.account.sss.order - 1;
+          control = "[success=1 default=ignore]";
+          modulePath = "${pkgs.linux-pam}/lib/security/pam_localuser.so";
+        };
+      };
+    }));
   };
 
   options.services.sambaAdClient = {

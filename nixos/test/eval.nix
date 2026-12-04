@@ -1,5 +1,8 @@
-# Evaluation test: builds the NixOS system derivation (no switch) with the module
-#   nix-build nixos/test/eval.nix -A system --dry-run   (or nix-instantiate)
+# Evaluation test (no VM, no switch): the module evaluates against nixpkgs and
+# generates what the booted pilot (nixos/pilot, tests/results/nixos-pilot-*.md)
+# showed to be required.
+#   nix-instantiate --eval --strict nixos/test/eval.nix -A checks    # all true
+#   nix-instantiate nixos/test/eval.nix -A system                    # system derivation instantiates
 { nixpkgs ? <nixpkgs> }:
 let
   eval = import "${nixpkgs}/nixos/lib/eval-config.nix" {
@@ -11,6 +14,7 @@ let
         fileSystems."/" = { device = "/dev/sda1"; fsType = "ext4"; };
         system.stateVersion = "25.11";
         networking.hostName = "nixclient";
+        services.openssh.enable = true;
         services.sambaAdClient = {
           enable = true;
           realm = "AD.EXAMPLE.COM";
@@ -21,10 +25,42 @@ let
       })
     ];
   };
+  cfg = eval.config;
+  lib = eval.pkgs.lib;
+  pam = svc: cfg.security.pam.services.${svc}.text;
+  has = lib.hasInfix;
+  sudoers = cfg.security.sudo.configFile;
+  sssd = cfg.services.sssd.config;
+  dirs = cfg.systemd.services.samba-ad-directories;
+  join = cfg.systemd.services.samba-ad-join;
 in {
-  system = eval.config.system.build.toplevel;
-  sssdConf = eval.config.services.sssd.config;
-  sudoers = eval.config.security.sudo.configFile;
-  tmpfiles = eval.config.systemd.tmpfiles.rules;
-  krb5 = eval.config.environment.etc."krb5.conf".text;
+  system = cfg.system.build.toplevel;
+  sssdConf = sssd;
+  inherit sudoers;
+  pamSshd = pam "sshd";
+  krb5 = cfg.environment.etc."krb5.conf".text;
+
+  checks = {
+    # the SSSD access decision is enforced, and local users do not depend on SSSD
+    pamAccountStrict = lib.all (s: has "account [default=bad success=ok user_unknown=ignore]" (pam s)) [ "sshd" "login" "sudo" "su" ];
+    pamLocalUsersSkipSss = lib.all (s: has "pam_localuser.so" (pam s)) [ "sshd" "login" "sudo" ];
+    # SSSD is the only AD login path
+    pamNoKrb5 = !(has "pam_krb5" (pam "sshd")) && !(has "pam_ccreds" (pam "sshd"));
+    # disabled-account message: pam_sss perm_denied -> pam_echo, sshd keyboard-interactive
+    pamDisabledMessage = has "perm_denied=ok default=1] " (pam "sshd") && has "pam_echo.so file=" (pam "sshd");
+    sshdKbdInteractive = cfg.services.openssh.settings.KbdInteractiveAuthentication && cfg.services.openssh.settings.UsePAM;
+    pamMkhomedir = has "pam_mkhomedir.so" (pam "sshd") && has "umask=0077" (pam "sshd");
+    # policy -> sssd.conf / sudoers / directories
+    sssdLoginGroups = has "simple_allow_groups = linux-login-all, linux-login-production" sssd;
+    sssdNoIdMapping = has "ldap_id_mapping = false" sssd && has "ad_gpo_access_control = disabled" sssd;
+    sssdShellFallback = has "shell_fallback = /run/current-system/sw/bin/bash" sssd;
+    sssdMessages = has "pam_account_expired_message = Your account has expired. Contact IT." sssd;
+    sudoRewritten = has "%linux-app-writers" sudoers && has "/run/current-system/sw/bin/systemctl restart app.service" sudoers && !(has "/usr/bin/systemctl" sudoers);
+    sudoAdmins = has "%linux-admins-production" sudoers;
+    sudoersFilesOnly = cfg.system.nssDatabases.sudoers == [ "files" ];
+    directoriesAfterSssd = lib.elem "sssd.service" dirs.after && has "systemd-tmpfiles --create" dirs.script;
+    directoriesNotInBootTmpfiles = !(lib.any (has "/srv/app") cfg.systemd.tmpfiles.rules);
+    joinOnce = lib.elem "!/etc/krb5.keytab" join.unitConfig.ConditionPathExists && has "--stdin-password" join.script && !(has "/nix/store" cfg.services.sambaAdClient.join.passwordFile);
+    sssdNeedsKeytab = cfg.systemd.services.sssd.unitConfig.ConditionPathExists == "/etc/krb5.keytab";
+  };
 }

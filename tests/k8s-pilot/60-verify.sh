@@ -227,6 +227,18 @@ CUR=failover; if want "$@"; then hdr "authentication survives the loss of one DC
   wait_repl && pass "failover both DCs back, replication [ALL GOOD]" || fail "failover replication unhealthy afterwards"
 fi
 
+CUR=node-reboot; if want "$@"; then hdr "node reboot: the DC pod comes back on its node with the same identity and address"
+  b=$(ident dc2 </dev/null); echo "dc2 before: $b"
+  vssh root@$N2 'systemctl reboot' </dev/null 2>/dev/null; sleep 25
+  for i in $(seq 1 60); do [[ $(k get node adk8s-n2 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]] && vssh root@$N2 true </dev/null 2>/dev/null && break; sleep 5; done
+  for i in $(seq 1 60); do [[ $(k -n $NS get pod samba-dc-dc2-0 -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) == True ]] && break; sleep 5; done
+  k get nodes -o wide | cut -c1-90; k -n $NS get pods -l app.kubernetes.io/name=samba-dc -o wide
+  a=$(ident dc2 </dev/null); echo "dc2 after:  $a"
+  X dc2 sh -c 'ip -br a show eth0; ip -br l show eth0 | awk "{print \$3}"' </dev/null | tr '\n' ' '; echo
+  [[ -n $b && $a == "$b" ]] && pass "node-reboot dc2 pod restarted by the kubelet after the node reboot, identity unchanged, LAN IP $DC2_IP" || fail "node-reboot identity [$b] -> [$a]"
+  wait_repl && pass "node-reboot replication [ALL GOOD]" || fail "node-reboot replication"
+fi
+
 CUR=ntp; if want "$@"; then hdr "time: the DC pods serve NTP on the LAN IP, never set a clock"
   for ip in $DC1_IP $DC2_IP; do
     o=$(vssh root@$CLIENT "chronyd -Q -t 6 'server $ip iburst' 2>&1 | grep -i 'System clock wrong\|No suitable source'" ); echo "client -> $ip: $o"

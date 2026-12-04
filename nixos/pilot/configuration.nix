@@ -45,6 +45,14 @@
 
   environment.systemPackages = with pkgs; [ vim dig ];
 
+  # Target of the policy's sudo rule for linux-app-writers
+  # (`systemctl restart|status app.service`), so the rule is exercised for real.
+  systemd.services.app = {
+    description = "Pilot placeholder application";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = { ExecStart = "${pkgs.coreutils}/bin/sleep infinity"; DynamicUser = true; };
+  };
+
   # --- the thing under test --------------------------------------------------
   services.sambaAdClient = {
     enable = true;
