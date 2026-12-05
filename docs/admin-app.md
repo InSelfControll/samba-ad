@@ -560,8 +560,10 @@ screens for them call the same endpoints the web UI uses.
   touch argv. Role from direct membership in the two groups via
   `adposix --json show`. Disabled accounts are rejected.
 - **Sessions**: 256-bit random id, server-side map, cookie `HttpOnly; Secure;
-  SameSite=Strict`, 30 min idle timeout, sessions are lost on restart (by
-  design). CSRF token per session, constant-time compared, required on every
+  SameSite=Strict`, 30 min idle timeout measured from the last request (the cookie is renewed on every
+  response), sessions survive a restart (kept in `sessions.json`, mode 0600, under the
+  SHA-256 of the id; the raw id is never written). `GET /login` while logged in
+  redirects to the dashboard, so the browser's Back button never shows a login form. CSRF token per session, constant-time compared, required on every
   POST/PUT/DELETE (form field or `X-CSRF-Token`). 5 failed logins per
   user+IP in 5 minutes → `429`.
 - **Login CSRF**: `GET /login` issues `adctl_login=<issued>.<nonce>.<HMAC-SHA256>`

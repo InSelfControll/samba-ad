@@ -360,8 +360,17 @@ struct LoginTpl {
 /// hidden field (see `auth::LoginCsrf`).
 async fn login_page(
     State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
     Query(f): Query<Flash>,
 ) -> HtmlResult<Response> {
+    // Already logged in (e.g. the browser's Back button landed here): go on to
+    // the dashboard instead of showing a login form that would only confuse.
+    if auth::session_cookie(&headers)
+        .and_then(|id| state.sessions.touch(&id))
+        .is_some()
+    {
+        return Ok(Redirect::to("/").into_response());
+    }
     let (cookie, field) = state.login_csrf.issue();
     let mut resp = render(LoginTpl {
         error: f.err,
@@ -392,6 +401,14 @@ async fn login_submit(
         .map(|c| state.login_csrf.verify(&c, &form.login_csrf))
         .unwrap_or(false);
     if !token_ok {
+        // a stale form (Back/Forward, a restored tab) from someone who is already
+        // logged in: nothing to do but continue
+        if auth::session_cookie(&headers)
+            .and_then(|id| state.sessions.touch(&id))
+            .is_some()
+        {
+            return Redirect::to("/").into_response();
+        }
         tracing::warn!("login form from {ip} without a valid login token");
         return Redirect::to(&format!(
             "/login?err={}",

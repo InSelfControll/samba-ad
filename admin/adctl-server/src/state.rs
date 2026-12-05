@@ -46,7 +46,10 @@ impl AppState {
         let state_dir = config.state_dir().to_path_buf();
         std::fs::create_dir_all(&state_dir)?;
         Ok(Self {
-            sessions: SessionStore::new(Duration::from_secs(config.session_idle_minutes * 60)),
+            sessions: SessionStore::persistent(
+                Duration::from_secs(config.session_idle_minutes * 60),
+                state_dir.join("sessions.json"),
+            ),
             login_csrf: LoginCsrf::default(),
             rate: RateLimiter::new(config.login_max_failures, Duration::from_secs(300)),
             audit: AuditLog::new(state_dir.join("audit.jsonl")),

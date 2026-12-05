@@ -4,7 +4,10 @@
 //!   (password on stdin only, memory credential cache that dies with the
 //!   process), then maps AD group membership to a role.
 //! * Sessions are 256-bit random ids in a server-side map; the cookie is
-//!   `HttpOnly; Secure; SameSite=Strict`; 30 minutes idle timeout.
+//!   `HttpOnly; Secure; SameSite=Strict`; 30 minutes idle timeout. The cookie
+//!   is renewed on every authenticated response (so it lives 30 minutes from
+//!   the last request, not from the login), and sessions survive a restart:
+//!   they are kept in `sessions.json` (0600) under the SHA-256 of the id.
 //! * Every state-changing request carries the session's CSRF token (form field
 //!   `csrf` or header `X-CSRF-Token`).
 //! * The HTML login form itself is protected against login CSRF with a
@@ -15,8 +18,10 @@
 //! * Failed logins are rate limited per user+IP.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -24,7 +29,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use adctl_core::{validate, Role};
@@ -34,14 +39,28 @@ use crate::state::SharedState;
 
 pub const COOKIE: &str = "adctl_session";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
+    /// The raw id (only in the value `create` returns, for the cookie); the
+    /// store keeps and persists the SHA-256 of it instead.
     pub id: String,
     pub username: String,
     pub role: Role,
     pub csrf: String,
     pub ip: String,
-    last_seen: Instant,
+    /// Unix seconds of the last authenticated request.
+    last_seen: u64,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn hash_id(id: &str) -> String {
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, id.as_bytes()))
 }
 
 /// What handlers see about the caller.
@@ -74,60 +93,134 @@ pub fn random_hex(bytes: usize) -> String {
 
 pub struct SessionStore {
     idle: Duration,
+    /// Keyed by the SHA-256 of the session id.
     inner: Mutex<HashMap<String, Session>>,
+    path: Option<PathBuf>,
+    dirty: AtomicBool,
 }
 
 impl SessionStore {
+    /// In-memory only (tests).
     pub fn new(idle: Duration) -> Self {
         Self {
             idle,
             inner: Mutex::new(HashMap::new()),
+            path: None,
+            dirty: AtomicBool::new(false),
+        }
+    }
+
+    /// Sessions survive a restart: loaded from `path` (expired ones dropped)
+    /// and written back on login/logout and every few seconds after activity.
+    pub fn persistent(idle: Duration, path: PathBuf) -> Self {
+        let mut map = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(list) = serde_json::from_str::<Vec<Session>>(&text) {
+                let now = now_secs();
+                for s in list {
+                    if now.saturating_sub(s.last_seen) < idle.as_secs() {
+                        map.insert(s.id.clone(), s);
+                    }
+                }
+            }
+        }
+        Self {
+            idle,
+            inner: Mutex::new(map),
+            path: Some(path),
+            dirty: AtomicBool::new(false),
         }
     }
 
     pub fn create(&self, username: &str, role: Role, ip: &str) -> Session {
-        let s = Session {
-            id: random_hex(32),
+        let raw = random_hex(32);
+        let stored = Session {
+            id: hash_id(&raw),
             username: username.to_string(),
             role,
             csrf: random_hex(32),
             ip: ip.to_string(),
-            last_seen: Instant::now(),
+            last_seen: now_secs(),
         };
-        let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let idle = self.idle;
-        map.retain(|_, v| v.last_seen.elapsed() < idle);
-        map.insert(s.id.clone(), s.clone());
-        s
+        {
+            let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let (idle, now) = (self.idle.as_secs(), now_secs());
+            map.retain(|_, v| now.saturating_sub(v.last_seen) < idle);
+            map.insert(stored.id.clone(), stored.clone());
+        }
+        self.save();
+        Session { id: raw, ..stored }
     }
 
     /// Look up and refresh a session; expired sessions are dropped.
     pub fn touch(&self, id: &str) -> Option<CurrentUser> {
+        let key = hash_id(id);
+        let now = now_secs();
         let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let s = map.get_mut(id)?;
-        if s.last_seen.elapsed() >= self.idle {
-            map.remove(id);
+        let expired = now.saturating_sub(map.get(&key)?.last_seen) >= self.idle.as_secs();
+        if expired {
+            map.remove(&key);
+            self.dirty.store(true, Ordering::Relaxed);
             return None;
         }
-        s.last_seen = Instant::now();
+        let s = map.get_mut(&key)?;
+        s.last_seen = now;
+        self.dirty.store(true, Ordering::Relaxed);
         Some(CurrentUser {
             username: s.username.clone(),
             role: s.role,
             csrf: s.csrf.clone(),
             ip: s.ip.clone(),
-            session_id: s.id.clone(),
+            session_id: key,
         })
     }
 
+    /// `id` is `CurrentUser::session_id` (the stored hash).
     pub fn remove(&self, id: &str) {
         self.inner
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
+        self.save();
     }
 
     pub fn idle(&self) -> Duration {
         self.idle
+    }
+
+    /// Write the sessions out if anything changed since the last write.
+    pub fn save_if_dirty(&self) {
+        if self.dirty.swap(false, Ordering::Relaxed) {
+            self.save();
+        }
+    }
+
+    fn save(&self) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(path) = &self.path else {
+            return;
+        };
+        self.dirty.store(false, Ordering::Relaxed);
+        let list: Vec<Session> = {
+            let map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            map.values().cloned().collect()
+        };
+        let Ok(text) = serde_json::to_string(&list) else {
+            return;
+        };
+        let tmp = path.with_extension("json.tmp");
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .and_then(|_| std::fs::rename(&tmp, path));
+        if let Err(e) = written {
+            tracing::warn!("cannot persist sessions to {}: {e}", path.display());
+        }
     }
 }
 
@@ -316,7 +409,8 @@ const LOGIN_TOKEN_TTL: Duration = Duration::from_secs(15 * 60);
 /// Pre-session CSRF protection for `/login` (double submit with a signed
 /// cookie): the login page sets `adctl_login=<issued>.<nonce>.<hmac>` and
 /// puts `<nonce>` into a hidden field. The key is random per process, so
-/// tokens die with a restart, like sessions.
+/// pre-session login tokens die with a restart (a form open across a restart is
+/// simply reloaded); logged-in sessions are persisted and survive one.
 pub struct LoginCsrf {
     key: ring::hmac::Key,
 }
@@ -453,7 +547,8 @@ pub async fn require_session(
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_string();
-    let Some(user) = session_cookie(req.headers()).and_then(|id| state.sessions.touch(&id)) else {
+    let raw_id = session_cookie(req.headers());
+    let Some(user) = raw_id.as_deref().and_then(|id| state.sessions.touch(id)) else {
         return reject(&path, AppError::Unauthorized);
     };
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -468,7 +563,22 @@ pub async fn require_session(
         }
     }
     req.extensions_mut().insert(user);
-    next.run(req).await
+    let mut resp = next.run(req).await;
+    // Sliding cookie: it lives `idle` from the last request, not from the login
+    // (a fixed Max-Age ended an active session exactly 30 minutes after login).
+    // Not when the handler itself sets the session cookie (logout clears it).
+    if let Some(id) = raw_id {
+        let handler_sets_it = resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.as_bytes().starts_with(b"adctl_session="));
+        if !handler_sets_it {
+            resp.headers_mut()
+                .append(header::SET_COOKIE, set_cookie(&id, state.sessions.idle()));
+        }
+    }
+    resp
 }
 
 // ------------------------------------------------------------- extractors --
@@ -543,6 +653,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_survive_a_restart_and_are_stored_hashed() {
+        let dir = std::env::temp_dir().join(format!("adctl-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let idle = Duration::from_secs(1800);
+
+        let first = SessionStore::persistent(idle, path.clone());
+        let s = first.create("alice", Role::Admin, "10.0.0.1");
+        assert!(first.touch(&s.id).is_some());
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !on_disk.contains(&s.id),
+            "the raw session id must never be written"
+        );
+
+        // "restart": a new store reads the file
+        let second = SessionStore::persistent(idle, path.clone());
+        let user = second.touch(&s.id).expect("session survives a restart");
+        assert_eq!(user.username, "alice");
+        assert!(second.touch("0".repeat(64).as_str()).is_none());
+        second.remove(&user.session_id);
+        let third = SessionStore::persistent(idle, path.clone());
+        assert!(
+            third.touch(&s.id).is_none(),
+            "logout survives a restart too"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_sessions_are_not_restored() {
+        let dir = std::env::temp_dir().join(format!("adctl-sess-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let store = SessionStore::persistent(Duration::from_secs(1800), path.clone());
+        let s = store.create("bob", Role::Viewer, "10.0.0.2");
+        // a store with a zero idle limit treats everything on disk as expired
+        let none = SessionStore::persistent(Duration::from_secs(0), path);
+        assert!(none.touch(&s.id).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn login_csrf_round_trip() {

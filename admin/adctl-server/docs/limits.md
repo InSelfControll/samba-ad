@@ -99,7 +99,7 @@ addresses and the LAN DNS must delegate the AD zone to them.
 
 ## Smaller things to know
 
-- **Sessions are lost on restart** of the service; everyone logs in again.
+- **Sessions last 30 minutes from your last request** and survive a restart of the service. They are kept on the state volume under a hash of the session id. Logging out, or 30 minutes without any request, ends a session.
 - **Policy edits are YAML round trips.** The header comment block and the
   file mode are kept; inline comments inside the YAML body are not.
 - **One job per lane.** A second preview/apply/join while one runs is refused
