@@ -14,6 +14,15 @@ get which sudo commands, and which groups own or can access which directories.
 > not migrate production authentication until the pilot and recovery tests pass
 > on the real network ([docs/migration-runbook.md](docs/migration-runbook.md)).
 
+> **Reference environment (since 2026-12-05):** the domain runs on the
+> Kubernetes cluster (`ADK8S.INTERNAL`, DC pods on vlan11, admin web app at
+> `https://10.0.11.2:8443`) and every test machine joins that domain
+> ([docs/kubernetes.md](docs/kubernetes.md)). The controller host no longer runs
+> a domain: its container lab (`tests/lab`, `ad.example.com`) was stopped and
+> its Quadlets moved aside (data kept in `/var/lib/adlab`). The lab scripts and
+> `tests/acceptance.sh` remain for disposable local runs but are not the
+> reference any more.
+
 ## Layout
 
 | Path | What |
