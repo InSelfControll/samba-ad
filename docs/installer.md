@@ -41,7 +41,13 @@ library crate with a thin `main.rs`, and `adctl serve` calls
 between crates; the installed unit runs `/usr/local/sbin/adctl serve` with
 `/etc/adctl/adctl.env`. `adctl-server` itself is unchanged in behaviour (the
 only addition is `--askpass`/`ADCTL_ASKPASS`, so the helper no longer has to
-live inside a git checkout).
+live inside a git checkout). The installer always configures the `podman`
+execution backend (`ADCTL_BACKEND` is not written to `adctl.env`, the default);
+the same binary serves a Kubernetes-hosted domain from a container with
+`ADCTL_BACKEND=kubernetes` ([kubernetes.md](kubernetes.md#admin-web-app)),
+where `admin/deploy/k8s/entrypoint.sh` plays the installer's part for the
+managed repository (inventory seeded once, roles refreshed on every start,
+git-initialised).
 
 ## What `adctl install` does
 

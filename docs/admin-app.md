@@ -13,6 +13,7 @@ admin/
   adctl-server/    axum server: HTML pages (askama) + /api/v1 JSON + SSE jobs
   adctl-gui/       native desktop app (egui/eframe) on /api/v1, certificate pinning
   deploy/          adctl.service (systemd), askpass-file (SSH_ASKPASS helper)
+  deploy/k8s/      Containerfile + entrypoint for the Kubernetes deployment (k8s/admin)
   tests/smoke.sh   end-to-end test against the running service and the lab
   state/           (git-ignored) TLS cert, SSH key + known_hosts, audit log, job logs
 ```
@@ -41,6 +42,55 @@ limit, command timeout.
 On first start it generates a self-signed TLS certificate (`state/tls/`) and an
 ed25519 SSH key (`state/ssh/id_ed25519`). Browsers will warn about the
 certificate; the planned GUI pins it.
+
+### Execution backends (`ADCTL_BACKEND`)
+
+Everything adctl does *on a domain controller* is one operation: "run this
+argv inside DC *name*, with these environment variables and this stdin"
+(`adctl-server/src/backend.rs`, `Backend::run`). Two implementations exist and
+the rest of the server does not know which one it talks to:
+
+| `ADCTL_BACKEND` | What runs | DC names (`ADCTL_DCS`) | Credentials |
+|---|---|---|---|
+| `podman` (default; the lab, the installer's single-host deployment) | `podman exec [-i] [-e K=V]… <container> argv` on this host | container names (`dc1,dc2`, `samba-dc`) | root on the DC host |
+| `kubernetes` | the `pods/exec` subresource of the Kubernetes API over a websocket (`kube-rs`; no `kubectl` binary), container `ADCTL_K8S_CONTAINER` (`samba`) of the pod in `ADCTL_K8S_NAMESPACE` (`samba-ad`); variables are applied with `env K=V … argv` inside the pod (there is no `-e` in exec) | pod names (`samba-dc-dc1-0,samba-dc-dc2-0`) | the pod's ServiceAccount token in-cluster, `$KUBECONFIG` outside |
+
+Through this go: `kinit` (login), `adposix` (users, groups, members, audit,
+role lookup), `samba-tool` (setpassword, `drs showrepl`, `fsmo show`),
+`dc-health`, and the python helpers `adlist.py`, `adrepl.py` (replicate now,
+also the DC step of *Revoke now*), `adorg.py` (OUs, teams, moves, GPO links,
+lists), `adwin.py` (Windows accounts). Secrets stay on stdin in both cases;
+a Kubernetes exec with `stdin` is exactly what `kubectl exec -i` does. The exit
+code comes from the `Status` object the API server sends when the process ends
+(`NonZeroExitCode` → the code; command not found / container not running →
+reported in stderr, `code: None`), so `Output::success()` and `message()`
+behave as with podman. Timeouts abort the websocket.
+
+What does **not** go through the backend and therefore differs on Kubernetes:
+
+- **Backups**: with `ADCTL_K8S_BACKUP_CRONJOB=<name>` the Backups page shows
+  the `k8s/ops` backup CronJob (schedule, suspended or not, retained Jobs with
+  the bundle name/size/recipient parsed from each Job's pod log) and *Run
+  backup now* creates a Job from the CronJob's template (what `kubectl create
+  job --from=cronjob/…` does) and follows its log as an adctl job
+  (`kube_backup.rs`, `Step::Dynamic`). Key, schedule, retention and off-host
+  copy are read-only there (`BackupSettings::managed_by`, HTTP 400 on edit):
+  they live in the manifest. Without the variable, backups are "not
+  supported" as in a lab without a backup command.
+- **Join-state probes** of lab containers (`ansible_connection:
+  containers.podman.podman`) still use `podman exec` on the local host: they
+  are clients, not DCs, and exist only in the Podman lab. SSH probes and
+  onboarding are identical on both backends (the pod carries its own key).
+- The **SYSVOL sync** is not an adctl feature on either platform (systemd
+  timer / CronJob).
+
+`ADCTL_PUBLIC_URL` (new, both backends): the URL users reach the server at
+when it differs from `https://<bind>` — on Kubernetes the pod binds
+`0.0.0.0:8443` and is reached on its LAN attachment. It is used for the
+one-time download links, the Windows join script and as an extra TLS
+certificate name.
+
+Deployment on Kubernetes: [kubernetes.md, "Admin web app"](kubernetes.md#admin-web-app).
 
 ## Usage
 
@@ -264,7 +314,7 @@ Ansible resolves them; `adctl-core::inventory::Connection`):
 
 | Inventory | Probe | Result |
 |---|---|---|
-| member of `samba_dcs` | `podman exec <dc container> dc-health` (container = the host's short name among `--dc`, or the only one) | `dc_healthy` / `dc_unhealthy`; DCs are never probed as clients |
+| member of `samba_dcs` | `dc-health` in the DC through the configured backend (`podman exec <dc container>`, or `pods/exec` into the DC pod; the DC = the host's short name among `--dc`, or the only one) | `dc_healthy` / `dc_unhealthy`; DCs are never probed as clients |
 | `ansible_connection: containers.podman.podman` (the lab's `all.vars`) | `podman exec <ansible_host or name> adcli testjoin --domain=…` | `joined` / `not_joined` / `unreachable` (no such container) |
 | `ansible_connection: ssh` (Ansible's default) and/or `ansible_host`, `ansible_port`, `ansible_user`, `ansible_become` — what SSH onboarding writes | `ssh -i state/ssh/id_ed25519 -o UserKnownHostsFile=state/ssh/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes user@host -p port '/usr/sbin/adcli testjoin --domain=…'`, prefixed with `sudo -n` when `ansible_become: true` and the user is not root | `joined`; ssh exit 255 → `unreachable`; `sudo: a password is required` → `unknown` with a hint; otherwise `not_joined` |
 | `ansible_connection: local` or any other plugin | none | `unknown` with the reason |
@@ -504,7 +554,8 @@ screens for them call the same endpoints the web UI uses.
 ## Security notes
 
 - **Authentication**: `podman exec -i -e KRB5CCNAME=MEMORY:adctl dc1 kinit
-  <user>@REALM` with the password on stdin (memory credential cache, dies with
+  <user>@REALM` (or the equivalent `pods/exec` with `env KRB5CCNAME=…` on
+  Kubernetes) with the password on stdin (memory credential cache, dies with
   the process). Usernames must match `^[a-z_][a-z0-9_.-]{0,31}$` before they
   touch argv. Role from direct membership in the two groups via
   `adposix --json show`. Disabled accounts are rejected.
@@ -538,8 +589,11 @@ screens for them call the same endpoints the web UI uses.
   octal modes, inventory group names, host names/IPs, ports).
 - **Audit**: append-only JSON lines (`admin/state/audit.jsonl`, 0600) and the
   journal (`journalctl -u adctl`): user, IP, action, target, result, detail.
-- **Privilege**: the server runs as root on the DC host (it needs `podman exec`
-  and the Ansible venv); the unit applies `NoNewPrivileges`, `RestrictRealtime`,
+- **Privilege**: with the podman backend the server runs as root on the DC host
+  (it needs `podman exec` and the Ansible venv); on Kubernetes it runs as uid
+  65532 in its own namespace with no capabilities and an RBAC Role that allows
+  exec into the two DC pods only ([kubernetes.md](kubernetes.md#admin-web-app)).
+  The unit applies `NoNewPrivileges`, `RestrictRealtime`,
   `LockPersonality`, `UMask=0077`. Mount-namespace sandboxing
   (`ProtectSystem`, `ProtectKernelTunables/Modules`, `ProtectControlGroups`,
   `PrivateTmp`) must stay off: `podman exec` needs writable cgroups, and a

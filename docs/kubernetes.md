@@ -25,6 +25,9 @@ k8s/dc1, k8s/dc2/    one kustomize overlay per DC identity: name suffix, LAN IP,
 k8s/jobs/            provision-dc1 / join-dc2 one-shot Jobs (+ their PVCs)
 k8s/ops/             ServiceAccount+Role (pods/exec on the DC pods only), SYSVOL-sync
                      CronJob, encrypted backup CronJob, restore-test/ namespace
+k8s/admin/           the adctl web admin for this domain: its own namespace (PSA restricted),
+                     ServiceAccount + Roles (exec on the two DC pods, backup CronJob read),
+                     macvlan LAN address, PVC, seed ConfigMap, Deployment  ("Admin web app" below)
 ```
 
 ## Design rules (from the brief) and how they map
@@ -196,3 +199,185 @@ on Podman, through `kubectl exec … adposix` (`tests/k8s-pilot/50-seed.sh`).
 Not an issue: `subPath` mounts, capabilities under containerd, SELinux
 enforcing on the nodes (0 AVCs involving the DC containers), PSA warnings,
 probes, cgroup limits, `hostAliases`.
+
+## Admin web app
+
+> **Status: deployed and verified on the pilot cluster** (2026-12-05):
+> [tests/results/k8s-pilot-adctl-2026-12-05.md](../tests/results/k8s-pilot-adctl-2026-12-05.md),
+> `tests/k8s-pilot/84-admin-verify.sh`.
+
+The same `adctl` web admin that manages a Podman-hosted domain
+([admin-app.md](admin-app.md)) runs **inside the cluster** for a
+Kubernetes-hosted domain: `https://<admin LAN IP>:8443` (pilot:
+`https://10.0.11.2:8443`), login with an AD account that is a member of
+`linux-identity-admins` (read-write) or `linux-identity-viewers` (read-only),
+and the whole feature set — dashboard, Users, Groups/lists, Organization
+(OUs, teams, GPO links), Policy, Group permissions, Servers (join state, SSH
+onboarding, Windows join script), Domain controllers (health, replication,
+FSMO, backups), Jobs, Audit, Help.
+
+### Architecture
+
+```
+ browser ──https──▶ 10.0.11.2:8443  net1 (macvlan, fixed IP+MAC)  ┐
+                                                                    │ pod adctl (ns samba-ad-admin, uid 65532,
+ adk8s-client ◀──ssh (ansible, probes)── 10.0.11.2                 │ no caps, read-only rootfs)
+                                                                    │   /var/lib/adctl  = PVC adctl-state
+ API server ◀──https (ServiceAccount token)── eth0 (cluster net) ──┘   (repo+inventory git, audit, jobs, TLS, SSH key)
+      │ pods/exec  (RBAC: samba-dc-dc1-0, samba-dc-dc2-0 only)
+      ▼
+ samba-dc-dc1-0 / samba-dc-dc2-0 (ns samba-ad): adposix, samba-tool, kinit, dc-health, python helpers
+      │ batch: cronjobs/samba-backup get, jobs get/list/create, pods list, pods/log get
+      ▼
+ Backups page = the k8s/ops backup CronJob and its Jobs; "Run backup now" = a Job from its template
+```
+
+- **Execution backend.** `adctl-server` has an abstraction for "run this
+  argv inside DC *n*" with two implementations: `podman exec` (Podman hosts,
+  unchanged) and the Kubernetes `pods/exec` subresource over a websocket
+  (`kube-rs`; `ADCTL_BACKEND=kubernetes`, `ADCTL_K8S_NAMESPACE`,
+  `ADCTL_K8S_CONTAINER`, `ADCTL_DCS` = pod names). There is **no kubectl
+  binary in the image**: the pod authenticates to the API server with its
+  ServiceAccount token (outside a cluster, `$KUBECONFIG` works the same).
+  Environment variables for a command become `env K=V … argv` inside the
+  pod; secrets stay on stdin; the exit code comes from the exec `Status`.
+  Details: [admin-app.md, "Execution backends"](admin-app.md#execution-backends-adctl_backend).
+- **The app never talks LDAP/Kerberos to the DC IPs itself.** Every AD
+  operation, including the login `kinit`, is a command inside a DC pod. That
+  is why the macvlan host-isolation issue does not matter here: the pod
+  needs the API server (cluster network) and SSH to the Linux clients (LAN),
+  not the DCs' LAN addresses. Clients talk to the DCs as before.
+- **Own namespace `samba-ad-admin`**, Pod Security `restricted`. Nothing is
+  added to the DC namespace except a Role + RoleBinding; its design rules
+  (no Service/Ingress/LB for the DCs, `replicas <= 1`, nothing else running
+  there) stay as they are. The NodePort/LoadBalancer question is moot: the
+  admin UI gets a LAN address of its own (below) — the "no LB hiding DC
+  identities" rule is about DC traffic anyway.
+- **Reachability: a second Multus macvlan interface** (`k8s/admin/network-
+  attachment.yaml`, annotation `k8s.v1.cni.cncf.io/networks`), static IP
+  outside the DHCP pool with a fixed MAC (`02:00` + IPv4 hex), IPv6 off —
+  the same mechanism and conventions as the DCs, so the address is as stable
+  as theirs and there is no NodePort to remember. Unlike the DCs the LAN is
+  *added*: `eth0` stays on the cluster network (API server via the service
+  IP, cluster DNS), the pod's default route stays there, and only the LAN
+  subnet plus the explicit `routes` in the NAD (other VLANs your browsers
+  come from, via the LAN gateway) leave through `net1`. Never add a route
+  that covers the pod/service CIDRs (10.42/10.43 on k3s). Alternatives
+  considered: NodePort (k3s has no servicelb here; an odd port, ties the URL
+  to a node address) and `hostPort` (same). Known limitation: a node cannot
+  reach the macvlan address of a pod running on that node — irrelevant for
+  browsers, remember it when curling from a node.
+- **State on PVC `adctl-state`** (any RWO class; no xattr needs):
+  `repo/` (the Ansible tree refreshed from the image on every start + the
+  inventory, git-initialised, `adctl-server` commits into it), `state/`
+  (audit log, job logs, TLS cert/key, SSH key, pinned `known_hosts`),
+  `home/`. Deployment strategy `Recreate`: one pod at a time (RWO volume,
+  fixed MAC/IP).
+- **Seed instead of installer.** `admin/deploy/k8s/entrypoint.sh` does what
+  `adctl install` does for `/var/lib/adctl`: inventory `hosts.yml` created
+  once from ConfigMap `adctl-seed` (then owned by the administrators and the
+  app), `domain.yml` regenerated from the seed on every start,
+  `access_policy.yml`/`login_messages.yml` from the example inventory when
+  missing. The two files the roles read as secrets (`join_password`,
+  `breakglass_hash`) come from Secret `adctl-ansible-secrets`, created
+  imperatively from files/stdin, mounted read-only — never in a manifest.
+- **Onboarding Linux machines** works exactly as on a host: the pod has its
+  own ed25519 key (generated on first start into the PVC), scans and pins
+  the host key, installs its key with a one-time password (stdin/tmpfs),
+  runs the client playbook from the image's pinned Ansible venv
+  (`ansible-core 2.21.7`, `ansible.posix 2.2.2`, `community.general 14.1.0`)
+  with `ad_dc_ips`/realm of this domain from `domain.yml`. Join-state probes
+  of SSH hosts use the same key and `known_hosts`. The management user on
+  the client needs passwordless sudo for the *later* unattended policy
+  previews/applies (as a cloud image's default user has); the join itself
+  takes a one-time sudo password.
+- **Backups.** `ADCTL_K8S_BACKUP_CRONJOB=samba-backup`: the Backups page
+  shows the `k8s/ops` CronJob (schedule, suspended, retained runs with the
+  bundle name/size/recipient from each Job's pod log; next run computed for a
+  daily schedule) and *Run backup now* creates a Job from the CronJob's
+  template (`cronjob.kubernetes.io/instantiate: manual`, annotation
+  `samba-ad/started-by=<user>`, TTL 30 days) and follows its log as an adctl
+  job. Key, schedule, retention and off-host copy are **read-only** there
+  (`kubectl apply -k k8s/ops` changes them); the bundle list is "bundles of
+  the retained Jobs", not a listing of the backup PVC (no pod of the admin
+  namespace mounts it) — `kubectl -n samba-ad get jobs` and the reader pod of
+  `tests/k8s-pilot/70-backup-restore.sh` show the volume. The bundles stay in
+  the cluster: still not an off-site copy.
+
+### RBAC (`k8s/admin/rbac.yaml`), verified with `kubectl auth can-i --as=system:serviceaccount:samba-ad-admin:adctl`
+
+| In namespace `samba-ad` | Allowed | Why |
+|---|---|---|
+| `pods` get, `pods/exec` create+get | **only** `samba-dc-dc1-0`, `samba-dc-dc2-0` (`resourceNames`) | every AD operation is a command in a DC |
+| `cronjobs` get | only `samba-backup` | Backups page |
+| `jobs` get/list/create | all Jobs of the namespace | list the backup runs, Run backup now |
+| `pods` list, `pods/log` get | namespace-wide | find the backup Job's pod and read its log (`list` cannot be limited by `resourceNames`; it is metadata only and carries no exec right) |
+| everything else (secrets, delete/patch/create pods, statefulsets, other namespaces, cluster-wide, nodes) | **no** | |
+
+Add a pod name to both `resourceNames` lists when a DC identity is added.
+The pod runs as uid 65532 with `CapEff 0`, `NoNewPrivs 1`, a read-only root
+filesystem, `/tmp` and `/dev/shm` as tmpfs (one-time secret files), seccomp
+`RuntimeDefault`; the namespace enforces `restricted`.
+
+### Build and load the image (`admin/deploy/k8s/`)
+
+```bash
+cd admin && cargo build --release -p adctl              # the single adctl binary (adctl serve)
+admin/deploy/k8s/build.sh                                # podman build -> localhost/adctl:0.1.0-r1 (335 MB)
+tests/k8s-pilot/82-admin-load-image.sh localhost/adctl:0.1.0-r1   # no registry: ctr import + digest tag on both nodes
+```
+
+The Containerfile starts from the DC image's pinned Debian 13 base, installs
+`python3 python3-venv openssh-client git ca-certificates tini`, a venv from the
+fully pinned `requirements.txt`, the two collections at fixed versions, the
+repository's `ansible/` tree (roles, playbooks, filters, example inventory),
+the `adctl` binary and the entrypoint/wrapper/askpass scripts; `tini` is PID 1
+so a pod stops on SIGTERM in seconds. The build context is assembled in
+`admin/target/k8s-context` (the multi-GB `target/` never reaches the builder).
+With a registry: push and put the digest into `deployment.yaml`; without one,
+the digest reference is added in containerd exactly as for the DC image.
+
+### Deploy (what `tests/k8s-pilot/83-admin-deploy.sh` does)
+
+```bash
+# placeholders in k8s/admin: 192.0.2.2 (admin IP) + MAC, 192.0.2.10/.11 (DC IPs), 192.0.2.1 (gateway),
+# 198.51.100.0/24 (extra route), AD.EXAMPLE.COM/ad.example.com/EXAMPLE, LAN_PARENT_IFACE,
+# ADMIN_STORAGE_CLASS, the image digest
+kubectl apply -f k8s/admin/namespace.yaml
+kubectl -n samba-ad-admin create secret generic adctl-ansible-secrets \
+    --from-file=join_password=<file> --from-file=breakglass_hash=<file>
+kubectl apply -k k8s/admin
+kubectl -n samba-ad-admin rollout status deploy/adctl
+# accounts: adposix group ensure linux-identity-admins / -viewers, users as members (tests/k8s-pilot/81-admin-users.sh)
+```
+
+Open `https://<admin IP>:8443/` (self-signed certificate: its names are the
+bind address, `localhost`, the pod name and the `ADCTL_PUBLIC_URL` host).
+
+### Troubleshooting
+
+- `kubectl -n samba-ad-admin logs deploy/adctl`: the entrypoint lines
+  (inventory seeded, git), then `adctl-server: … backend kubectl -n samba-ad
+  exec samba-dc-dc1-0 -c samba`. `kubernetes client configuration: … not
+  found` = no ServiceAccount token (the Deployment mounts it with
+  `automountServiceAccountToken: true`; the SA itself has it off).
+- Login fails for everyone / DCs page says *pods "…" is forbidden* → RBAC:
+  `kubectl auth can-i create pods/samba-dc-dc1-0 --subresource=exec -n
+  samba-ad --as=system:serviceaccount:samba-ad-admin:adctl` must say `yes`.
+- A DC shows *unhealthy* with `Internal error occurred: … container not
+  found/not running` → the pod is restarting; it turns healthy again on its
+  own (verified by deleting `samba-dc-dc2-0` with the app open). Replication
+  `[ALL GOOD]` returns after the next cycle (4–5 min, see above).
+- Page unreachable at the LAN IP: `kubectl -n samba-ad-admin exec deploy/adctl
+  -- ip -br a` must show `net1` with the address; `ping` from a LAN host (not
+  from the node running the pod: macvlan isolation); `kubectl get
+  network-attachment-definitions -n samba-ad-admin`; Multus logs in
+  `kube-system`.
+- Onboarding stops at *confirm* with `sudo: a password is required`, or a
+  policy preview fails with *Missing sudo password* → the management user on
+  the client has no passwordless sudo (see Onboarding above).
+- *Backups are not available: CronJob … forbidden/not found* → `kubectl
+  apply -k k8s/ops` and the `adctl-backup` Role.
+- The pod was deleted/recreated: same TLS certificate, SSH key, audit log,
+  job history and inventory (PVC); sessions are gone (by design): log in
+  again.

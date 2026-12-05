@@ -99,7 +99,7 @@ api webadmin DELETE "/api/v1/groups/$G/members/$U" >/dev/null; [[ $CODE == 200 ]
 api webadmin DELETE "/api/v1/groups/$G" >/dev/null; [[ $CODE == 200 || $CODE == 204 ]] && ok "delete group $G" || fail "delete group -> $CODE $(cat "$TMP/out")"
 # adctl has no "delete user" (accounts are disabled, never deleted, by design): clean up in the DC
 DC samba-tool user delete "$U" >/dev/null 2>&1 && ok "cleanup: samba-tool user delete $U in the DC pod" || fail "user delete"
-DC adposix --json show "$U" | grep -q '"object": null' && ok "AD: $U gone" || fail "AD: $U still present"
+gone=$(DC adposix --json show "$U" 2>/dev/null); grep -q 'no such object' <<<"$gone" && ok "AD: $U gone" || fail "AD: $U still present: $gone"
 api webadmin GET /api/v1/dcs/audit | jq_ 'd["ok"]' | grep -q True && ok "adposix audit ok (no duplicate ids)" || fail "adposix audit"
 
 # ---- 4. policy -----------------------------------------------------------------
@@ -113,7 +113,11 @@ section "ssh onboarding of adk8s-client ($CLIENT) through the web app"
 api webadmin GET /api/v1/hosts | python3 -c 'import json,sys; assert not [h for h in json.load(sys.stdin) if h["name"]=="adk8s-client"]' 2>/dev/null \
   || { api webadmin DELETE "/api/v1/hosts/adk8s-client?group=production" >/dev/null; echo "   (adk8s-client removed from a previous run)"; }
 python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("Onb-"+"".join(secrets.choice(a) for _ in range(16))+"-5k")' > "$TMP/onb"; chmod 600 "$TMP/onb"
-vssh root@$CLIENT 'id onboard >/dev/null 2>&1 || useradd -m -G wheel onboard; systemctl is-active sshd' >/dev/null && ok "client: local sudo user 'onboard' present, sshd active" || fail "client prep"
+# management user like a cloud image's default user: passwordless sudo, so that the
+# unattended policy applies/previews adctl runs later need no stored password
+vssh root@$CLIENT 'id onboard >/dev/null 2>&1 || useradd -m -G wheel onboard
+  printf "onboard ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/onboard.tmp && visudo -cf /etc/sudoers.d/onboard.tmp >/dev/null && install -m 0440 /etc/sudoers.d/onboard.tmp /etc/sudoers.d/onboard && rm -f /etc/sudoers.d/onboard.tmp
+  systemctl is-active sshd' >/dev/null && ok "client: local management user 'onboard' (NOPASSWD sudo, like a cloud image's default user), sshd active" || fail "client prep"
 python3 -c 'import sys; print("onboard:" + open(sys.argv[1]).read().strip())' "$TMP/onb" | vssh root@$CLIENT chpasswd && ok "client: one-time password set via chpasswd on stdin" || fail "chpasswd"
 python3 -c 'import json,sys; print(json.dumps({"name":"adk8s-client","address":sys.argv[1],"port":22,"user":"onboard","auth":"password","password":open(sys.argv[2]).read().strip(),"groups":["production"]}))' "$CLIENT" "$TMP/onb" > "$TMP/ob.json"
 api webadmin POST /api/v1/onboard "$(cat "$TMP/ob.json")" > "$TMP/ob1.json"; [[ $CODE == 201 ]] && ok "onboard start: host key scanned ($(jq_ 'len(d["fingerprints"])' < "$TMP/ob1.json") fingerprints)" || fail "onboard start -> $CODE $(cat "$TMP/out")"
@@ -137,8 +141,15 @@ fi
 
 # ---- 6. DCs and backups ---------------------------------------------------------
 section "DCs and backups (Kubernetes backend, CronJob samba-backup)"
-api webadmin GET /api/v1/dcs > "$TMP/dcs.json"
-python3 -c "import json; d=json.load(open('$TMP/dcs.json')); assert [x['name'] for x in d['dcs']]==['samba-dc-dc1-0','samba-dc-dc2-0']; assert all(x['healthy'] for x in d['dcs']), d['dcs']; assert all(x['replication_ok'] for x in d['dcs']); assert len(d['fsmo'])==7, d['fsmo']" && ok "API: both DC pods healthy, replication [ALL GOOD] on both, 7 FSMO roles" || fail "dcs: $(cut -c1-400 < "$TMP/dcs.json")"
+# a DC pod restarted shortly before (previous run's resilience test) keeps the peer's last failed
+# pull in showrepl until the next replication cycle: 240-269 s measured (docs/kubernetes.md)
+for i in $(seq 1 40); do
+  api webadmin GET /api/v1/dcs > "$TMP/dcs.json"
+  python3 -c "import json; d=json.load(open('$TMP/dcs.json')); assert all(x['replication_ok'] for x in d['dcs'])" 2>/dev/null && break
+  [[ $i == 1 ]] && echo "   (waiting for drs showrepl [ALL GOOD] on both DCs: replication convergence after a DC restart)"
+  sleep 10
+done
+python3 -c "import json; d=json.load(open('$TMP/dcs.json')); assert [x['name'] for x in d['dcs']]==['samba-dc-dc1-0','samba-dc-dc2-0']; assert all(x['healthy'] for x in d['dcs']), d['dcs']; assert all(x['replication_ok'] for x in d['dcs']), [x['replication_summary'][:200] for x in d['dcs']]; assert len(d['fsmo'])==7, d['fsmo']" && ok "API: both DC pods healthy, replication [ALL GOOD] on both, 7 FSMO roles" || fail "dcs: $(cut -c1-400 < "$TMP/dcs.json")"
 api webadmin GET /api/v1/backups > "$TMP/bk.json"
 python3 -c "import json; d=json.load(open('$TMP/bk.json')); assert d['configured'] and 'CronJob samba-ad/samba-backup' in d['managed_by'], d['managed_by']; assert d['schedule_time']=='02:17' and d['schedule_enabled'] and d['timer']['installed'], d['timer']; print('   bundles:', [b['file'] for b in d['backups']]); print('   last run:', d['last_run'] and d['last_run']['status'], d['last_run'] and d['last_run']['finished'])" && ok "Backups API from the CronJob: configured, 02:17 daily, runs listed" || fail "backups: $(cut -c1-400 < "$TMP/bk.json")"
 before=$(jq_ 'len(d["backups"])' < "$TMP/bk.json")
@@ -155,7 +166,7 @@ page webadmin /audit >/dev/null; grep -q 'user.create' "$TMP/page.html" && grep 
 if [[ -z ${SKIP_RESILIENCE:-} ]]; then
 section "resilience: delete the app pod"
 cert1=$(echo | openssl s_client -connect ${BASE#https://} 2>/dev/null | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2)
-audit1=$(k -n $ANS exec deploy/adctl -- wc -l < /var/lib/adctl/state/audit.jsonl 2>/dev/null || k -n $ANS exec deploy/adctl -- sh -c 'wc -l < /var/lib/adctl/state/audit.jsonl')
+audit1=$(k -n $ANS exec deploy/adctl -- sh -c 'wc -l < /var/lib/adctl/state/audit.jsonl')
 pod1=$(POD)
 k -n $ANS delete pod "$pod1" --wait=false >/dev/null && ok "deleted app pod $pod1"
 k -n $ANS rollout status deploy/adctl --timeout=3m >/dev/null && ok "deployment rolled out a new pod: $(POD)" || fail "rollout after pod deletion"
@@ -214,7 +225,8 @@ k get ns $ANS -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforc
 section "DC namespace design rules untouched"
 [[ -z $(k -n $NS get svc,ingress -o name 2>/dev/null) ]] && ok "no Service/Ingress in samba-ad" || fail "Service/Ingress appeared in samba-ad"
 k get validatingadmissionpolicy samba-dc-single-replica >/dev/null 2>&1 && ok "ValidatingAdmissionPolicy samba-dc-single-replica present" || fail "admission policy missing"
-k -n $NS scale sts samba-dc-dc1 --replicas=2 2>&1 | grep -q "denied" && ok "scale samba-dc-dc1 to 2 still denied" || fail "scale to 2 not denied"
+out=$(k -n $NS scale sts samba-dc-dc1 --replicas=2 2>&1); r=$(k -n $NS get sts samba-dc-dc1 -o jsonpath='{.spec.replicas}')
+[[ $r == 1 ]] && echo "$out" | grep -qi "denied\|forbidden" && ok "scale samba-dc-dc1 to 2 still denied by the admission policy (replicas stay 1)" || fail "scale to 2: replicas=$r: $out"
 [[ $(k -n $NS get sts -o jsonpath='{.items[*].spec.replicas}') == "1 1" ]] && ok "both DC StatefulSets at replicas 1" || fail "sts replicas"
 k -n $NS get pods -l app.kubernetes.io/name=samba-dc -o jsonpath='{range .items[*]}{.metadata.name}={.status.podIP} {end}' 2>/dev/null | grep -q "samba-dc-dc1-0=$DC1_IP samba-dc-dc2-0=$DC2_IP" && ok "DC pods keep their LAN IPs $DC1_IP/$DC2_IP" || ok "DC pod IPs: $(k -n $NS get pods -o wide | grep samba-dc | awk '{print $1"="$6}' | tr '\n' ' ')"
 k -n $ANS get svc,ingress -o name 2>/dev/null | grep -q . && fail "Service/Ingress in $ANS" || ok "admin app reached via its macvlan address only (no Service/Ingress/NodePort)"
