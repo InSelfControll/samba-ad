@@ -16,30 +16,195 @@ Playbook `ansible/playbooks/linux-clients.yml` runs, in order:
    directories with access and default ACLs, never recursive.
 
 Tested on Rocky Linux 9 (SSSD 2.9), Debian 13 (SSSD 2.10), Ubuntu 20.04
-(SSSD 2.2) and openSUSE Leap 15.6 (SSSD 2.10, `pam-config`, AppArmor enforcing). A second run
-produces `changed=0` (test B09).
+(SSSD 2.2), Ubuntu 24.04 (SSSD 2.9.4, OpenSSH 9.6), Ubuntu 26.04 (SSSD 2.12,
+OpenSSH 10.2) and openSUSE Leap 15.6 (SSSD 2.10, `pam-config`, AppArmor
+enforcing). A second run produces `changed=0` (test B09).
 
 ## Login access policy: decision
 
-**SSSD `access_provider = simple` + `simple_allow_groups`**, generated from
-`access_policy`. Chosen over:
-- `access_provider = ad` + `ad_access_filter`: LDAP filter strings are harder
-  to review and to derive from the data model.
-- `sshd AllowGroups` / `pam_access`: they would be a second mechanism doing the
-  same job, which the brief rules out.
+**SSSD `access_provider = ad` + `ad_access_filter`** rendered from
+`access_policy` (the login groups' DNs, nested membership), since 2026-12-04;
+`access_provider = simple` + `simple_allow_groups` stays available as a
+fallback (`sssd_access_provider: simple`). Details, measurements and the
+reasons: [Access provider](#access-provider) below. Rejected either way:
+`sshd AllowGroups` / `pam_access`, a second mechanism doing the same job,
+which the brief rules out.
 
 Unauthorized users are rejected in the PAM account phase. Test B02 checks 9
-user/host combinations across production and staging.
+user/host combinations across production and staging; B13 (account state for
+key logins) and B14 (nested groups) cover what the `ad` provider adds.
+
+<a name="access-provider"></a>
+## Access provider: why `ad`, how the DNs are resolved, OU moves, offline
+
+### Why `simple` was not enough
+
+With `access_provider = simple` only group *names* are checked. The account
+**state** (disabled, expired) was enforced by the KDC, i.e. only for
+**password** logins. Measured in the lab on client3 (Rocky 9, SSSD 2.9.9)
+before the change: `dave` disabled in AD (`userAccountControl` 0x2) still
+logged in with an SSH **public key** (`KEYLOGIN-OK`), because a key login never
+asks the KDC and `simple` does not look at the account.
+
+With `access_provider = ad` the PAM account phase runs SSSD's AD access check:
+
+| Check | Where it comes from | Effect |
+|---|---|---|
+| `userAccountControl` ACCOUNTDISABLE | cached user entry, refreshed at each login (`pam_id_timeout` 5 s) | disabled account refused, key or password (`pam_sss(sshd:account): Access denied … 6`) |
+| `accountExpires` in the past | same | refused; for password logins SSSD also prints `pam_account_expired_message` |
+| `ad_access_filter` | live LDAP search of the user with the filter | member (direct or nested) of a login group → allowed, else refused |
+| Windows logon-rights GPOs | **not evaluated** (`ad_gpo_access_control = disabled`) | login authorization stays defined only by `access_policy` `login_groups`; a SYSVOL/GPO processing failure can never deny Linux logins |
+
+Measured (`tests/acceptance.sh` B13/B14, `tests/lab/access-matrix.sh`,
+`tests/vm-pilot/access_matrix.sh`; per-client tables in
+`tests/results/vm-pilot-2026-12-05-access-provider-ubuntu.md`): on Rocky 9,
+Debian 13, Ubuntu 20.04/24.04/26.04, openSUSE Leap 15.6 and NixOS 25.11 a
+disabled, expired or unauthorized account is refused for key **and** password
+logins, an enabled member of a login group or of a group nested in one is
+allowed with both. One bound: SSSD answers a login's account check from the
+user entry it refreshed at that user's **previous** lookup if that is younger
+than `pam_id_timeout` (5 s); a key login within 5 s of the previous one may
+therefore still pass once right after the disable. This is the same 5 s bound
+as in the [revocation SLA](#revocation).
+
+Locked-out accounts (`lockoutTime`, `lockoutThreshold` is 0 by default in
+Samba): the KDC refuses them (password logins get the "disabled" text), SSSD's
+AD access check does not read `lockoutTime`, so a key login of a locked-out but
+enabled account is not stopped by it. Not measured (lockout is off in the lab).
+
+Unchanged decisions: `ldap_id_mapping = false` everywhere (`true` would
+replace the AD `uidNumber`/`gidNumber` with SID-derived IDs and break file
+ownership, `adposix`, the migration map and the NixOS/macOS clients), and
+`ad_gpo_access_control = disabled` (above).
+
+### How the filter is built: the host resolves the DNs itself
+
+`ad_access_filter` needs **distinguished names**, not names. They are never
+written into the data model: the policy keeps `login_groups` as names, and
+every host resolves them when the role runs. `sssd_client` installs
+`/usr/local/sbin/ad-access-filter` (`roles/sssd_client/files/ad-access-filter.py`,
+Python 3, standard library) and runs it twice: `resolve` **before** `sssd.conf`
+is touched (the play fails here if a login group does not exist in AD or is a
+distribution list, which has no security SID and could never grant login),
+then `write` after `sssd.conf` is installed. The lookup authenticates as the
+**machine**: `kinit -k -t /etc/krb5.keytab HOST$` into a private credential
+cache, `ldapsearch -Y GSSAPI -N` (`-N`: Debian's libldap otherwise
+canonicalises the DC name through reverse DNS and asks the KDC for the wrong
+service principal; Red Hat ships `SASL_NOCANON on`) against the DCs of
+`ad_server` in order, with `adcli info` as the fallback list. Packages added
+per family: `openldap-clients cyrus-sasl-gssapi` (RHEL), `ldap-utils
+libsasl2-modules-gssapi-mit` (Debian/Ubuntu), `openldap2-client
+cyrus-sasl-gssapi` (SUSE). No password anywhere, nothing secret in any argv.
+
+The result is `/etc/sssd/conf.d/50-ad-access-filter.conf` (same mode and group
+as `sssd.conf`), validated with `sssctl config-check -c sssd.conf -s <conf.d
+candidate>` where that sssctl can, and written only when its content differs,
+so a second run is `changed=0`:
+
+```
+# login_groups: linux-login-all linux-login-production
+[domain/ad.example.com]
+#   linux-login-all = CN=linux-login-all,CN=Users,DC=ad,DC=example,DC=com
+#   linux-login-production = CN=linux-login-production,CN=Users,DC=ad,DC=example,DC=com
+ad_access_filter = DOM:ad.example.com:(|(memberOf:1.2.840.113556.1.4.1941:=CN=linux-login-all,CN=Users,DC=ad,DC=example,DC=com)(memberOf:1.2.840.113556.1.4.1941:=CN=linux-login-production,CN=Users,DC=ad,DC=example,DC=com))
+```
+
+Two things found while building it:
+
+- `1.2.840.113556.1.4.1941` (LDAP_MATCHING_RULE_IN_CHAIN) is evaluated by
+  Samba (verified with `ldbsearch` on dc1: `gina`, member only of
+  `linux-login-nested`, matches `linux-login-all`), so nesting of any depth is
+  one filter clause per login group.
+- SSSD reads an optional `DOM:<domain>:` / `FOREST:<forest>:` prefix of
+  `ad_access_filter` by cutting at the **first colon**. A bare filter that
+  contains the matching-rule OID is therefore rejected as an unknown keyword
+  (`Keyword in filter … did not match expected format`) and SSSD **denies
+  everyone** (`No filter set. Access is denied`) - fail-closed, measured on
+  Debian 13 before the `DOM:` prefix was added. With the prefix the remainder
+  is taken verbatim.
+
+Filter values are RFC 4515-escaped (`( ) * \`); DNs that `ldapsearch` returns
+base64-encoded are decoded. An empty group list or an empty filter is never
+written: with the `ad` provider an empty filter would allow every AD account.
+
+`sssd.conf` itself only says `access_provider = ad` (and names the groups in a
+comment); without the snippet `ad_access_filter` would be unset. SSSD with the
+`ad` provider and no filter allows every account that is enabled and not
+expired, so the role never leaves that state: `resolve` fails before
+`sssd.conf` changes, and the snippet is written in the same play.
+
+### OU moves and renames: the DN changes
+
+Moving a login group to another OU, renaming it, or moving/renaming its OU
+gives it a new DN; the hosts' filters then name an object that no longer
+exists and the group's members are **refused** (never let in) until the filter
+follows. Three mechanisms close that window:
+
+1. **adctl re-applies at once.** When adctl moves a group that is a login
+   group (Organization page, bulk move, team removal) or renames/re-parents an
+   OU that contains one, it starts a `Policy re-apply on <hosts> (login group
+   DN changed: <group>)` job limited to the hosts whose effective policy lists
+   the group, and says so in the answer (`policy re-apply job … started for
+   client1, client2`). If another Ansible job is running at that moment the
+   answer carries a `WARNING` naming the locked-out group and hosts and asks
+   for **Policy → Apply**; the audit log records `policy.reapply_after_move`.
+   Test: `admin/tests/smoke.sh` moves `linux-login-production` to another OU
+   and back: both moves start a job, the job succeeds, client2's filter holds
+   the new DN, `alice` logs in to client2 in between, client3 (staging, does
+   not list the group) is untouched.
+2. **Every role run re-resolves.** Nothing is cached in the inventory; a
+   `Policy → Apply` or any playbook run fixes a stale DN.
+3. **`ad-access-filter.timer` on each host** (`sssd_access_filter_refresh`,
+   default `1h`; `""` disables) runs `ad-access-filter refresh`: it
+   re-resolves the groups recorded in the snippet header and, only when a DN
+   changed, rewrites the snippet and `systemctl try-restart sssd`. The window
+   for a move made with RSAT/`samba-tool` is therefore at most the refresh
+   interval (plus the 2 min randomised delay). A lookup failure keeps the
+   current file (`--keep-on-failure`): stale DNs deny, they never allow.
+
+### Offline behaviour (DCs unreachable)
+
+With the `ad` provider SSSD evaluates the filter **online** at every login and
+stores the verdict in the user's cache entry; offline it uses that stored
+verdict (a user who was allowed before stays allowed, one who was never
+allowed stays denied) and the cached `userAccountControl`/`accountExpires`.
+So offline behaviour is the same as with `simple` (test B08): a user disabled
+*after* his last successful login still logs in with cached credentials until
+the host reconnects or `offline_credentials_expiration` passes; a user who was
+disabled and *then* looked up online (a refused login attempt) has the disabled
+bit in the cache and is refused offline as well. Users who were never
+authorized stay denied; break-glass is unaffected. B08 expectations are
+unchanged.
+
+### Break-glass and local users
+
+`pam_localuser` (RHEL profile, Debian `ad-sss` profile, NixOS
+`local-users-skip-sss`) lets `/etc/passwd` accounts skip `pam_sss` in the
+account phase, and SSSD's `filter_users` hides them from the domain, so the
+access provider never sees them. Verified with SSSD stopped (B08, NixOS
+`verify.sh breakglass`).
+
+### Fallback: `sssd_access_provider: simple`
+
+Set it in the inventory's `group_vars/all` to get the previous rendering
+(`simple_allow_groups`, names, no DN resolution, no snippet, no timer; the role
+removes the snippet and the timer). adctl shows the provider in use on the
+Policy and Group permissions pages and skips the automatic re-apply with it.
+Known cost: disabled accounts are only refused for password logins. NixOS:
+`services.sambaAdClient.accessProvider = "simple"`. macOS (`dsconfigad`): not
+applicable; the Directory Utility enforces its own `allowed admin groups` and
+account state, see [macos-clients.md](macos-clients.md).
 
 <a name="gpo"></a>
 ### SSSD and AD GPO access control
 
 SSSD evaluates Windows logon-rights GPOs (*Allow log on locally*, *Deny log on
 through RDS*, …) **only** with `access_provider = ad`, where the default is
-`ad_gpo_access_control = enforcing`. With the `simple` provider no GPO is
-evaluated. The template still sets `ad_gpo_access_control = disabled`
-explicitly, so a future switch to the `ad` provider can't silently start
-enforcing Windows GPOs on Linux. Windows GPO administration stays separate
+`ad_gpo_access_control = enforcing`. The template sets
+`ad_gpo_access_control = disabled` explicitly with either provider: Windows
+logon-right GPOs must not govern Linux (login authorization has one source,
+`access_policy` `login_groups`), and `enforcing` would deny every login
+whenever SYSVOL/GPO processing fails. Windows GPO administration stays separate
 ([windows-administration.md](windows-administration.md)).
 
 ## Identity
@@ -57,7 +222,10 @@ migration.
 
 Created on first login from `unixHomeDirectory`, mode 0700, owned
 `user:primary-group` (test B03). On RHEL it's done by `pam_oddjob_mkhomedir`,
-so SELinux labels are correct. On Debian it's `pam_mkhomedir`.
+so SELinux labels are correct. On Debian/Ubuntu it's `pam_mkhomedir` through
+the role's own pam-auth-update profile `ad-mkhomedir` (`umask=0077`; the stock
+profile follows `login.defs`, which gave 0755 on Ubuntu 20.04 and 0750 on
+24.04/26.04), on SUSE `pam-config --mkhomedir-umask=0077`.
 
 <a name="revocation"></a>
 ## Cache, revocation and offline behaviour
@@ -209,6 +377,8 @@ a revocation. For high-risk accounts, set `cache_credentials = false` on
 sensitive host groups (no offline logins) or shorten `offline_credentials_expiration`.
 
 **Break-glass** keeps working with every DC offline (verified in B08).
+The `ad` access provider does not change any of this
+([offline behaviour](#access-provider)).
 
 <a name="login-messages"></a>
 ## Login messages for disabled and expired accounts
@@ -272,7 +442,7 @@ Identical on Rocky 9 and Debian 13 except for the method list in the last line.
 | (b) disabled user, **wrong** password | **same as (a)** — the message is shown |
 | (b′) enabled user, wrong password | `Permission denied (…)` only |
 | (c) nonexistent user | `Permission denied (…)` only |
-| (d) enabled user not in a login group (erin) | `Permission denied (…)` only — denied in the PAM account phase (`simple_allow_groups`), no state text |
+| (d) enabled user not in a login group (erin) | `Permission denied (…)` only — denied in the PAM account phase (`ad_access_filter`; `simple_allow_groups` with the simple provider), no state text |
 | (f) `accountExpires` in the past, correct password | `Permission denied. Server message: Your account has expired. Contact IT.` then `Permission denied (…)` |
 | (e) offline (DCs paused), disabled user with cached credentials | `Authenticated with cached credentials, your cached password will expire at: …` then **login succeeds** — unchanged B08 behaviour; wrong password offline: plain denial; after reconnect the disabled text appears |
 
@@ -312,6 +482,23 @@ Lab note: `adposix` writes to dc1; a client whose SSSD is bound to dc2 sees a
 disable/enable only after DRS replication (seconds). B11 waits for dc2 before
 testing (`wait_uac`). Two unrelated-looking results during development (an
 enabled user shown as disabled, a disabled user logging in) were this lag.
+
+<a name="ubuntu-24-26"></a>
+## Ubuntu 24.04 and 26.04
+
+Both were onboarded through adctl's SSH onboarding flow into the pilot domain
+(`tests/results/vm-pilot-2026-12-05-access-provider-ubuntu.md`). What the newer
+images needed from the roles:
+
+| Found on | What | Fix |
+|---|---|---|
+| Ubuntu 24.04 (and 26.04's `render` group) | uid/gid **990**, the break-glass default, is taken by `fwupd-refresh` | `local_breakglass` checks who holds `breakglass_uid`; if another account does, the user is created with a free system uid instead of failing the play (`id breakglass` → 999 on both) |
+| Debian 13, Ubuntu 24.04, 26.04 | SSSD ships socket-activated responders (`sssd-nss.socket`, `sssd-pam.socket`, `sssd-pam-priv.socket`, `sssd-pac.socket`); with `services = nss, pam` in `sssd.conf` the monitor binds the sockets itself and the socket units **fail at boot** (`Failed to listen on sssd-nss.socket`), leaving the system degraded | `sssd_client` disables those socket units (and `reset-failed`s them) wherever they exist; the responders stay explicit in `services` on every distribution |
+| Ubuntu 26.04 | 103 AppArmor profiles enforcing incl. coreutils' `who`; `who` is **denied** `/etc/passwd` and `/etc/nsswitch.conf` at every SSH login (profile `who`, Ubuntu's own profile, 4 denials per login) | not caused by the roles (nothing of sssd/sshd/pam/sudo is denied; Ubuntu 24.04 has 0 denials); documented, nothing changed |
+| Ubuntu 24.04 (OpenSSH 9.6), 26.04 (OpenSSH 10.2) | `pam-auth-update` profile `ad-sss`, `/etc/ssh/sshd_config.d/*.conf` include, `KbdInteractiveAuthentication` | unchanged: both work as on Debian 13 (`sshd -T` shows `kbdinteractiveauthentication yes`, `common-auth` has the `pam_echo` step) |
+| OpenSSH ≥ 9.8 (Debian 13, Rocky 9.9, Ubuntu 26.04, NixOS) | `PerSourcePenalties` (default on): three refused logins from one source in a row make sshd **drop the next connections** from that source for a while (`Connection closed/reset by peer`) | affects the tests, not the roles: the lab clients get a lab-only `PerSourcePenalties no` drop-in (`tests/lab/Containerfile.*`), the pilot matrix pauses 16 s after each refused login |
+| Ubuntu 20.04, 24.04, 26.04 | `pam_mkhomedir` without `umask=` follows the distribution's `HOME_MODE`/`UMASK`: homes created at first login were **0755** on 20.04 and **0750** on 24.04/26.04 (Debian 13: 0700) | `sssd_client` enables its own pam-auth-update profile `ad-mkhomedir` (`pam_mkhomedir.so umask=0077`, `Conflicts: mkhomedir`) instead of the stock `mkhomedir`, so Debian-family homes are 0700 like RHEL/SUSE. Existing homes keep their mode (the roles never change existing data) |
+| Ubuntu 26.04 | Python 3.14, SSSD 2.12, `sssd.conf` 0640 root:sssd (unit `chmod g+r`), packages keep the 24.04 names | nothing to change |
 
 <a name="sudo-on-suse"></a>
 ## sudo on openSUSE/SLES

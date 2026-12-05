@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Copy of the stock "mkhomedir" profile (libpam-modules) with umask=0077: a home
+# directory created at first login is 0700, as on RHEL (oddjob-mkhomedir) and
+# SUSE (pam-config --mkhomedir-umask=0077). Without it pam_mkhomedir follows the
+# distribution's HOME_MODE/UMASK: 0755 on Ubuntu 20.04, 0750 on 24.04/26.04,
+# 0700 on Debian 13 (measured). Enabled instead of "mkhomedir" (Conflicts), via
+# pam-auth-update. docs/linux-clients.md#home-directories
+Name: Create home directory on login (AD clients, 0700)
+Default: yes
+Priority: 900
+Conflicts: mkhomedir
+Session-Type: Additional
+Session-Interactive-Only: yes
+Session:
+	optional			pam_mkhomedir.so umask=0077

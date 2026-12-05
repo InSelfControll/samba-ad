@@ -61,6 +61,11 @@ let
     "--keep-on-failure" "--restart" "--no-validate"
   ] ++ map (s: "--server=${s}") cfg.adServers ++ loginGroups);
 
+  # cache times derived from ONE window, exactly like roles/sssd_client/defaults
+  window = if cfg.entryCacheTimeout != null then cfg.entryCacheTimeout else cfg.revocationWindow;
+  entryCache = lib.max (window / 2) 10;
+  pamIdTimeout = lib.min 5 (window / 4);
+
   msg = cfg.loginMessages;
   disabledMessage = if msg.revealBeforePassword then msg.disabled else msg.refused;
   oneLine = m: builtins.match "[^[:cntrl:]]{1,200}" m != null;
@@ -135,7 +140,21 @@ in
         follows, its members are refused). systemd time span; "" disables.
       '';
     };
-    entryCacheTimeout = lib.mkOption { type = lib.types.ints.positive; default = 300; };
+    revocationWindow = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 300;
+      description = ''
+        Same knob as the role's sssd_revocation_window (docs/linux-clients.md#revocation):
+        the longest time (s) a host that can reach a DC keeps using cached identity
+        data after AD changed. entry_cache_timeout, memcache_timeout,
+        refresh_expired_interval, pam_id_timeout and pac_lifetime derive from it.
+      '';
+    };
+    entryCacheTimeout = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Deprecated: the old name of revocationWindow.";
+    };
     offlineCredentialsDays = lib.mkOption { type = lib.types.ints.unsigned; default = 1; };
     breakglassUser = lib.mkOption { type = lib.types.str; default = "breakglass"; };
     commandPrefix = lib.mkOption {
@@ -249,8 +268,8 @@ in
         # Windows logon-rights GPOs are never evaluated on Linux, with either provider.
         ad_gpo_access_control = disabled
         cache_credentials = true
-        entry_cache_timeout = ${toString cfg.entryCacheTimeout}
-        refresh_expired_interval = ${toString (cfg.entryCacheTimeout * 3 / 4)}
+        entry_cache_timeout = ${toString entryCache}
+        refresh_expired_interval = ${toString (entryCache * 3 / 4)}
         krb5_store_password_if_offline = false
         account_cache_expiration = ${toString (lib.max cfg.offlineCredentialsDays 1)}
         dyndns_update = true
@@ -261,6 +280,7 @@ in
         ignore_group_members = false
 
         [nss]
+        memcache_timeout = ${toString entryCache}
         filter_users = root, ${cfg.breakglassUser}
         filter_groups = root, wheel, sudo, adm, ${cfg.breakglassUser}
         # AD loginShell is an FHS path (/bin/bash) that does not exist on NixOS:
@@ -268,7 +288,14 @@ in
         allowed_shells = *
         shell_fallback = /run/current-system/sw/bin/bash
 
+        [pac]
+        # the stored PAC of the previous login must not answer the next login's
+        # group/account lookup (docs/linux-clients.md#revocation)
+        pac_lifetime = ${toString pamIdTimeout}
+
         [pam]
+        pam_id_timeout = ${toString pamIdTimeout}
+        pam_initgroups_scheme = always
         offline_credentials_expiration = ${toString cfg.offlineCredentialsDays}
         offline_failed_login_attempts = 3
         offline_failed_login_delay = 5

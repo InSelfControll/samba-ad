@@ -373,17 +373,25 @@
         owner: root
         group: root
         mode: "0644"
-    - name: Enable ad-sss and pam_mkhomedir profiles, disable the stock sss profile
+    - name: Profile "ad-mkhomedir" for pam-auth-update (pam_mkhomedir with umask=0077)
+      ansible.builtin.template:
+        src: pam-configs-ad-mkhomedir.j2
+        dest: /usr/share/pam-configs/ad-mkhomedir
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Enable the ad-sss and ad-mkhomedir profiles, disable the stock sss and mkhomedir profiles
       ansible.builtin.command:
-        argv: [pam-auth-update, --package, --disable, sss, --enable, ad-sss, --enable, mkhomedir]
+        argv: [pam-auth-update, --package, --disable, sss, --disable, mkhomedir, --enable, ad-sss, --enable, ad-mkhomedir]
       # --package + a non-interactive debconf frontend so pam-auth-update never
       # blocks on a prompt (e.g. when it detects a locally edited common-auth);
       # without this it can hang forever waiting on the debconf readline UI.
       environment:
         DEBIAN_FRONTEND: noninteractive
       changed_when: false   # idempotent; reported via the checks below
-    - name: Verify mkhomedir is in the PAM session stack
-      ansible.builtin.command: grep -q pam_mkhomedir.so /etc/pam.d/common-session
+    - name: Verify pam_mkhomedir with umask=0077 is in the PAM session stack
+      ansible.builtin.command:
+        argv: [grep, -q, "pam_mkhomedir.so umask=0077", /etc/pam.d/common-session]
       changed_when: false
     - name: Verify the PAM auth stack has pam_sss followed by the pam_echo step
       ansible.builtin.command:
@@ -460,6 +468,34 @@
   ansible.builtin.command:
     argv: [/usr/sbin/sshd, -t]
   changed_when: false
+
+# Debian/Ubuntu ship socket-activated responder units (sssd-nss.socket, …).
+# sssd.conf names the responders in `services`, so the monitor starts them and
+# binds their sockets itself; the socket units then fail at boot ("Failed to
+# listen on sssd-nss.socket", seen on Debian 13 and Ubuntu 24.04/26.04) and the
+# system shows as degraded. Keep the explicit responders, drop the sockets.
+- name: Socket-activation units of the responders named in services
+  ansible.builtin.command:
+    argv: [systemctl, list-unit-files, --no-legend, "sssd-*.socket"]
+  register: _sssd_sockets
+  changed_when: false
+  check_mode: false
+
+- name: Disable the responder socket units that conflict with services = nss, pam
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ _sssd_sockets.stdout_lines | map('split') | map('first') | select('match', '^sssd-(nss|pam|pam-priv|pac)\\.socket$') | list }}"
+  register: _sssd_socket_off
+  failed_when: false
+
+- name: Forget the failed state of those socket units and of sssd-pac.service
+  ansible.builtin.command:
+    argv: [systemctl, reset-failed, "sssd-nss.socket", "sssd-pam.socket", "sssd-pam-priv.socket", "sssd-pac.socket", "sssd-pac.service"]
+  when: _sssd_socket_off is changed
+  changed_when: false
+  failed_when: false
 
 - name: Start sssd
   ansible.builtin.service:

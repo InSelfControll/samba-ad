@@ -23,18 +23,24 @@ key_login() { ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHost
   -o BatchMode=yes -o ConnectTimeout=15 "$1@$H" 'echo LOGIN-OK' 2>&1; }
 verdict() { [[ $1 == *LOGIN-OK* ]] && echo allow || echo deny; }
 row() { # user method state output
-  printf '| %s | %s | %s | **%s** | %s |\n' "$1" "$2" "$3" "$(verdict "$4")" \
+  local v; v=$(verdict "$4")
+  printf '| %s | %s | %s | **%s** | %s |\n' "$1" "$2" "$3" "$v" \
     "$(echo "$4" | grep -v '^$' | grep -vi 'authenticated to\|Connection to\|Transferred\|Bytes per second\|Permanently added' | tail -1 | cut -c1-90 | sed 's/|/\\|/g')"
+  # OpenSSH >= 9.8 PerSourcePenalties: 3 failed authentications from one source in a
+  # row block the next connections for a while; let the penalty decay after each denial
+  [[ $v == deny ]] && sleep 16
 }
 case_user() { row "$1" password "$2" "$(pw_login "$1")"; row "$1" key "$2" "$(key_login "$1")"; }
 uac() { $DC "podman exec samba-dc ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=dave)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'" 2>/dev/null; }
 wait_dc2() { for _ in $(seq 1 30); do [[ $(./vssh root@10.0.11.8 "podman exec samba-dc ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=dave)' userAccountControl 2>/dev/null | sed -n 's/^userAccountControl: //p'" 2>/dev/null) == "$1" ]] && return 0; sleep 2; done; return 1; }
 
-echo "### $LABEL ($(r 'sed -n s/^PRETTY_NAME=//p /etc/os-release | tr -d \"'); SSSD $(r 'sssd --version'); $(r 'ssh -V 2>&1 | cut -d, -f1'); $(r 'grep -hE "^access_provider" /etc/sssd/sssd.conf /var/lib/sssd/sssd.conf 2>/dev/null | head -1 | tr -d " "))"
+os=$(r "sed -n 's/^PRETTY_NAME=//p' /etc/os-release" | tr -d '"'); sv=$(r 'sssd --version'); ov=$(r 'ssh -V 2>&1' | cut -d, -f1)
+ap=$(r 'grep -hE "^access_provider" /etc/sssd/sssd.conf /var/lib/sssd/sssd.conf 2>/dev/null' | head -1 | tr -d ' ')
+echo "### $LABEL ($os; SSSD $sv; $ov; $ap)"
 echo
 echo "| user | method | account state | result | last line |"
 echo "|---|---|---|---|---|"
-case_user alice "allowed (linux-login-production)"
+row alice password "allowed (linux-login-production)" "$(pw_login alice)"
 case_user erin "no login group"
 case_user gina "nested group only (linux-login-nested in linux-login-all)"
 case_user hank "accountExpires in the past"
@@ -49,4 +55,4 @@ wait_dc2 "$uac0" || echo "warning: dc2 did not replicate the enable"
 sleep 6
 row dave password "re-enabled" "$(pw_login dave)"
 echo
-echo "server side: $(r 'journalctl --no-pager -o cat 2>/dev/null | grep -E "pam_sss\(sshd:account\)" | tail -1 | cut -c1-120')"
+echo "server side: $(r 'journalctl --no-pager -o cat -n 400' | grep -E 'pam_sss.sshd:account' | tail -1 | cut -c1-120)"

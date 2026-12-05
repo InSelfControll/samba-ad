@@ -86,6 +86,9 @@ in {
     sssdNoIdMapping = has "ldap_id_mapping = false" sssd && has "ad_gpo_access_control = disabled" sssd;
     sssdShellFallback = has "shell_fallback = /run/current-system/sw/bin/bash" sssd;
     sssdMessages = has "pam_account_expired_message = Your account has expired. Contact IT." sssd;
+    # revocation window 300 -> the same derived values as the role (docs/linux-clients.md#revocation)
+    sssdRevocation = has "entry_cache_timeout = 150" sssd && has "memcache_timeout = 150" sssd && has "refresh_expired_interval = 112" sssd
+      && has "pam_id_timeout = 5" sssd && has "pac_lifetime = 5" sssd && has "pam_initgroups_scheme = always" sssd;
     sudoRewritten = has "%linux-app-writers" sudoers && has "/run/current-system/sw/bin/systemctl restart app.service" sudoers && !(has "/usr/bin/systemctl" sudoers);
     sudoAdmins = has "%linux-admins-production" sudoers;
     sudoersFilesOnly = cfg.system.nssDatabases.sudoers == [ "files" ];

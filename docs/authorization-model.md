@@ -34,7 +34,10 @@ access_policy:
   system paths (`/`, `/etc`, `/usr`, `/var`, `/home`, `/root`) and the same
   directory defined differently by two groups.
 - Derived artifacts:
-  - `sssd.conf` → `simple_allow_groups` (login)
+  - `sssd.conf` `access_provider = ad` + `/etc/sssd/conf.d/50-ad-access-filter.conf`
+    → `ad_access_filter` built from the login groups' DNs, resolved in AD by
+    the host at every run ([linux-clients.md#access-provider](linux-clients.md#access-provider));
+    `simple_allow_groups` with `sssd_access_provider: simple`
   - `/etc/sudoers.d/50-ad-access-policy` (validated with `visudo -cf`)
   - directory owner/group/mode + access ACLs + default ACLs (non-recursive)
   - NixOS: `nixos/policy/<group>.json` via `playbooks/export-nixos-policy.yml`
@@ -79,9 +82,19 @@ Measured behaviour and the enumeration trade-off:
 | `linux-admins-production` | full sudo on production |
 | `linux-app-readers` / `linux-app-writers` | read / write `/srv/app` |
 
-Use **global security groups** with `gidNumber`. Nested groups work with SSSD's
-`ad` provider, but keep nesting shallow and POSIX-enabled at every level.
-`adposix audit` flags non-POSIX members of `linux-*` groups.
+Use **global security groups** with `gidNumber`. Nested groups work: the
+`ad_access_filter` uses the transitive membership rule
+(`1.2.840.113556.1.4.1941`), so a member of a group nested in a login group
+may log in (test B14), but keep nesting shallow and POSIX-enabled at every
+level so `id` shows the same groups. Distribution lists cannot be login groups
+(adctl and the role refuse them). `adposix audit` flags non-POSIX members of
+`linux-*` groups.
+
+Login groups are referenced by **name** in the policy and by **DN** on the
+hosts. Moving or renaming a login group (or its OU) therefore needs a policy
+re-apply; adctl starts it automatically for the moves it makes, the hosts'
+`ad-access-filter.timer` covers the rest within an hour
+([linux-clients.md#access-provider](linux-clients.md#access-provider)).
 
 ## Explicit non-rules
 
@@ -95,6 +108,8 @@ Use **global security groups** with `gidNumber`. Nested groups work with SSSD's
 
 1. Membership change (who) → AD (RSAT / `adposix member`). Takes effect within
    the cache window ([linux-clients.md](linux-clients.md#revocation)) with no Ansible run.
+   Account state (disable, `accountExpires`) → AD; enforced for password and
+   key logins alike at the next login.
 2. Policy change (what a group may do, where) → pull request to
    `access_policy.yml` → review → `ansible-playbook playbooks/linux-clients.yml`
    (run `--check --diff` first).

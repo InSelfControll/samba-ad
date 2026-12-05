@@ -275,3 +275,12 @@ Full evidence: [vm-pilot-2026-12-04-revocation-winrm-suse.md](../tests/results/v
 | WinRM remote join of `adpilot-win10b` (unjoined and renamed first) | **PASS**: pinned HTTPS, rename → restart → join → restart, `nltest` ok, GPO `Pilot-Test-Banner` applied, machine left joined |
 | openSUSE Leap 15.6 client onboarded through the web app | **PASS** after 4 role fixes (compat NSS, home umask, `Defaults targetpw`/`ALL ALL` sudoers, `/etc/sssd` 0750 root:sssd); uid/gid, allowed/denied logins, sudo, homes, ACLs, AppArmor enforcing with 0 denials; 4th run `ok=53 changed=0` (`vm-pilot-onboard-suse-run4.log`) |
 | macOS | built, unit-tested with stubs, **unverified** |
+
+## SSSD `access_provider = ad` (account state for key logins), Ubuntu 24.04 / 26.04 clients, OU-move safety (2026-12-05)
+
+Full evidence: [vm-pilot-2026-12-05-access-provider-ubuntu.md](../tests/results/vm-pilot-2026-12-05-access-provider-ubuntu.md);
+design: [linux-clients.md#access-provider](linux-clients.md#access-provider).
+
+| Check | Result |
+|---|---|
+ACCEPTANCE_ROWS

@@ -52,9 +52,12 @@ CUR=login; if want "$@"; then hdr "SSH logins: allowed, unauthorized, disabled"
   [[ $o == *$'carol\n/home/carol'* && $o == *"700 carol:linux-users /home/carol"* ]] && pass "login carol (linux-login-production): SSH password login, home created 0700 on first login, bash via shell_fallback" || fail "login carol"
   o=$(login erin 'id -un; echo GOT-IN'); echo "$o" | grep -v '^$' | tail -2
   R 'journalctl -u sshd --no-pager --since -1min | grep -i "erin" | grep -i "denied\|Failed\|Accepted" | tail -2 | cut -c1-200'
-  [[ $o != *GOT-IN* ]] && pass "login erin (in no login group) is refused: PAM account phase enforces simple_allow_groups" || fail "login erin GOT IN"
+  [[ $o != *GOT-IN* ]] && pass "login erin (in no login group) is refused: PAM account phase enforces the login groups (ad_access_filter)" || fail "login erin GOT IN"
+  # frank is disabled for this check only (other pilot checks toggle him too); restored afterwards
+  other 10.0.11.7 'podman exec samba-dc adposix user disable frank; podman exec samba-dc samba-tool drs replicate dc2.adpilot.internal dc1.adpilot.internal DC=adpilot,DC=internal' >/dev/null 2>&1; sleep 6
   o=$(login frank 'echo GOT-IN'); echo "$o" | grep -v '^$' | tail -3
   [[ $o == *"Your account is disabled. Contact IT."* && $o != *GOT-IN* ]] && pass "login frank (disabled in AD) refused with the login message over keyboard-interactive" || fail "login frank"
+  other 10.0.11.7 'podman exec samba-dc adposix user enable frank; podman exec samba-dc samba-tool drs replicate dc2.adpilot.internal dc1.adpilot.internal DC=adpilot,DC=internal' >/dev/null 2>&1
   o=$(login nosuchuser 'echo GOT-IN' 1 "$SEC/user_erin"); echo "$o" | grep -v '^$' | tail -1
   [[ $o != *GOT-IN* && $o != *"disabled"* ]] && pass "login unknown user: plain denial, no account-state text" || fail "login unknown user"
 fi
