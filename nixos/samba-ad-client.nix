@@ -433,7 +433,9 @@ in
         chmod 0600 /etc/krb5.keytab
         # Started by hand after boot: SSSD is already running without a keytab.
         systemctl restart --no-block sssd.service
-        ${lib.optionalString (policy.directories != [ ]) "systemctl start --no-block samba-ad-directories.service"}
+        # restart, not start: on a host that moved from another domain the oneshot
+        # (RemainAfterExit) is still "active" with the OLD domain's numeric ids
+        ${lib.optionalString (policy.directories != [ ]) "systemctl restart --no-block samba-ad-directories.service"}
       '';
     };
   };

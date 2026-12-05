@@ -2,7 +2,7 @@
 # system closure as an unprivileged user:
 #   nix-build nixos/pilot/image.nix -A image -o result-image     # result-image/nixos.qcow2
 #   nix-build nixos/pilot/image.nix -A system                    # toplevel only
-#   --arg configuration ./adk8s-configuration.nix                # another VM configuration
+#   --arg configuration ./other.nix                              # another VM configuration
 { nixpkgs ? <nixpkgs>, configuration ? ./configuration.nix }:
 let
   eval = import "${nixpkgs}/nixos/lib/eval-config.nix" {

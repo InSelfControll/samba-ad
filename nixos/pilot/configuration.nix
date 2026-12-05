@@ -1,7 +1,11 @@
-# adnix-client: the booted NixOS pilot client (tests/results/nixos-pilot-*.md).
-# A plain NixOS VM that imports the repository module and the policy exported
-# from the pilot's Ansible data model. Built into a qcow2 by ./image.nix and
-# updated afterwards with `nixos-rebuild switch --target-host` (./README.md).
+# adnix-client: the booted NixOS pilot client, since 2026-12-05 a member of the
+# KUBERNETES-hosted domain ADK8S.INTERNAL (DC pods samba-dc-dc1-0 10.0.11.9 and
+# samba-dc-dc2-0 10.0.11.254; it was an ADPILOT.INTERNAL client before, see
+# tests/results/k8s-clients-2026-12-05.md for the move). A plain NixOS VM that
+# imports the repository module and the policy exported from the K8s adctl's
+# access policy (tests/k8s-pilot/clients/20-export-nix-policy.sh). Built into a
+# qcow2 by ./image.nix and updated with `nixos-rebuild switch --target-host`
+# (./deploy.sh).
 { config, lib, pkgs, modulesPath, ... }:
 {
   imports = [
@@ -20,12 +24,12 @@
   time.timeZone = "Asia/Jerusalem";
 
   networking.hostName = "adnix-client";
-  networking.domain = "adpilot.internal";
+  networking.domain = "adk8s.internal";
   networking.useDHCP = true;
-  # AD clients must resolve through the DCs (SRV records); keep the DHCP
-  # address but not the DHCP-provided resolver.
-  networking.nameservers = [ "10.0.11.3" "10.0.11.4" ];
-  networking.search = [ "adpilot.internal" ];
+  # AD clients must resolve through the DCs (SRV records; OPNsense does not
+  # forward the AD zone): keep the DHCP address but not the DHCP resolver.
+  networking.nameservers = [ "10.0.11.9" "10.0.11.254" ];
+  networking.search = [ "adk8s.internal" ];
   networking.dhcpcd.extraConfig = "nohook resolv.conf";
   networking.firewall.allowedTCPPorts = [ 22 ];
 
@@ -45,8 +49,7 @@
 
   environment.systemPackages = with pkgs; [ vim dig ];
 
-  # Target of the policy's sudo rule for linux-app-writers
-  # (`systemctl restart|status app.service`), so the rule is exercised for real.
+  # Target of the policy's sudo rule for linux-app-writers.
   systemd.services.app = {
     description = "Pilot placeholder application";
     wantedBy = [ "multi-user.target" ];
@@ -56,12 +59,12 @@
   # --- the thing under test --------------------------------------------------
   services.sambaAdClient = {
     enable = true;
-    realm = "ADPILOT.INTERNAL";
-    policyFile = ../policy/adpilot-production.json;
+    realm = "ADK8S.INTERNAL";
+    policyFile = ../policy/adk8s-production.json;   # exported from the K8s adctl's policy
     join = {
       user = "svc-linux-join";
-      passwordFile = "/var/lib/samba-ad-join/password";   # delivered after boot, 0600 root
-      computerOu = "OU=Linux,OU=Computers,DC=adpilot,DC=internal";
+      passwordFile = "/var/lib/samba-ad-join/password";   # delivered after boot, 0600 root; never the store
+      computerOu = "OU=Linux,OU=Computers,DC=adk8s,DC=internal";
     };
   };
 }

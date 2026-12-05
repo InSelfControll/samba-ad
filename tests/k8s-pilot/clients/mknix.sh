@@ -1,21 +1,21 @@
 #!/bin/bash
 # Build and define adk8s-nix, the NixOS 25.11 client of the K8s-hosted domain:
 #   1. sync nixos/ (+ the access-filter helper the module ships) to the PC,
-#   2. nix-build nixos/pilot/image.nix -A image --arg configuration ./adk8s-configuration.nix
+#   2. nix-build nixos/pilot/image.nix -A image (nixos/pilot/configuration.nix = adnix-client, domain ADK8S.INTERNAL)
 #      as the unprivileged user mc (make-disk-image: qcow2, BIOS/GRUB, ext4 "nixos"),
 #   3. upload it into pool $POOL from the PC itself (virsh as mc, local socket),
 #      resize to 20 GiB, define the domain from the pilot XML template (no seed
 #      ISO: the configuration carries DHCP + DNS = the DC pods + SSH keys), start.
 # The join password is NOT in the image: join.sh delivers it at run time.
-#   mknix.sh            (idempotent for the build; refuses if the VM exists)
+#   mknix.sh [NAME=adnix-client]  (idempotent for the build; refuses if the VM exists)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
-name=adk8s-nix mac=$NIX_MAC ram=2048
+name=${1:-adnix-client} mac=$NIX_MAC ram=2048
 PC="ssh -i /root/.ssh/id_rsa -o IdentitiesOnly=yes -o BatchMode=yes mc@10.0.11.23"
 cd "$CL_DIR"
 if virsh dominfo "$name" >/dev/null 2>&1; then echo "$name already exists" >&2; exit 1; fi
 tar -C "$REPO" -cf - nixos ansible/roles/sssd_client/files/ad-access-filter.py | $PC 'rm -rf ~/adnix-pilot/nixos ~/adnix-pilot/ansible && mkdir -p ~/adnix-pilot && tar -C ~/adnix-pilot -xf -'
-$PC 'cd ~/adnix-pilot && nix-build nixos/pilot/image.nix -A image --arg configuration ./nixos/pilot/adk8s-configuration.nix -o result-adk8s-image 2>&1 | tail -3'
+$PC 'cd ~/adnix-pilot && nix-build nixos/pilot/image.nix -A image -o result-adk8s-image 2>&1 | tail -3'
 img=$($PC 'readlink -f ~/adnix-pilot/result-adk8s-image')/nixos.qcow2
 size=$($PC "stat -c %s $img")
 echo "image $img ($size bytes)"

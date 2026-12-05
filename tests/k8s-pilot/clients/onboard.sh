@@ -17,7 +17,7 @@ set -uo pipefail
 . "$(dirname "$0")/env.sh"
 name=$1; group=${2:-$(client_group)}
 [[ -n $group ]] || { echo "no inventory group for $name"; exit 2; }
-addr=$(vm_ip "$name"); [[ -n $addr ]] || { echo "$name has no 10.0.11.x address yet"; exit 1; }
+addr=${ADDR:-$(vm_ip "$name")}; [[ -n $addr ]] || { echo "$name has no 10.0.11.x address yet"; exit 1; }
 log=$CL_DIR/logs/onboard-$name.log; exec > >(tee "$log") 2>&1
 echo "== onboarding $name ($addr) into inventory group $group via $BASE  $(date -u +%FT%TZ)"
 [[ $(alogin) == 200 ]] || { echo "webadmin login failed"; exit 1; }

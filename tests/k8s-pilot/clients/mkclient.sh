@@ -35,13 +35,29 @@ fi
 virsh vol-create-as "$POOL" "$name.qcow2" "${disk}G" --format qcow2 --backing-vol "$base" --backing-vol-format qcow2
 s=seeds/$name; mkdir -p "$s"
 printf 'instance-id: %s-1\nlocal-hostname: %s\n' "$name" "$name" > "$s/meta-data"
+# Ubuntu 26.04 boots with a dracut-generated catch-all .network in /run: a renamed
+# interface (set-name) only matches netplan's file after a second boot, so keep the
+# kernel name there. Ubuntu (systemd-networkd): also ignore the DNS servers/domains
+# from IPv6 router advertisements and the DHCP domain, or resolved would query the
+# router (which does not serve the AD zone) next to the DCs.
+setname=$'    set-name: eth0\n'; nodns=''
+case $os in ubuntu26) setname='' ;; esac
+case $os in ubuntu*) nodns="write_files:
+  - path: /etc/systemd/network/10-netplan-lan.network.d/50-no-ra-dns.conf
+    content: |
+      # AD clients resolve only through the DCs
+      [IPv6AcceptRA]
+      UseDNS=no
+      UseDomains=no
+
+      [DHCPv4]
+      UseDomains=no" ;; esac
 cat > "$s/network-config" <<N
 version: 2
 ethernets:
   lan:
     match: {macaddress: "$mac"}
-    set-name: eth0
-    dhcp4: true
+$setname    dhcp4: true
     dhcp4-overrides: {use-dns: false}
     nameservers:
       search: [$DOMAIN]
@@ -63,9 +79,11 @@ users:
 timezone: Asia/Jerusalem
 package_update: true
 packages: [chrony, qemu-guest-agent]
+$nodns
 runcmd:
   - [ sh, -c, 'systemctl enable --now $chrony.service 2>/dev/null || true' ]
   - [ sh, -c, 'systemctl enable --now qemu-guest-agent.service 2>/dev/null || true' ]
+  - [ sh, -c, 'networkctl reload 2>/dev/null && systemctl restart systemd-networkd 2>/dev/null || true' ]
 U
 genisoimage -quiet -output "seeds/$name-seed.iso" -volid cidata -joliet -rock "$s/user-data" "$s/meta-data" "$s/network-config"
 virsh vol-create-as "$POOL" "$name-seed.iso" "$(stat -c %s "seeds/$name-seed.iso")" --format raw
