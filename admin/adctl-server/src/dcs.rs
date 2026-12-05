@@ -388,9 +388,11 @@ async fn refresh_probes(state: &SharedState) {
         return;
     };
     let dc_hosts = inv.hosts.iter().filter(|h| h.is_dc()).count();
-    let results = join_all(inv.hosts.iter().map(|h| async move {
-        (h.name.clone(), probe_bounded(state, h, dc_hosts).await)
-    }))
+    let results = join_all(
+        inv.hosts
+            .iter()
+            .map(|h| async move { (h.name.clone(), probe_bounded(state, h, dc_hosts).await) }),
+    )
     .await;
     let now = Instant::now();
     let mut map = state.status_cache.probes.lock().unwrap();
@@ -436,12 +438,17 @@ pub async fn host_statuses(
     // machines the cache has not seen yet (just added): probe them now, bounded
     let missing: Vec<&InventoryHost> = {
         let map = state.status_cache.probes.lock().unwrap();
-        hosts.iter().filter(|h| !map.contains_key(&h.name)).collect()
+        hosts
+            .iter()
+            .filter(|h| !map.contains_key(&h.name))
+            .collect()
     };
     if !missing.is_empty() {
-        let fresh = join_all(missing.iter().map(|h| async move {
-            (h.name.clone(), probe_bounded(state, h, dc_hosts).await)
-        }))
+        let fresh = join_all(
+            missing
+                .iter()
+                .map(|h| async move { (h.name.clone(), probe_bounded(state, h, dc_hosts).await) }),
+        )
         .await;
         let now = Instant::now();
         let mut map = state.status_cache.probes.lock().unwrap();
