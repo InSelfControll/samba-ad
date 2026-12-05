@@ -122,6 +122,9 @@ impl Ssh {
             }
             tracing::info!("generated adctl SSH key {}", key.display());
         }
+        // Kubernetes fsGroup can open files on the volume to group (0660) on every pod
+        // start, and ssh refuses such a key (hosts then look "unreachable"): repair it.
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
         let public_key = std::fs::read_to_string(key.with_extension("pub"))?
             .trim()
             .to_string();
@@ -525,6 +528,30 @@ pub fn nc_port_check(dcs: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kubernetes fsGroup reopens files on the state volume to 0660 at every pod
+    /// start; ssh then refuses adctl's key and every host looks unreachable.
+    /// `ensure` must repair the mode each time, not only when it creates the key.
+    #[test]
+    fn ensure_repairs_key_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("adctl-keytest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let askpass = base.join("askpass");
+        std::fs::write(&askpass, "#!/bin/sh\n").unwrap();
+        if Ssh::ensure(&base, &askpass).is_err() {
+            // no ssh-keygen on this machine: nothing to check
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let key = base.join("ssh").join("id_ed25519");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o660)).unwrap();
+        Ssh::ensure(&base, &askpass).unwrap();
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(mode, 0o600, "key must be 0600 after ensure()");
+    }
 
     #[test]
     fn detect_macos() {
