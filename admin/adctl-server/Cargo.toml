@@ -32,3 +32,6 @@ subtle = "2"
 serde_urlencoded = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Kubernetes execution backend (pods/exec over the API; no kubectl binary)
+kube = { version = "5", default-features = false, features = ["client", "ws", "rustls-tls", "ring"] }
+k8s-openapi = { version = "0.29", features = ["v1_37"] }

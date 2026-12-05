@@ -37,6 +37,10 @@ pub enum CmdError {
     Timeout(String, Duration),
     #[error("i/o error talking to {0}: {1}")]
     Io(String, std::io::Error),
+    /// The execution backend (Kubernetes API) refused or could not run the
+    /// command: pod not found, container not running, RBAC, network.
+    #[error("{0}: {1}")]
+    Backend(String, String),
 }
 
 fn describe(argv: &[String]) -> String {

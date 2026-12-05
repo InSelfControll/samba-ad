@@ -52,6 +52,23 @@ pub enum Step {
         author_name: String,
         author_email: String,
     },
+    /// Work done in-process (API calls rather than a child process), e.g. a
+    /// Kubernetes Job created and followed through the API server. The
+    /// closure gets a channel for its output lines and returns
+    /// `(exit code, success)` like a command.
+    Dynamic { label: String, run: DynRun },
+}
+
+pub type DynFuture = futures::future::BoxFuture<'static, (Option<i32>, bool)>;
+
+/// A cloneable, debuggable boxed async step body.
+#[derive(Clone)]
+pub struct DynRun(pub Arc<dyn Fn(tokio::sync::mpsc::Sender<String>) -> DynFuture + Send + Sync>);
+
+impl std::fmt::Debug for DynRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DynRun(..)")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +306,22 @@ impl JobRunner {
                     let r = run_command(&job, &argv, None, &env, Some(&stdin), &mut log).await;
                     stdin.iter_mut().for_each(|b| *b = 0);
                     r
+                }
+                Step::Dynamic { label, run } => {
+                    job.push(format!("$ {label}"), &mut log);
+                    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+                    let fut = (run.0)(tx);
+                    let handle = tokio::spawn(fut);
+                    while let Some(line) = rx.recv().await {
+                        job.push(line, &mut log);
+                    }
+                    match handle.await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            job.push(format!("step aborted: {e}"), &mut log);
+                            (None, false)
+                        }
+                    }
                 }
                 Step::GitCommitIfChanged {
                     repo,

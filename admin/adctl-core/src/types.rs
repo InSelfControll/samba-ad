@@ -771,6 +771,11 @@ pub struct BackupSettings {
     /// adctl's SSH public key, to authorize on the off-host target.
     #[serde(default)]
     pub ssh_public_key: String,
+    /// Non-empty when the schedule, key and retention are not edited here
+    /// but come from an external definition (the Kubernetes backup CronJob
+    /// manifest): what manages them. The page then shows status only.
+    #[serde(default)]
+    pub managed_by: String,
     /// Things the admin should act on (`Backups are not copied off-host`, …).
     #[serde(default)]
     pub warnings: Vec<String>,

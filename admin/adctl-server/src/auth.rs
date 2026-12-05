@@ -29,7 +29,6 @@ use subtle::ConstantTimeEq;
 
 use adctl_core::{validate, Role};
 
-use crate::cmd;
 use crate::errors::AppError;
 use crate::state::SharedState;
 
@@ -195,15 +194,18 @@ pub async fn login(
     let cfg = &state.config;
     let dc = cfg.primary_dc();
     let principal = format!("{username}@{}", cfg.realm);
-    let argv = cmd::podman_exec(
-        dc,
-        &["kinit", &principal],
-        true,
-        &[("KRB5CCNAME", "MEMORY:adctl")],
-    );
     let mut secret = password.as_bytes().to_vec();
     secret.push(b'\n');
-    let out = cmd::run(&argv, Some(&secret), state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            dc,
+            &["kinit", &principal],
+            &[("KRB5CCNAME", "MEMORY:adctl")],
+            Some(&secret),
+            state.cmd_timeout(),
+        )
+        .await?;
     secret.iter_mut().for_each(|b| *b = 0);
     if !out.success() {
         state.rate.failure(username, ip);
@@ -258,13 +260,16 @@ struct ShowObject {
 /// `adposix --json show <user>` → role from direct group membership.
 pub async fn lookup_role(state: &SharedState, username: &str) -> Result<Option<Role>, AppError> {
     let cfg = &state.config;
-    let argv = cmd::podman_exec(
-        cfg.primary_dc(),
-        &["adposix", "--json", "show", username],
-        false,
-        &[],
-    );
-    let out = cmd::run(&argv, None, state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            cfg.primary_dc(),
+            &["adposix", "--json", "show", username],
+            &[],
+            None,
+            state.cmd_timeout(),
+        )
+        .await?;
     let parsed: ShowOut = serde_json::from_str(out.stdout.trim()).map_err(|e| {
         AppError::Internal(format!("adposix show {username}: unparsable output ({e})"))
     })?;

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::audit::AuditLog;
 use crate::auth::{LoginCsrf, RateLimiter, SessionStore};
+use crate::backend::Backend;
 use crate::backup::BackupStore;
 use crate::config::Config;
 use crate::jobs::JobRunner;
@@ -15,6 +16,8 @@ use crate::winrm::WinrmPins;
 
 pub struct AppState {
     pub config: Config,
+    /// Where DC commands run (podman exec or Kubernetes pods/exec).
+    pub backend: Backend,
     pub sessions: SessionStore,
     pub login_csrf: LoginCsrf,
     pub rate: RateLimiter,
@@ -32,7 +35,12 @@ pub struct AppState {
 pub type SharedState = Arc<AppState>;
 
 impl AppState {
+    /// State with the Podman backend (the lab, the installer, the tests).
     pub fn new(config: Config) -> std::io::Result<Self> {
+        Self::with_backend(config, Backend::Podman)
+    }
+
+    pub fn with_backend(config: Config, backend: Backend) -> std::io::Result<Self> {
         let state_dir = config.state_dir().to_path_buf();
         std::fs::create_dir_all(&state_dir)?;
         Ok(Self {
@@ -47,6 +55,7 @@ impl AppState {
             winrm: WinrmPins::load(state_dir.join("winrm_pins.json")),
             backup: BackupStore::default(),
             files_lock: tokio::sync::Mutex::new(()),
+            backend,
             config,
         })
     }

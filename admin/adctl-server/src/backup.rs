@@ -268,6 +268,9 @@ pub fn last_run(backup_dir: &Path) -> Option<BackupRun> {
 }
 
 pub async fn settings(state: &SharedState) -> BackupSettings {
+    if let Some(s) = crate::kube_backup::settings(state).await {
+        return s;
+    }
     let st = stored(state);
     let env_path = state.config.backup_env();
     let (key, timer) = futures::join!(
@@ -327,6 +330,7 @@ pub async fn settings(state: &SharedState) -> BackupSettings {
         latest_backup: backups.first().cloned(),
         backups,
         ssh_public_key: state.ssh.public_key.clone(),
+        managed_by: String::new(),
         warnings,
         supported: !state.config.backup_cmd.is_empty(),
     }
@@ -335,6 +339,9 @@ pub async fn settings(state: &SharedState) -> BackupSettings {
 /// Refuse to start a backup job while no recipient key is configured (the
 /// script would only fail).
 pub async fn ensure_configured(state: &SharedState) -> Result<(), AppError> {
+    if state.config.kube_backup().is_some() {
+        return crate::kube_backup::ensure_available(state).await;
+    }
     let st = stored(state);
     let home = st.gnupg_home.clone();
     let fpr = st.recipient.clone();
@@ -366,6 +373,7 @@ pub async fn generate_key(
     user: &CurrentUser,
     req: &GenerateKeyRequest,
 ) -> Result<KeyGenerated, AppError> {
+    crate::kube_backup::refuse_if_managed(state)?;
     validate::passphrase(&req.passphrase)?;
     if req.passphrase != req.passphrase_confirm {
         return Err(AppError::BadRequest("the two passphrases differ".into()));
@@ -473,6 +481,7 @@ pub async fn import_key(
     user: &CurrentUser,
     req: &ImportKeyRequest,
 ) -> Result<KeyImported, AppError> {
+    crate::kube_backup::refuse_if_managed(state)?;
     if req.public_key.len() > 64 * 1024 {
         return Err(AppError::BadRequest("key text too large".into()));
     }
@@ -527,6 +536,7 @@ pub async fn update_settings(
     user: &CurrentUser,
     req: &UpdateBackupSettingsRequest,
 ) -> Result<BackupSettings, AppError> {
+    crate::kube_backup::refuse_if_managed(state)?;
     let target = req.offhost_target.trim().to_string();
     if !target.is_empty() {
         validate::parse_offhost_target(&target)?;
@@ -643,6 +653,7 @@ pub async fn test_connection(
     user: &CurrentUser,
     target: &str,
 ) -> Result<TestConnectionResult, AppError> {
+    crate::kube_backup::refuse_if_managed(state)?;
     let target = target.trim();
     let (ssh_user, host, path) = validate::parse_offhost_target(target)?;
     let t = Target::new(&host, 22, &ssh_user)?;
@@ -707,6 +718,7 @@ pub async fn test_connection(
 /// Job: checksum + "encrypted to the configured key" check of the newest
 /// bundle. Fixed shell text; the variable parts are positional parameters.
 pub fn verify_steps(state: &SharedState) -> Result<Vec<Step>, AppError> {
+    crate::kube_backup::refuse_if_managed(state)?;
     const SH: &str = r#"set -e
 dir=$1 file=$2 home=$3 fpr=$4
 cd "$dir"

@@ -9,7 +9,6 @@ use adctl_core::{
     CreateGroupRequest, CreateUserRequest, Directory, Ok as OkOut, UpdateUserRequest,
 };
 
-use crate::cmd;
 use crate::errors::AppError;
 use crate::state::SharedState;
 
@@ -35,8 +34,16 @@ async fn adposix(
 ) -> Result<OkOut, AppError> {
     let mut full = vec!["adposix", "--json"];
     full.extend_from_slice(args);
-    let argv = cmd::podman_exec(state.config.primary_dc(), &full, stdin.is_some(), &[]);
-    let out = cmd::run(&argv, stdin, state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &full,
+            &[],
+            stdin,
+            state.cmd_timeout(),
+        )
+        .await?;
     let parsed: Result<AdposixOut, _> = serde_json::from_str(out.stdout.trim());
     match parsed {
         Ok(p) if p.failed => Err(AppError::BadRequest(format!("adposix: {}", p.msg))),
@@ -59,8 +66,16 @@ async fn adposix(
 }
 
 pub async fn list(state: &SharedState) -> Result<Directory, AppError> {
-    let argv = cmd::podman_exec(state.config.primary_dc(), &["python3", "-"], true, &[]);
-    let out = cmd::run(&argv, Some(LIST_SCRIPT.as_bytes()), state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &["python3", "-"],
+            &[],
+            Some(LIST_SCRIPT.as_bytes()),
+            state.cmd_timeout(),
+        )
+        .await?;
     if !out.success() {
         return Err(AppError::Internal(format!(
             "directory listing failed: {}",
@@ -189,9 +204,17 @@ pub async fn set_password(
     if must_change {
         args.push("--must-change-at-next-login");
     }
-    let argv = cmd::podman_exec(state.config.primary_dc(), &args, true, &[]);
     let mut secret = format!("{password}\n{password}\n").into_bytes();
-    let out = cmd::run(&argv, Some(&secret), state.cmd_timeout()).await;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &args,
+            &[],
+            Some(&secret),
+            state.cmd_timeout(),
+        )
+        .await;
     secret.iter_mut().for_each(|b| *b = 0);
     let out = out?;
     if out.success() && out.stdout.contains("Changed password OK") {
@@ -310,8 +333,17 @@ fn replication_messages(json: &str) -> Result<Vec<String>, String> {
 /// SSSD bound to such a DC keeps answering with the old state. Best effort:
 /// never an error, the messages say what happened.
 pub async fn replicate_now(state: &SharedState) -> Vec<String> {
-    let argv = cmd::podman_exec(state.config.primary_dc(), &["python3", "-"], true, &[]);
-    match cmd::run(&argv, Some(REPL_SCRIPT.as_bytes()), state.cmd_timeout()).await {
+    match state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &["python3", "-"],
+            &[],
+            Some(REPL_SCRIPT.as_bytes()),
+            state.cmd_timeout(),
+        )
+        .await
+    {
         Ok(out) if out.success() => replication_messages(&out.stdout)
             .unwrap_or_else(|e| vec![format!("replication to the other DCs not confirmed: {e}")]),
         Ok(out) => vec![format!(

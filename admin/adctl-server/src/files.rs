@@ -404,7 +404,10 @@ pub fn revoke_steps(
 pub const PLAYBOOK_ENV: &str = "ADCTL_PLAYBOOK";
 pub const REVOKE_PLAYBOOK: &str = "revoke-now.yml";
 
-pub fn backup_steps(state: &SharedState) -> Vec<Step> {
+pub fn backup_steps(state: &SharedState, user: &str) -> Vec<Step> {
+    if state.config.kube_backup().is_some() {
+        return vec![crate::kube_backup::run_step(state, user)];
+    }
     let argv = state.config.repo_cmd(&state.config.backup_cmd);
     vec![Step::Command {
         label: format!("backup: {}", argv.join(" ")),

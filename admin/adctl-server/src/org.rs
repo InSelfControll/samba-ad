@@ -19,7 +19,6 @@ use adctl_core::{
 };
 
 use crate::auth::CurrentUser;
-use crate::cmd;
 use crate::errors::AppError;
 use crate::state::SharedState;
 
@@ -104,17 +103,21 @@ fn classify(msg: String) -> AppError {
 }
 
 async fn adorg(state: &SharedState, env: &[(&str, &str)]) -> Result<String, AppError> {
-    let mut argv = vec!["podman".to_string(), "exec".to_string(), "-i".to_string()];
-    for (k, v) in env {
+    for (_, v) in env {
         if v.contains('\0') {
             return Err(AppError::BadRequest("NUL byte in argument".into()));
         }
-        argv.push("-e".into());
-        argv.push(format!("{k}={v}"));
     }
-    argv.push(state.config.primary_dc().to_string());
-    argv.extend(["python3".to_string(), "-c".to_string(), SCRIPT.to_string()]);
-    let out = cmd::run(&argv, Some(b""), state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &["python3", "-c", SCRIPT],
+            env,
+            Some(b""),
+            state.cmd_timeout(),
+        )
+        .await?;
     if !out.success() {
         return Err(classify(out.message()));
     }

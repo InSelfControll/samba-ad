@@ -25,7 +25,6 @@ use adctl_core::{
 };
 
 use crate::auth::CurrentUser;
-use crate::cmd;
 use crate::errors::AppError;
 use crate::state::SharedState;
 
@@ -233,15 +232,17 @@ async fn adwin(
     env: &[(&str, &str)],
     stdin: Option<&[u8]>,
 ) -> Result<String, AppError> {
-    let mut argv = vec!["podman".to_string(), "exec".to_string(), "-i".to_string()];
-    for (k, v) in env {
-        argv.push("-e".into());
-        argv.push(format!("{k}={v}"));
-    }
-    argv.push(state.config.primary_dc().to_string());
-    argv.extend(["python3".to_string(), "-c".to_string(), SCRIPT.to_string()]);
     // the program itself needs no stdin; create/setpw read one password line
-    let out = cmd::run(&argv, Some(stdin.unwrap_or(b"")), state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &["python3", "-c", SCRIPT],
+            env,
+            Some(stdin.unwrap_or(b"")),
+            state.cmd_timeout(),
+        )
+        .await?;
     if !out.success() {
         let msg = out.message();
         return Err(if msg.contains("already exists") {

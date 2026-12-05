@@ -11,6 +11,7 @@ use adctl_core::inventory::{Connection, InventoryHost};
 use adctl_core::validate;
 use adctl_core::{BackupInfo, DcOverview, DcStatus, HostStatus, JoinState, PosixAudit};
 
+use crate::backend::Backend;
 use crate::cmd;
 use crate::errors::AppError;
 use crate::ssh::{Ssh, Target};
@@ -18,28 +19,23 @@ use crate::state::SharedState;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
 
-async fn dc_status(name: &str) -> DcStatus {
-    let health = cmd::run(
-        &cmd::podman_exec(name, &["dc-health"], false, &[]),
-        None,
-        PROBE_TIMEOUT,
-    )
-    .await;
+async fn dc_status(backend: &Backend, name: &str) -> DcStatus {
+    let health = backend
+        .run(name, &["dc-health"], &[], None, PROBE_TIMEOUT)
+        .await;
     let (healthy, health_output) = match health {
         Ok(o) => (o.success(), o.message()),
         Err(e) => (false, e.to_string()),
     };
-    let repl = cmd::run(
-        &cmd::podman_exec(
+    let repl = backend
+        .run(
             name,
             &["samba-tool", "drs", "showrepl", "--summary"],
-            false,
             &[],
-        ),
-        None,
-        PROBE_TIMEOUT,
-    )
-    .await;
+            None,
+            PROBE_TIMEOUT,
+        )
+        .await;
     let (replication_ok, replication_summary) = match repl {
         Ok(o) if o.success() => (Some(o.stdout.contains("[ALL GOOD]")), o.message()),
         Ok(o) => (Some(false), o.message()),
@@ -55,14 +51,17 @@ async fn dc_status(name: &str) -> DcStatus {
 }
 
 /// `samba-tool fsmo show` → [(role, dc)]
-async fn fsmo(dcs: &[String]) -> Vec<(String, String)> {
+async fn fsmo(backend: &Backend, dcs: &[String]) -> Vec<(String, String)> {
     for dc in dcs {
-        let out = cmd::run(
-            &cmd::podman_exec(dc, &["samba-tool", "fsmo", "show"], false, &[]),
-            None,
-            PROBE_TIMEOUT,
-        )
-        .await;
+        let out = backend
+            .run(
+                dc,
+                &["samba-tool", "fsmo", "show"],
+                &[],
+                None,
+                PROBE_TIMEOUT,
+            )
+            .await;
         if let Ok(o) = out {
             if o.success() {
                 return o
@@ -116,14 +115,26 @@ pub fn list_backups(dir: &std::path::Path) -> Vec<BackupInfo> {
 
 pub async fn overview(state: &SharedState) -> DcOverview {
     let dcs = &state.config.dcs;
-    let (statuses, fsmo) = futures::join!(join_all(dcs.iter().map(|d| dc_status(d))), fsmo(dcs));
-    let backups = list_backups(&state.config.backup_dir);
+    let backend = &state.backend;
+    let (statuses, fsmo, kube_backups) = futures::join!(
+        join_all(dcs.iter().map(|d| dc_status(backend, d))),
+        fsmo(backend, dcs),
+        crate::kube_backup::bundles(state)
+    );
+    // bundles: from the backup CronJob's runs (Kubernetes) or the local directory
+    let (backups, backup_dir) = match kube_backups {
+        Some((list, location)) => (list, location),
+        None => (
+            list_backups(&state.config.backup_dir),
+            state.config.backup_dir.to_string_lossy().into_owned(),
+        ),
+    };
     DcOverview {
         dcs: statuses,
         fsmo,
         latest_backup: backups.first().cloned(),
         backups,
-        backup_dir: state.config.backup_dir.to_string_lossy().into_owned(),
+        backup_dir,
     }
 }
 
@@ -140,13 +151,16 @@ struct AuditOut {
 }
 
 pub async fn posix_audit(state: &SharedState) -> Result<PosixAudit, AppError> {
-    let argv = cmd::podman_exec(
-        state.config.primary_dc(),
-        &["adposix", "--json", "audit"],
-        false,
-        &[],
-    );
-    let out = cmd::run(&argv, None, state.cmd_timeout()).await?;
+    let out = state
+        .backend
+        .run(
+            state.config.primary_dc(),
+            &["adposix", "--json", "audit"],
+            &[],
+            None,
+            state.cmd_timeout(),
+        )
+        .await?;
     let parsed: AuditOut = serde_json::from_str(out.stdout.trim())
         .map_err(|e| AppError::Internal(format!("adposix audit: {e}: {}", out.message())))?;
     if parsed.failed {
@@ -314,13 +328,11 @@ async fn dc_probe(
             "none".into(),
         );
     };
-    let probe = format!("dc-health {container}");
-    match cmd::run(
-        &cmd::podman_exec(container, &["dc-health"], false, &[]),
-        None,
-        PROBE_TIMEOUT,
-    )
-    .await
+    let probe = format!("dc-health via {}", state.backend.describe(container));
+    match state
+        .backend
+        .run(container, &["dc-health"], &[], None, PROBE_TIMEOUT)
+        .await
     {
         Ok(o) if o.success() => (JoinState::DcHealthy, o.message(), probe),
         Ok(o) => (JoinState::DcUnhealthy, o.message(), probe),

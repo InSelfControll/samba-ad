@@ -5,6 +5,7 @@ pub mod ad;
 pub mod api;
 pub mod audit;
 pub mod auth;
+pub mod backend;
 pub mod backup;
 pub mod cmd;
 pub mod config;
@@ -14,6 +15,8 @@ pub mod errors;
 pub mod files;
 pub mod gpg;
 pub mod jobs;
+pub mod kube;
+pub mod kube_backup;
 pub mod media;
 pub mod onboard;
 pub mod ops;
@@ -39,6 +42,7 @@ use axum::Router;
 fn ensure_tls(
     dir: &Path,
     bind: SocketAddr,
+    extra_names: &[String],
 ) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
@@ -49,6 +53,11 @@ fn ensure_tls(
         return Ok((cert, key));
     }
     let mut names = vec![bind.ip().to_string(), "localhost".to_string()];
+    for n in extra_names {
+        if !n.is_empty() && !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
     if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
         let h = h.trim().to_string();
         if !h.is_empty() {
@@ -120,17 +129,24 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("{} not found; check --repo-root/--inventory", p.display()).into());
         }
     }
-    let (cert, key) = ensure_tls(&config.state_dir().join("tls"), config.bind)?;
+    let (cert, key) = ensure_tls(
+        &config.state_dir().join("tls"),
+        config.bind,
+        &config.public_host().into_iter().collect::<Vec<_>>(),
+    )?;
     let bind = config.bind;
+    let backend = backend::Backend::from_config(&config).await?;
     tracing::info!(
-        "adctl-server: repo {} · DCs {} · inventory {} · https://{bind}/",
+        "adctl-server: repo {} · backend {} · DCs {} · inventory {} · https://{bind}/ ({})",
         config.repo_root.display(),
+        backend.describe(config.primary_dc()),
         config.dcs.join(","),
-        config.inventory_dir().display()
+        config.inventory_dir().display(),
+        config.base_url()
     );
     // render the in-app documentation once, so a broken page fails at start-up
     tracing::info!("help: {} pages rendered", docs::all().len());
-    let state: SharedState = Arc::new(AppState::new(config)?);
+    let state: SharedState = Arc::new(AppState::with_backend(config, backend)?);
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
     axum_server::bind_rustls(bind, tls)
         .serve(router(state).into_make_service_with_connect_info::<SocketAddr>())

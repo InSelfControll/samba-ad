@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
+use crate::backend::BackendKind;
+
 #[derive(Debug, Clone, Parser)]
 #[command(name = "adctl-server", about = "Web admin for the Samba AD lab")]
 pub struct Config {
@@ -29,7 +31,8 @@ pub struct Config {
     )]
     pub inventory: PathBuf,
 
-    /// Domain controller container names; the first one must hold the PDC
+    /// Domain controller names: container names with the podman backend, pod
+    /// names with the kubernetes backend. The first one must hold the PDC
     /// emulator role (adposix allocates IDs there).
     #[arg(
         long = "dc",
@@ -38,6 +41,32 @@ pub struct Config {
         default_value = "dc1,dc2"
     )]
     pub dcs: Vec<String>,
+
+    /// How commands reach the DCs: `podman` (podman exec on this host) or
+    /// `kubernetes` (pods/exec through the API server; credentials from the
+    /// ServiceAccount token in-cluster or $KUBECONFIG).
+    #[arg(long, env = "ADCTL_BACKEND", value_enum, default_value_t = BackendKind::Podman)]
+    pub backend: BackendKind,
+
+    /// Kubernetes namespace of the DC pods.
+    #[arg(long, env = "ADCTL_K8S_NAMESPACE", default_value = "samba-ad")]
+    pub k8s_namespace: String,
+
+    /// Container name inside the DC pods.
+    #[arg(long, env = "ADCTL_K8S_CONTAINER", default_value = "samba")]
+    pub k8s_container: String,
+
+    /// Kubernetes backend only: the backup CronJob (same namespace) whose
+    /// status, runs and bundles the Backups page shows, and from whose
+    /// template "Run backup now" creates a Job. Unset = no backups.
+    #[arg(long, env = "ADCTL_K8S_BACKUP_CRONJOB")]
+    pub k8s_backup_cronjob: Option<String>,
+
+    /// URL users reach this server at, when it differs from https://<bind>
+    /// (behind a NAT, a Kubernetes attachment, 0.0.0.0 binds). Used for
+    /// download links, the Windows join script and the TLS certificate.
+    #[arg(long, env = "ADCTL_PUBLIC_URL")]
+    pub public_url: Option<String>,
 
     #[arg(long, env = "ADCTL_REALM", default_value = "AD.EXAMPLE.COM")]
     pub realm: String,
@@ -230,10 +259,40 @@ impl Config {
         self.backup_env.as_deref().expect("normalized")
     }
 
-    /// `https://<bind>`: the URL the Windows join script and the one-time
-    /// download links point at.
+    /// `https://<bind>` (or `--public-url`): the URL the Windows join script
+    /// and the one-time download links point at.
     pub fn base_url(&self) -> String {
-        format!("https://{}", self.bind)
+        match self.public_url.as_deref().map(str::trim) {
+            Some(u) if !u.is_empty() => u.trim_end_matches('/').to_string(),
+            _ => format!("https://{}", self.bind),
+        }
+    }
+
+    /// Host part of `--public-url` (an extra TLS certificate name).
+    pub fn public_host(&self) -> Option<String> {
+        let u = self.public_url.as_deref()?.trim();
+        let rest = u
+            .strip_prefix("https://")
+            .or_else(|| u.strip_prefix("http://"))?;
+        let hostport = rest.split('/').next()?;
+        let host = if let Some(h) = hostport.strip_prefix('[') {
+            h.split(']').next()?
+        } else {
+            hostport
+                .rsplit_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(hostport)
+        };
+        (!host.is_empty()).then(|| host.to_string())
+    }
+
+    /// Backups come from the Kubernetes CronJob rather than a host script.
+    pub fn kube_backup(&self) -> Option<&str> {
+        if self.backend == BackendKind::Kubernetes {
+            self.k8s_backup_cronjob.as_deref().filter(|s| !s.is_empty())
+        } else {
+            None
+        }
     }
 
     pub fn state_dir(&self) -> &Path {
@@ -276,5 +335,75 @@ impl Config {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Config {
+        let mut full = vec!["adctl-server"];
+        full.extend_from_slice(args);
+        Config::try_parse_from(full).unwrap()
+    }
+
+    #[test]
+    fn backend_defaults_to_podman() {
+        let c = parse(&[]);
+        assert_eq!(c.backend, BackendKind::Podman);
+        assert_eq!(c.dcs, vec!["dc1", "dc2"]);
+        assert_eq!(c.k8s_namespace, "samba-ad");
+        assert_eq!(c.k8s_container, "samba");
+        assert!(c.kube_backup().is_none());
+        assert_eq!(c.base_url(), "https://10.0.11.14:8443");
+        assert_eq!(c.public_host(), None);
+    }
+
+    #[test]
+    fn kubernetes_backend_options() {
+        let c = parse(&[
+            "--backend",
+            "kubernetes",
+            "--dc",
+            "samba-dc-dc1-0,samba-dc-dc2-0",
+            "--k8s-namespace",
+            "samba-ad",
+            "--k8s-container",
+            "samba",
+            "--k8s-backup-cronjob",
+            "samba-backup",
+            "--bind",
+            "0.0.0.0:8443",
+            "--public-url",
+            "https://10.0.11.2:8443/",
+        ]);
+        assert_eq!(c.backend, BackendKind::Kubernetes);
+        assert_eq!(c.primary_dc(), "samba-dc-dc1-0");
+        assert_eq!(c.kube_backup(), Some("samba-backup"));
+        assert_eq!(c.base_url(), "https://10.0.11.2:8443");
+        assert_eq!(c.public_host().as_deref(), Some("10.0.11.2"));
+        // the cronjob option is ignored with the podman backend
+        let c = parse(&["--k8s-backup-cronjob", "samba-backup"]);
+        assert!(c.kube_backup().is_none());
+        assert!(Config::try_parse_from(["adctl-server", "--backend", "docker"]).is_err());
+    }
+
+    #[test]
+    fn public_host_forms() {
+        let mut c = parse(&[]);
+        for (url, host) in [
+            (
+                "https://adctl.example.com:8443/x",
+                Some("adctl.example.com"),
+            ),
+            ("https://adctl.example.com", Some("adctl.example.com")),
+            ("https://[fd00::1]:8443", Some("fd00::1")),
+            ("adctl.example.com", None),
+            ("", None),
+        ] {
+            c.public_url = Some(url.to_string());
+            assert_eq!(c.public_host().as_deref(), host, "{url}");
+        }
     }
 }
