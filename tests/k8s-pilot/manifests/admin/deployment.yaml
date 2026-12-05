@@ -29,7 +29,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: adctl
-          image: localhost/adctl@sha256:a553632342df15c8ccbc6d5b4f023a8b26afc5176041158744c27d35fd959722
+          image: localhost/adctl@sha256:4579d0e2200c03ecc575207170bc9bceef88380c9a008d77ed7dd2562c4bab9b
           imagePullPolicy: IfNotPresent
           env:
             - {name: ADCTL_BACKEND, value: kubernetes}

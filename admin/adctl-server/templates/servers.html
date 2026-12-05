@@ -22,7 +22,7 @@
   <form class="search-form" role="search">
     <label class="visually-hidden" for="srv-q">Search machines</label>
     <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-    <input id="srv-q" type="search" name="q" placeholder="Search machines…" autocapitalize="none" spellcheck="false" data-filter="[data-filter-row]" data-filter-noun="machines" data-filter-count="#srv-count" data-filter-empty="#srv-empty">
+    <input id="srv-q" type="search" name="q" placeholder="Search machines…" autocapitalize="none" spellcheck="false" data-filter="[data-filter-row]" data-persist="servers" data-filter-noun="machines" data-filter-count="#srv-count" data-filter-empty="#srv-empty">
   </form>
   <div class="cluster">
     <div class="cluster chips" role="group" aria-label="Quick filter">
@@ -40,7 +40,7 @@
 
 <section class="host-list" aria-label="Linux hosts">
   {% for h in hosts %}
-  <details class="disclosure host-card" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux" data-state="{% if h.join_class == "badge-ok" %}ok{% else if h.join_class == "badge-warn" %}warn{% else %}bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
+  <details class="disclosure host-card" data-remember="host-{{ h.name }}" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux" data-state="{% if h.join_class == "badge-ok" %}ok{% else if h.join_class == "badge-warn" %}warn{% else %}bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
     <summary>
       <svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>
       <span class="host-name">{{ h.name }}</span>

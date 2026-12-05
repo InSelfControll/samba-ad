@@ -147,6 +147,7 @@ pub async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // render the in-app documentation once, so a broken page fails at start-up
     tracing::info!("help: {} pages rendered", docs::all().len());
     let state: SharedState = Arc::new(AppState::with_backend(config, backend)?);
+    dcs::spawn_refresher(state.clone());
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
     axum_server::bind_rustls(bind, tls)
         .serve(router(state).into_make_service_with_connect_info::<SocketAddr>())

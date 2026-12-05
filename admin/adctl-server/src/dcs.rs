@@ -1,7 +1,9 @@
 //! Domain controller health, replication, FSMO roles, backups, POSIX audit,
 //! and per-host join state. Read-only probes; the backup itself is a job.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use futures::future::join_all;
@@ -113,7 +115,7 @@ pub fn list_backups(dir: &std::path::Path) -> Vec<BackupInfo> {
     out
 }
 
-pub async fn overview(state: &SharedState) -> DcOverview {
+async fn overview_live(state: &SharedState) -> DcOverview {
     let dcs = &state.config.dcs;
     let backend = &state.backend;
     let (statuses, fsmo, kube_backups) = futures::join!(
@@ -340,13 +342,126 @@ async fn dc_probe(
     }
 }
 
+// ------------------------------------------------------------ status cache
+//
+// Pages used to run every check (an SSH probe per machine, DC health,
+// replication, FSMO, the backup job logs) while the browser waited, so one
+// machine that was down or still booting delayed every page, including the
+// dashboard the login lands on, by its whole SSH timeout. The last result is
+// now kept and refreshed in the background every REFRESH_EVERY; pages read it
+// instantly. A machine that is new to the inventory is probed once, inline.
+
+/// Longest a single machine's check may take before it counts as unreachable.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+/// How often the background task refreshes the cached checks.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(15);
+
+type Probe = (JoinState, String, String);
+
+#[derive(Default)]
+pub struct StatusCache {
+    probes: Mutex<HashMap<String, (Instant, Probe)>>,
+    overview: Mutex<Option<(Instant, DcOverview)>>,
+}
+
+impl StatusCache {
+    /// Forget everything: the next page load re-checks inline.
+    pub fn clear(&self) {
+        self.probes.lock().unwrap().clear();
+        *self.overview.lock().unwrap() = None;
+    }
+}
+
+async fn probe_bounded(state: &SharedState, host: &InventoryHost, dc_hosts: usize) -> Probe {
+    match tokio::time::timeout(CHECK_TIMEOUT, join_state(state, host, dc_hosts)).await {
+        Ok(p) => p,
+        Err(_) => (
+            JoinState::Unreachable,
+            format!("no answer within {} s", CHECK_TIMEOUT.as_secs()),
+            "probe timed out".into(),
+        ),
+    }
+}
+
+async fn refresh_probes(state: &SharedState) {
+    let Ok((_, inv)) = crate::files::load_inventory(state) else {
+        return;
+    };
+    let dc_hosts = inv.hosts.iter().filter(|h| h.is_dc()).count();
+    let results = join_all(inv.hosts.iter().map(|h| async move {
+        (h.name.clone(), probe_bounded(state, h, dc_hosts).await)
+    }))
+    .await;
+    let now = Instant::now();
+    let mut map = state.status_cache.probes.lock().unwrap();
+    map.clear();
+    for (name, probe) in results {
+        map.insert(name, (now, probe));
+    }
+}
+
+async fn refresh_overview(state: &SharedState) {
+    let fresh = overview_live(state).await;
+    *state.status_cache.overview.lock().unwrap() = Some((Instant::now(), fresh));
+}
+
+/// Keep the cached checks warm for the life of the server.
+pub fn spawn_refresher(state: SharedState) {
+    tokio::spawn(async move {
+        loop {
+            futures::join!(refresh_probes(&state), refresh_overview(&state));
+            tokio::time::sleep(REFRESH_EVERY).await;
+        }
+    });
+}
+
+/// DC health, replication, FSMO and backups: the cached copy, or a live check
+/// the very first time.
+pub async fn overview(state: &SharedState) -> DcOverview {
+    let cached = state.status_cache.overview.lock().unwrap().clone();
+    if let Some((_, o)) = cached {
+        return o;
+    }
+    let fresh = overview_live(state).await;
+    *state.status_cache.overview.lock().unwrap() = Some((Instant::now(), fresh.clone()));
+    fresh
+}
+
 pub async fn host_statuses(
     state: &SharedState,
     hosts: &[InventoryHost],
     policies: &[adctl_core::HostPolicy],
 ) -> Vec<HostStatus> {
     let dc_hosts = hosts.iter().filter(|h| h.is_dc()).count();
-    let probes = join_all(hosts.iter().map(|h| join_state(state, h, dc_hosts))).await;
+    // machines the cache has not seen yet (just added): probe them now, bounded
+    let missing: Vec<&InventoryHost> = {
+        let map = state.status_cache.probes.lock().unwrap();
+        hosts.iter().filter(|h| !map.contains_key(&h.name)).collect()
+    };
+    if !missing.is_empty() {
+        let fresh = join_all(missing.iter().map(|h| async move {
+            (h.name.clone(), probe_bounded(state, h, dc_hosts).await)
+        }))
+        .await;
+        let now = Instant::now();
+        let mut map = state.status_cache.probes.lock().unwrap();
+        for (name, probe) in fresh {
+            map.insert(name, (now, probe));
+        }
+    }
+    let probes: Vec<Probe> = {
+        let map = state.status_cache.probes.lock().unwrap();
+        hosts
+            .iter()
+            .map(|h| {
+                map.get(&h.name).map(|(_, p)| p.clone()).unwrap_or((
+                    JoinState::Unknown,
+                    "checking…".into(),
+                    "none".into(),
+                ))
+            })
+            .collect()
+    };
     hosts
         .iter()
         .zip(probes)

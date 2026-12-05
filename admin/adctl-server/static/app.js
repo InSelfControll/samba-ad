@@ -228,6 +228,20 @@
     });
   });
 
+  // ------------------------------------------------- remember open/closed cards
+  // <details data-remember="key"> keeps the user's choice across reloads and
+  // visits (localStorage). Cards never touched keep the server's default.
+  $$("details[data-remember]").forEach(function (d) {
+    var k = "adctl.open." + d.getAttribute("data-remember");
+    try {
+      var v = localStorage.getItem(k);
+      if (v === "1") { d.open = true; } else if (v === "0") { d.open = false; }
+    } catch (e) { /* storage blocked: ignore */ }
+    d.addEventListener("toggle", function () {
+      try { localStorage.setItem(k, d.open ? "1" : "0"); } catch (e) { /* ignore */ }
+    });
+  });
+
   // ------------------------------------------- JS-only controls, expand/collapse all
   // Elements marked data-js-only are useless without JavaScript: they stay
   // hidden until it runs. <button data-toggle-all="open|close" data-toggle-target="selector">
@@ -275,6 +289,24 @@
         apply();
       });
     });
+    // Remember the search text and the state chip across reloads (data-persist="key").
+    var pkey = inp.getAttribute("data-persist");
+    if (pkey) {
+      try {
+        var saved = JSON.parse(localStorage.getItem("adctl.filter." + pkey) || "null");
+        if (saved) {
+          inp.value = saved.q || "";
+          states = saved.s || "";
+          chips.forEach(function (c) { c.setAttribute("aria-pressed", c.getAttribute("data-filter-state") === states ? "true" : "false"); });
+          apply();
+        }
+      } catch (e) { /* storage blocked or corrupt: start clean */ }
+      var saveFilter = function () {
+        try { localStorage.setItem("adctl.filter." + pkey, JSON.stringify({ q: inp.value, s: states })); } catch (e) { /* ignore */ }
+      };
+      inp.addEventListener("input", saveFilter);
+      chips.forEach(function (c) { c.addEventListener("click", saveFilter); });
+    }
     if (btn) { btn.classList.add("hide"); }
     if (inp.form) { inp.form.addEventListener("submit", function (ev) { ev.preventDefault(); apply(); }); }
   });

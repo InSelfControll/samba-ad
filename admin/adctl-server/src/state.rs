@@ -28,6 +28,8 @@ pub struct AppState {
     pub windows: WindowsStore,
     pub winrm: WinrmPins,
     pub backup: BackupStore,
+    /// Last results of the per-machine and DC checks (refreshed in the background).
+    pub status_cache: crate::dcs::StatusCache,
     /// Serializes read-modify-write cycles on the policy and inventory files.
     pub files_lock: tokio::sync::Mutex<()>,
 }
@@ -54,6 +56,7 @@ impl AppState {
             windows: WindowsStore::load(state_dir.join("windows.json")),
             winrm: WinrmPins::load(state_dir.join("winrm_pins.json")),
             backup: BackupStore::default(),
+            status_cache: crate::dcs::StatusCache::default(),
             files_lock: tokio::sync::Mutex::new(()),
             backend,
             config,
