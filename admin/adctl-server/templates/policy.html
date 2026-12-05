@@ -113,7 +113,7 @@
 {% endfor %}
 
 <section class="card card-flush" aria-labelledby="h-effective">
-  <div class="card-head"><h2 id="h-effective">Effective policy per host</h2><span class="muted small">union of each host's inventory groups</span></div>
+  <div class="card-head"><h2 id="h-effective">Effective policy per host</h2><span class="muted small">union of each host's inventory groups · login groups enforced by SSSD <code>access_provider = {{ access_provider }}</code>{% if access_provider == "ad" %} (<code>ad_access_filter</code> of the groups' DNs, nested membership, account state checked for key logins too){% else %} (<code>simple_allow_groups</code>, group names){% endif %}</span></div>
   <div class="table-wrap plain stackable">
   <table class="data stackable">
     <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Login groups</th><th scope="col">Sudo</th><th scope="col">Directories</th></tr></thead>

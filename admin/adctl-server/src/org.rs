@@ -10,6 +10,7 @@ use serde::Deserialize;
 use adctl_core::dn;
 use adctl_core::gplink::{self, GpLink};
 use adctl_core::inventory::COMPUTER_OU_VAR;
+use adctl_core::permissions;
 use adctl_core::validate;
 use adctl_core::{
     ConvertGroupRequest, CreateGroupRequest, CreateOuRequest, GpoInfo, GpoLinkRequest, GpoLinkView,
@@ -277,11 +278,14 @@ pub async fn update_ou(
     rel: &str,
     req: &UpdateOuRequest,
 ) -> Result<(String, OkOut), AppError> {
-    let res = async {
+    let mut res = async {
         let rel = validate::container_path_not_root(rel)?;
         let mut current = rel.clone();
         let mut messages = Vec::new();
         let mut changed = false;
+        // login groups inside this OU get a new DN with the OU: remembered
+        // before the move, re-applied to their hosts afterwards
+        let mut login_groups_inside: Vec<String> = Vec::new();
         if req.name.is_some() || req.parent.is_some() {
             let name = match req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(n) => {
@@ -300,6 +304,10 @@ pub async fn update_ou(
                     return Err(AppError::Conflict(
                         "an OU cannot be moved into itself".into(),
                     ));
+                }
+                if let (Ok(org), Ok(doc)) = (load(state).await, crate::files::load_policy(state)) {
+                    login_groups_inside =
+                        permissions::login_groups_in_ou(&doc.policy, &org.objects, &rel);
                 }
                 let m = mutate(
                     state,
@@ -338,9 +346,20 @@ pub async fn update_ou(
                 messages,
                 changed,
             },
+            login_groups_inside,
         ))
     }
     .await;
+    if let Ok((new, _, groups)) = &mut res {
+        if !dn::same_rel_dn(new, rel) {
+            let groups = std::mem::take(groups);
+            let extra = reapply_for_moved_login_groups(state, user, &groups).await;
+            if let Ok((_, o, _)) = &mut res {
+                o.messages.extend(extra);
+            }
+        }
+    }
+    let res = res.map(|(new, o, _)| (new, o));
     audit(state, user, "ou.update", rel, &res, |(new, o)| {
         format!("{new}; {}", msgs(o))
     });
@@ -350,6 +369,84 @@ pub async fn update_ou(
         }
     }
     res
+}
+
+/// Login groups whose DN just changed (moved to another OU, or their OU was
+/// renamed/moved): with `access_provider = ad` the hosts' `ad_access_filter`
+/// names those DNs, so their members would be locked out until the policy is
+/// re-applied. Start that apply now, limited to the affected hosts, and say
+/// so. Returns messages for the caller's answer; never fails the move.
+pub async fn reapply_for_moved_login_groups(
+    state: &SharedState,
+    user: &CurrentUser,
+    groups: &[String],
+) -> Vec<String> {
+    let mut messages = Vec::new();
+    if groups.is_empty() {
+        return messages;
+    }
+    let (policy, inv) = match (
+        crate::files::load_policy(state),
+        crate::files::load_inventory(state),
+    ) {
+        (Ok(doc), Ok((_, inv))) => (doc.policy, inv),
+        (Err(e), _) | (_, Err(e)) => {
+            messages.push(format!(
+                "WARNING: could not read the policy/inventory to re-apply ad_access_filter: {e}; run Apply on the Policy page before members of {} are locked out",
+                groups.join(", ")
+            ));
+            return messages;
+        }
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
+    for g in groups {
+        let h = permissions::login_group_hosts(&policy, &inv, g);
+        if !h.is_empty() {
+            moved.push(g.clone());
+            for x in h {
+                if !hosts.contains(&x) {
+                    hosts.push(x);
+                }
+            }
+        }
+    }
+    if moved.is_empty() {
+        return messages;
+    }
+    let reason = format!("login group DN changed: {}", moved.join(", "));
+    if crate::files::access_provider(state) != "ad" {
+        messages.push(format!(
+            "{}: hosts use access_provider = simple (group names), no re-apply needed",
+            moved.join(", ")
+        ));
+        return messages;
+    }
+    match crate::ops::start_policy_apply_for_hosts(state, user, &hosts, &reason) {
+        Ok(j) => messages.push(format!(
+            "policy re-apply job {} started for {} ({}: its DN is in their ad_access_filter)",
+            j.id,
+            hosts.join(", "),
+            moved.join(", ")
+        )),
+        Err(e) => {
+            state.audit.record(
+                &user.username,
+                &user.ip,
+                "policy.reapply_after_move",
+                &moved.join(","),
+                "error",
+                &format!("{e}; hosts {}", hosts.join(",")),
+            );
+            messages.push(format!(
+                "WARNING: {} moved but the policy could not be re-applied ({e}). Until Apply runs on the Policy page, members of {} cannot log in to {} (ad_access_filter holds the old DN)",
+                moved.join(", "),
+                moved.join(", "),
+                hosts.join(", ")
+            ));
+        }
+    }
+    messages
 }
 
 /// An OU the inventory names in `ad_computer_ou` was renamed or moved:
@@ -569,6 +666,14 @@ pub async fn move_objects(
         })
     }
     .await;
+    let mut res = res;
+    if let (ObjectKind::Group, Ok(o)) = (req.kind, &mut res) {
+        if o.changed {
+            let names: Vec<String> = req.names.iter().map(|n| n.trim().to_string()).collect();
+            let extra = reapply_for_moved_login_groups(state, user, &names).await;
+            o.messages.extend(extra);
+        }
+    }
     audit(state, user, "object.move", &target_label, &res, |o| {
         format!("to {}; {}", req.target, msgs(o))
     });

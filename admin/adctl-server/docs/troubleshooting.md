@@ -138,8 +138,23 @@ the Groups page shows the membership.
    `gidNumber`. The Group permissions page marks nested groups.
 6. **Not a login group after all?** Resolving a group and being allowed to log
    in are different things. **Group permissions →** the group shows on which
-   hosts it grants login; `simple_allow_groups` in `/etc/sssd/sssd.conf` on the
-   host must contain it.
+   hosts it grants login. On the host, with `access_provider = ad` (default),
+   `/etc/sssd/conf.d/50-ad-access-filter.conf` must list the group's **DN** in
+   `ad_access_filter`; with `simple`, `simple_allow_groups` in
+   `/etc/sssd/sssd.conf` must contain its name.
+7. **A whole login group is locked out after an OU change.** The group (or its
+   OU) was moved or renamed, so its DN changed and the hosts' `ad_access_filter`
+   still holds the old one. adctl re-applies the policy automatically for moves
+   it makes (**Jobs** shows "Policy re-apply on … (login group DN changed)");
+   for moves made elsewhere, run **Policy → Apply**, or wait for the hosts'
+   `ad-access-filter.timer` (hourly). `journalctl -u ad-access-filter` on the
+   host shows what it resolved. The host's SSSD log says `Access was denied`
+   with the filter when this is the cause.
+8. **A disabled user still logs in with an SSH key.** Only possible with
+   `access_provider = simple` (the KDC is not involved in key logins). The `ad`
+   provider checks `userAccountControl`/`accountExpires` in the account phase;
+   within `pam_id_timeout` (5 s) of that user's previous lookup the cached
+   state may still be used once.
 
 ## The service does not start, or every page errors
 

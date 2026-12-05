@@ -97,10 +97,24 @@ access_policy:
 ### Login
 
 `login_groups` lists the AD groups whose members may log in to the hosts of
-that inventory group. On the host this becomes `simple_allow_groups` in
-`sssd.conf`; anyone not in one of those groups is refused in the PAM account
-phase, however valid their password is. There is deliberately no second
-mechanism (no `AllowGroups` in sshd, no `pam_access`): one list, one place.
+that inventory group. On the host this is enforced by SSSD in the PAM account
+phase, however valid the password or SSH key is. With the default
+`access_provider = ad` the groups are rendered into `ad_access_filter` as the
+nested membership of the groups' **DNs** (resolved in AD by the host itself at
+every policy run), and SSSD also refuses disabled and expired accounts in that
+phase, so a disabled user is stopped with an SSH key too. With
+`access_provider = simple` the group **names** go into `simple_allow_groups`
+and only password logins see the account state (the KDC checks it). The Policy
+and Group permissions pages show which provider the hosts use. There is
+deliberately no second mechanism (no `AllowGroups` in sshd, no `pam_access`):
+one list, one place.
+
+Because the `ad` filter names DNs, **moving or renaming a login group (or its
+OU)** changes what the hosts must contain. adctl re-applies the policy to the
+affected hosts at once when it performs the move (the answer names the job);
+a move made with other tools is picked up by the hosts' hourly
+`ad-access-filter.timer`. Until then, members of that group cannot log in to
+those hosts - nothing is ever let in by a stale filter.
 
 ### Sudo
 

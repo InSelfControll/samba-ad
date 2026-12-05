@@ -46,6 +46,21 @@ let
   '') policy.directories);
   policyGroups = lib.unique (lib.concatMap (d: [ d.group ] ++ map (e: e.group) d.acl) policy.directories);
 
+  # access_provider = ad (docs/linux-clients.md#access-provider): the login
+  # groups become an ad_access_filter of their DNs (nested membership), which
+  # the host resolves in AD itself with the machine keytab before SSSD starts.
+  # The filter is substituted into sssd.conf by the sssd unit (envsubst of
+  # services.sssd.environmentFile); the file is written by the oneshot below.
+  adFilter = cfg.accessProvider == "ad";
+  accessFilterEnv = "/var/lib/samba-ad-client/access-filter.env";
+  accessFilterTool = ../ansible/roles/sssd_client/files/ad-access-filter.py;
+  baseDn = lib.concatMapStringsSep "," (p: "DC=${p}") (lib.splitString "." cfg.domain);
+  accessFilterCmd = lib.escapeShellArgs ([
+    "${pkgs.python3}/bin/python3" "${accessFilterTool}" "write" "--format" "env"
+    "--path" accessFilterEnv "--mode" "0600" "--domain" cfg.domain "--realm" cfg.realm "--base" baseDn
+    "--keep-on-failure" "--restart" "--no-validate"
+  ] ++ map (s: "--server=${s}") cfg.adServers ++ loginGroups);
+
   msg = cfg.loginMessages;
   disabledMessage = if msg.revealBeforePassword then msg.disabled else msg.refused;
   oneLine = m: builtins.match "[^[:cntrl:]]{1,200}" m != null;
@@ -98,6 +113,28 @@ in
       description = "JSON effective access policy exported from the Ansible data model.";
     };
     extraLoginGroups = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+    accessProvider = lib.mkOption {
+      type = lib.types.enum [ "ad" "simple" ];
+      default = "ad";
+      description = ''
+        SSSD access provider (docs/linux-clients.md#access-provider). "ad":
+        ad_access_filter with the nested membership of the login groups' DNs,
+        resolved in AD by samba-ad-access-filter.service before SSSD starts
+        (fail-closed: without a filter SSSD does not start), and the account
+        state (disabled, accountExpires) is checked for SSH key logins too.
+        "simple": simple_allow_groups with the group names; a disabled account
+        is only refused by the KDC, i.e. for password logins.
+      '';
+    };
+    accessFilterRefresh = lib.mkOption {
+      type = lib.types.str;
+      default = "1h";
+      description = ''
+        How often the group DNs of ad_access_filter are re-resolved (a login
+        group moved to another OU or renamed changes its DN; until the filter
+        follows, its members are refused). systemd time span; "" disables.
+      '';
+    };
     entryCacheTimeout = lib.mkOption { type = lib.types.ints.positive; default = 300; };
     offlineCredentialsDays = lib.mkOption { type = lib.types.ints.unsigned; default = 1; };
     breakglassUser = lib.mkOption { type = lib.types.str; default = "breakglass"; };
@@ -179,9 +216,6 @@ in
     # disabled-account message flow.
     security.pam.krb5.enable = lib.mkDefault false;
 
-    # An unjoined host has no keytab: keep sssd.service from failing (and the
-    # system from being "degraded") until samba-ad-join has run.
-    systemd.services.sssd.unitConfig.ConditionPathExists = "/etc/krb5.keytab";
 
     services.sssd = {
       enable = true;
@@ -202,8 +236,17 @@ in
         use_fully_qualified_names = false
         fallback_homedir = /home/%u
         default_shell = /run/current-system/sw/bin/bash
+      '' + (if adFilter then ''
+        # Login groups (${lib.concatStringsSep ", " loginGroups}) as a filter on
+        # their DNs, written to ${accessFilterEnv} by samba-ad-access-filter.service
+        # and substituted here when sssd starts. Never empty: the unit fails closed.
+        access_provider = ad
+        ad_access_filter = ''${AD_ACCESS_FILTER}
+      '' else ''
         access_provider = simple
         simple_allow_groups = ${lib.concatStringsSep ", " loginGroups}
+      '') + ''
+        # Windows logon-rights GPOs are never evaluated on Linux, with either provider.
         ad_gpo_access_control = disabled
         cache_credentials = true
         entry_cache_timeout = ${toString cfg.entryCacheTimeout}
@@ -234,6 +277,49 @@ in
         pam_account_locked_message = ${disabledMessage}
       '';
     };
+
+    # The filter environment file for the sssd unit (nixpkgs' sssd module runs
+    # envsubst over the config with this file's variables).
+    services.sssd.environmentFile = lib.mkIf adFilter accessFilterEnv;
+
+    # Resolve the login groups' DNs in AD (machine keytab, ldapsearch -Y GSSAPI)
+    # and write the ad_access_filter environment file before SSSD starts; the
+    # timer re-runs it so a moved/renamed group is followed (sssd is restarted
+    # only when a DN changed). Fail-closed twice: the unit keeps an existing
+    # file when no DC answers, and sssd.service asserts the file exists.
+    systemd.services.samba-ad-access-filter = lib.mkIf adFilter {
+      description = "SSSD ad_access_filter from the AD login groups";
+      before = [ "sssd.service" ];
+      after = [ "network-online.target" "samba-ad-join.service" ];
+      wants = [ "network-online.target" ];
+      unitConfig.ConditionPathExists = "/etc/krb5.keytab";
+      path = [ pkgs.krb5 pkgs.openldap pkgs.adcli pkgs.coreutils config.systemd.package ];
+      environment.SASL_PATH = "${pkgs.cyrus_sasl.out}/lib/sasl2";
+      serviceConfig = {
+        Type = "oneshot";
+        UMask = "0077";
+        StateDirectory = "samba-ad-client";
+      };
+      script = accessFilterCmd;
+    };
+    systemd.timers.samba-ad-access-filter = lib.mkIf (adFilter && cfg.accessFilterRefresh != "") {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "10min";
+        OnUnitActiveSec = cfg.accessFilterRefresh;
+        RandomizedDelaySec = "2min";
+      };
+    };
+    systemd.services.sssd = lib.mkMerge [
+      # An unjoined host has no keytab: keep sssd.service from failing (and the
+      # system from being "degraded") until samba-ad-join has run.
+      { unitConfig.ConditionPathExists = "/etc/krb5.keytab"; }
+      (lib.mkIf adFilter {
+        requires = [ "samba-ad-access-filter.service" ];
+        after = [ "samba-ad-access-filter.service" ];
+        unitConfig.AssertPathExists = accessFilterEnv;
+      })
+    ];
 
     # Sudo rules come from files only (the policy below); SSSD runs no sudo
     # responder, so nsswitch must not send sudo to sss.

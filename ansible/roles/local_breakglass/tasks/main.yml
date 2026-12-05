@@ -7,10 +7,33 @@
     fail_msg: breakglass_password_hash must be a crypt hash from the vault
     quiet: true
 
+# breakglass_uid (990) is in the local system range; some images already use
+# it (Ubuntu 24.04: fwupd-refresh). Then the account is created without a
+# fixed uid (still a local system-range id, below the AD range) instead of
+# failing the whole play.
+- name: Who holds the break-glass uid on this host
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ breakglass_uid }}"
+    fail_key: false
+
+- name: Break-glass uid usable here (free, or already the break-glass user)
+  ansible.builtin.set_fact:
+    breakglass_uid_free: >-
+      {{ ansible_facts.getent_passwd is not defined or ansible_facts.getent_passwd is none
+         or ansible_facts.getent_passwd | length == 0
+         or breakglass_user in ansible_facts.getent_passwd }}
+
+- name: Break-glass uid {{ breakglass_uid }} is taken by another account, allocating a system uid instead
+  ansible.builtin.debug:
+    msg: "uid {{ breakglass_uid }} belongs to {{ ansible_facts.getent_passwd.keys() | first }} on {{ inventory_hostname }}; {{ breakglass_user }} gets a free system uid"
+  when: not breakglass_uid_free | bool
+
 - name: Break-glass local user
   ansible.builtin.user:
     name: "{{ breakglass_user }}"
-    uid: "{{ breakglass_uid }}"
+    uid: "{{ breakglass_uid if breakglass_uid_free | bool else omit }}"
+    system: "{{ not breakglass_uid_free | bool }}"
     password: "{{ breakglass_password_hash }}"
     shell: /bin/bash
     create_home: true

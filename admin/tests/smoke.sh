@@ -212,6 +212,11 @@ print(json.dumps(p))
 EOF
 python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["policy"]))' "$TMP/policy0.json" > "$TMP/policy_orig.json"
 # ssh as the smoke user from client1 to client3 (staging): denied before the change
+# a client's sssd carries LOGIN GROUP: simple_allow_groups (simple provider) or the
+# login_groups header of the ad_access_filter snippet (ad provider)
+client_has_login_group() { # client group
+  podman exec "$1" sh -c "grep -E '^simple_allow_groups' /etc/sssd/sssd.conf 2>/dev/null; sed -n 's/^# login_groups: //p' /etc/sssd/conf.d/50-ad-access-filter.conf 2>/dev/null" | tr ', ' '\n\n' | grep -qx "$2"
+}
 ssh_check() { # user target -> prints "allowed"/"denied"
   podman exec client1 mkdir -p /root/pw >/dev/null 2>&1
   podman cp "$TMP/smoke_pw" "client1:/root/pw/$1" >/dev/null && podman exec client1 chmod 600 "/root/pw/$1"
@@ -239,14 +244,14 @@ before=$(git -C "$ROOT" rev-parse HEAD)
 JID=$(start_job alice /api/v1/policy/apply); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "apply job succeeded ($JID)" || { fail "apply $st"; job_tail "$JID" 20; }
 after=$(git -C "$ROOT" rev-parse HEAD)
 [[ $before != "$after" ]] && git -C "$ROOT" show --stat --format='%s' HEAD | grep -q 'access_policy.yml' && [[ $(git -C "$ROOT" show --stat --format= HEAD | grep -c '|') == 1 ]] && ok "git commit contains only access_policy.yml: $(git -C "$ROOT" log -1 --format=%s)" || fail "git commit missing or touches other files"
-podman exec client3 grep -E '^simple_allow_groups' /etc/sssd/sssd.conf | grep -q "$SMOKE_GROUP" && ok "client3 sssd.conf simple_allow_groups includes $SMOKE_GROUP" || fail "client3 sssd.conf not updated"
-podman exec client1 grep -E '^simple_allow_groups' /etc/sssd/sssd.conf | grep -q "$SMOKE_GROUP" && fail "client1 (production) wrongly got the staging group" || ok "client1 (production) unchanged"
+client_has_login_group client3 "$SMOKE_GROUP" && ok "client3 sssd carries the new login group $SMOKE_GROUP ($(podman exec client3 grep -E '^access_provider' /etc/sssd/sssd.conf | tr -d ' '))" || fail "client3 sssd not updated"
+client_has_login_group client1 "$SMOKE_GROUP" && fail "client1 (production) wrongly got the staging group" || ok "client1 (production) unchanged"
 sleep 3
 [[ $(ssh_check "$SMOKE_USER" client3) == allowed ]] && ok "after: $SMOKE_USER can ssh to client3 (new login group works)" || fail "after: $SMOKE_USER still cannot ssh to client3"
 # revert
 api alice PUT /api/v1/policy "$(cat "$TMP/policy_orig.json")" >/dev/null; [[ $CODE == 200 ]] && ok "policy reverted in YAML" || fail "revert PUT -> $CODE"
 JID=$(start_job alice /api/v1/policy/apply); st=$(wait_job alice "$JID"); [[ $st == succeeded ]] && ok "revert apply succeeded" || { fail "revert apply $st"; job_tail "$JID" 20; }
-podman exec client3 grep -E '^simple_allow_groups' /etc/sssd/sssd.conf | grep -q "$SMOKE_GROUP" && fail "client3 still has $SMOKE_GROUP" || ok "client3 sssd.conf reverted"
+client_has_login_group client3 "$SMOKE_GROUP" && fail "client3 still has $SMOKE_GROUP" || ok "client3 sssd reverted"
 [[ -z $(git -C "$ROOT" status --porcelain -- ansible/inventories/) ]] && ok "inventory tree clean in git after revert commit" || fail "inventory tree has uncommitted changes: $(git -C "$ROOT" status --porcelain -- ansible/inventories/)"
 
 # ---- 4. servers: add + join client4 -------------------------------------------
@@ -462,6 +467,24 @@ for _ in $(seq 1 20); do podman exec dc2 ldbsearch -H /var/lib/samba/private/sam
 podman exec client1 sss_cache -E >/dev/null 2>&1; for _ in 1 2 3 4 5 6; do podman exec client1 id "$SMOKE_USER" > "$TMP/id2" 2>&1 && break; sleep 5; done
 grep -q "uid=$uid_before(" "$TMP/id2" && grep -q "($SMOKE_GROUP)" "$TMP/id2" && ok "client1: id of the moved user unchanged (uid, groups)" || fail "client1 id after move: $(cat "$TMP/id2")"
 api alice POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"$SMOKE_GROUP\"],\"target\":\"$OU_A_REL\"}" >/dev/null; [[ $CODE == 200 ]] && ok "move a group" || fail "move group -> $CODE $(cat "$TMP/out")"
+# a LOGIN group moved to another OU changes its DN, which the hosts' ad_access_filter
+# names: adctl must re-apply the policy to the affected hosts by itself (docs/linux-clients.md#access-provider)
+LG_DN0=$(podman exec dc1 ldbsearch -H /var/lib/samba/private/sam.ldb "(sAMAccountName=linux-login-production)" dn 2>/dev/null | sed -n 's/^dn: //p')
+api alice POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"linux-login-production\"],\"target\":\"$OU_A_REL\"}" > "$TMP/lgmv.json"; [[ $CODE == 200 ]] && ok "move the login group linux-login-production to $OU_A_REL" || fail "move login group -> $CODE $(cat "$TMP/out")"
+LGJ=$(python3 -c "import json,re; m=[x for x in json.load(open('$TMP/lgmv.json'))['messages'] if 'policy re-apply job' in x]; print(re.search(r'job (\S+) started', m[0]).group(1) if m else '')")
+[[ -n $LGJ ]] && ok "answer names the automatic policy re-apply job ($LGJ)" || fail "no re-apply job in the move answer: $(cat "$TMP/lgmv.json")"
+grep -q '"client1, client2 (linux-login-production' "$TMP/lgmv.json" || python3 -c "import json; m=' '.join(json.load(open('$TMP/lgmv.json'))['messages']); assert 'client1' in m and 'client2' in m and 'client3' not in m" && ok "re-apply limited to the hosts whose policy lists the group (client1, client2; not client3)" || fail "re-apply hosts: $(cat "$TMP/lgmv.json")"
+if [[ -n $LGJ ]]; then st=$(wait_job alice "$LGJ"); [[ $st == succeeded ]] && ok "automatic re-apply job succeeded" || { fail "re-apply job $st"; job_tail "$LGJ" 20; }; fi
+podman exec client2 grep -q "CN=linux-login-production,$OU_A_REL," /etc/sssd/conf.d/50-ad-access-filter.conf && ok "client2 ad_access_filter now holds the group's new DN" || fail "client2 filter not updated: $(podman exec client2 grep ad_access_filter /etc/sssd/conf.d/50-ad-access-filter.conf)"
+podman exec client3 grep -q "$OU_A_REL" /etc/sssd/conf.d/50-ad-access-filter.conf && fail "client3 (staging) filter mentions the moved group" || ok "client3 (staging, does not list the group) untouched"
+api alice GET '/api/v1/audit?limit=50' | python3 -c "import json,sys; a=[e for e in json.load(sys.stdin) if e['action']=='job.policy_apply' and 'login group DN changed' in e.get('detail','')]; assert a" && ok "audit: job.policy_apply with 'login group DN changed'" || fail "audit entry for the automatic re-apply"
+podman cp "$ROOT/tests/lab/state/user_alice" client3:/root/pw/alice >/dev/null 2>&1; podman exec client3 chmod 600 /root/pw/alice
+podman exec -e PWFILE=/root/pw/alice -e SSH_ASKPASS=/usr/local/bin/askpass-file -e SSH_ASKPASS_REQUIRE=force -e DISPLAY=none client3 sh -c "setsid -w ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o GSSAPIAuthentication=no -o NumberOfPasswordPrompts=1 -o ConnectTimeout=10 -o PreferredAuthentications=password,keyboard-interactive alice@client2.$DOMAIN 'echo LOGIN-OK' < /root/pw/alice" 2>/dev/null | grep -q LOGIN-OK && ok "alice (linux-login-production) still logs in to client2 after the group moved" || fail "alice login to client2 after the login group moved"
+api alice POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"linux-login-production\"],\"target\":\"CN=Users\"}" > "$TMP/lgmv2.json"; [[ $CODE == 200 ]] && ok "login group moved back to CN=Users" || fail "move back -> $CODE $(cat "$TMP/out")"
+LGJ2=$(python3 -c "import json,re; m=[x for x in json.load(open('$TMP/lgmv2.json'))['messages'] if 'policy re-apply job' in x]; print(re.search(r'job (\S+) started', m[0]).group(1) if m else '')")
+[[ -n $LGJ2 ]] && st=$(wait_job alice "$LGJ2") && [[ $st == succeeded ]] && ok "re-apply after the move back succeeded ($LGJ2)" || fail "re-apply after move back: ${st:-no job}"
+podman exec client2 grep -q "ad_access_filter = .*$LG_DN0" /etc/sssd/conf.d/50-ad-access-filter.conf && ok "client2 filter holds the original DN again" || fail "client2 filter after move back"
+[[ -z $(git -C "$ROOT" status --porcelain -- ansible/inventories/) ]] && ok "inventory tree clean after the automatic re-applies" || fail "inventory tree dirty: $(git -C "$ROOT" status --porcelain -- ansible/inventories/)"
 api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\"],\"target\":\"CN=Builtin\"}" >/dev/null; [[ $CODE == 400 ]] && ok "move into CN=Builtin refused" || fail "move to Builtin -> $CODE"
 api alice POST /api/v1/move "{\"kind\":\"user\",\"names\":[\"$SMOKE_USER\"],\"target\":\"\"}" >/dev/null; [[ $CODE == 400 ]] && ok "move to the domain root refused" || fail "move to root -> $CODE"
 api alice POST /api/v1/move '{"kind":"user","names":["krbtgt"],"target":"'"$OU_A_REL"'"}' >/dev/null; [[ $CODE == 409 ]] && ok "built-in account krbtgt cannot be moved (409)" || fail "move krbtgt -> $CODE $(cat "$TMP/out")"

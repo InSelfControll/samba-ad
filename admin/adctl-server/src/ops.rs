@@ -485,6 +485,32 @@ pub fn start_job(
     )
 }
 
+/// Policy apply limited to `hosts`, started by adctl itself after a change
+/// that invalidated their `ad_access_filter` (a login group moved or renamed).
+pub fn start_policy_apply_for_hosts(
+    state: &SharedState,
+    user: &CurrentUser,
+    hosts: &[String],
+    reason: &str,
+) -> Result<JobSummary, AppError> {
+    if hosts.is_empty() {
+        return Err(AppError::BadRequest("no hosts to apply to".into()));
+    }
+    let target = hosts.join(",");
+    let steps = files::policy_apply_steps_for_hosts(state, &user.username, hosts, reason);
+    let res = state.jobs.start(
+        JobKind::PolicyApply,
+        format!("Policy re-apply on {target} ({reason})"),
+        &user.username,
+        &target,
+        steps,
+        None,
+    );
+    audited(state, user, "job.policy_apply", &target, res, |j| {
+        format!("{} ({reason})", j.id)
+    })
+}
+
 /// "Revoke now" for one AD user: replicate to every DC, then invalidate the
 /// SSSD caches on every Linux host (and, when asked and confirmed, end the
 /// user's sessions). The directory change itself (disable, group removal) is

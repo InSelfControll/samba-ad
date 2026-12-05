@@ -910,6 +910,7 @@ struct PolicyTpl {
     login_messages_path: String,
     login_messages_problem: Option<String>,
     login_messages_defaults: bool,
+    access_provider: String,
 }
 
 fn section_views(p: &PolicyFile) -> Vec<SectionView> {
@@ -996,6 +997,7 @@ async fn policy_page(
         login_messages_path: view.login_messages_path,
         login_messages_problem: view.login_messages_problem,
         login_messages_defaults: view.login_messages_defaults,
+        access_provider: view.access_provider,
     })
 }
 
@@ -1249,6 +1251,7 @@ struct PermissionTpl {
     page: Page,
     g: GroupPermissions,
     policy_path: String,
+    access_provider: String,
 }
 
 async fn permission_page(
@@ -1264,6 +1267,7 @@ async fn permission_page(
         page: page(&user, "permissions", Flash::default()),
         g,
         policy_path,
+        access_provider: files::access_provider(&state),
     })
 }
 

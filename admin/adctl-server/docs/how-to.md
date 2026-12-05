@@ -39,7 +39,9 @@ it up within its cache window (minutes).
    **Add section** first; the dropdown lists inventory groups without a
    section.
 3. **Preview (check + diff)**: a job runs the client playbook in check mode and
-   shows what would change on each host (`sssd.conf` → `simple_allow_groups`).
+   shows what would change on each host (`ad_access_filter` in
+   `/etc/sssd/conf.d/50-ad-access-filter.conf`, or `simple_allow_groups` in
+   `sssd.conf` with the `simple` provider).
 4. **Apply + commit**: the same run for real, then a git commit of
    `access_policy.yml`.
 5. **Verify:** **Group permissions → linux-login-staging** lists the staging

@@ -90,9 +90,25 @@ pub async fn commit_hosts(state: &SharedState, message: &str) {
 /// `ad_computer_ou` from `group_vars/all/*.yml` (the inventory-wide default);
 /// empty when no file sets it (the role then uses the default container).
 pub fn default_computer_ou(state: &SharedState) -> String {
+    group_var_string(state, inventory::COMPUTER_OU_VAR).unwrap_or_default()
+}
+
+/// SSSD `access_provider` the Linux hosts get: `sssd_access_provider` from
+/// `group_vars/all/*.yml`, else the role default `ad`
+/// (docs/linux-clients.md#access-provider).
+pub fn access_provider(state: &SharedState) -> String {
+    match group_var_string(state, "sssd_access_provider") {
+        Some(p) if p == "simple" || p == "ad" => p,
+        _ => "ad".to_string(),
+    }
+}
+
+/// A string variable from the inventory's `group_vars/all/*.yml` files (the
+/// last file in name order wins, as in Ansible); `None` when no file sets it.
+pub fn group_var_string(state: &SharedState, name: &str) -> Option<String> {
     let dir = state.config.inventory_dir().join("group_vars/all");
     let Ok(rd) = std::fs::read_dir(&dir) else {
-        return String::new();
+        return None;
     };
     let mut files: Vec<PathBuf> = rd
         .flatten()
@@ -100,7 +116,7 @@ pub fn default_computer_ou(state: &SharedState) -> String {
         .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("yml" | "yaml")))
         .collect();
     files.sort();
-    let mut out = String::new();
+    let mut out = None;
     for f in files {
         let Ok(text) = std::fs::read_to_string(&f) else {
             continue;
@@ -108,8 +124,8 @@ pub fn default_computer_ou(state: &SharedState) -> String {
         let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
             continue;
         };
-        if let Some(s) = v.get(inventory::COMPUTER_OU_VAR).and_then(|x| x.as_str()) {
-            out = s.to_string();
+        if let Some(s) = v.get(name).and_then(|x| x.as_str()) {
+            out = Some(s.trim().to_string());
         }
     }
     out
@@ -235,6 +251,7 @@ pub fn policy_view(state: &SharedState) -> Result<PolicyView, AppError> {
         login_messages_path: lm_path.to_string_lossy().into_owned(),
         login_messages_problem,
         login_messages_defaults,
+        access_provider: access_provider(state),
     })
 }
 
@@ -306,6 +323,28 @@ pub fn policy_apply_steps(state: &SharedState, user: &str) -> Vec<Step> {
             real_path(state.config.policy_file()),
             format!(
                 "access_policy: applied via adctl by {user}\n\nCo-Authored-By: adctl <{}>",
+                state.config.git_email
+            ),
+        ),
+    ]
+}
+
+/// Apply the policy to the given hosts only (`--limit`), e.g. after a login
+/// group was moved to another OU and its DN in `ad_access_filter` changed.
+pub fn policy_apply_steps_for_hosts(
+    state: &SharedState,
+    user: &str,
+    hosts: &[String],
+    reason: &str,
+) -> Vec<Step> {
+    let limit = hosts.join(",");
+    vec![
+        ansible_step(state, "apply", &["--diff", "--limit", &limit]),
+        commit_step(
+            state,
+            real_path(state.config.policy_file()),
+            format!(
+                "access_policy: re-applied to {limit} via adctl by {user} ({reason})\n\nCo-Authored-By: adctl <{}>",
                 state.config.git_email
             ),
         ),

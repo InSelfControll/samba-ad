@@ -97,6 +97,54 @@ pub fn referenced_groups(policy: &PolicyFile) -> BTreeSet<String> {
     out
 }
 
+/// Hosts whose effective policy lists `group` as a login group (inventory
+/// order). These are the hosts whose `ad_access_filter` names the group's DN
+/// and must be re-applied when the group is moved or renamed.
+pub fn login_group_hosts(policy: &PolicyFile, inv: &Inventory, group: &str) -> Vec<String> {
+    inv.hosts
+        .iter()
+        .filter(|h| {
+            crate::policy::effective(policy, &h.groups)
+                .map(|e| e.login_groups.iter().any(|g| g == group))
+                .unwrap_or(false)
+        })
+        .map(|h| h.name.clone())
+        .collect()
+}
+
+/// Every login group of the policy; each once, in policy order.
+pub fn login_groups(policy: &PolicyFile) -> Vec<String> {
+    let mut out = Vec::new();
+    for rules in policy.access_policy.values().flatten() {
+        for g in &rules.login_groups {
+            push_unique(&mut out, g.clone());
+        }
+    }
+    out
+}
+
+/// The policy's login groups that live in `ou_rel` or below it (the objects
+/// listing of the Organization page). Renaming or moving that OU changes
+/// their DNs.
+pub fn login_groups_in_ou(policy: &PolicyFile, objects: &[OrgObject], ou_rel: &str) -> Vec<String> {
+    let rel = ou_rel.to_ascii_lowercase();
+    let suffix = format!(",{rel}");
+    let wanted = login_groups(policy);
+    let mut out = Vec::new();
+    for o in objects {
+        if o.kind != ObjectKind::Group {
+            continue;
+        }
+        let ou = o.ou.to_ascii_lowercase();
+        if (ou == rel || ou.ends_with(&suffix))
+            && wanted.iter().any(|g| g.eq_ignore_ascii_case(&o.name))
+        {
+            push_unique(&mut out, o.name.clone());
+        }
+    }
+    out
+}
+
 /// Build the report for every group that matters: referenced by the policy,
 /// named `linux-*` in AD, or carrying an adctl role.
 pub fn compute(
@@ -590,6 +638,86 @@ mod tests {
         assert_eq!(g.login_hosts, vec!["client3"]);
         assert!(g.notes.iter().any(|n| n.contains("no POSIX group")));
         assert!(g.members.is_empty());
+    }
+
+    #[test]
+    fn hosts_and_ous_of_login_groups() {
+        use crate::inventory::InventoryHost;
+        let policy: PolicyFile = serde_yaml::from_str(
+            "access_policy:\n  linux_clients:\n    login_groups: [linux-login-all]\n  production:\n    login_groups: [linux-login-production]\n    sudo:\n      - group: linux-admins-production\n        commands: [ALL]\n",
+        )
+        .unwrap();
+        let inv = Inventory {
+            hosts: vec![
+                InventoryHost {
+                    name: "app1".into(),
+                    groups: vec!["linux_clients".into(), "production".into()],
+                    vars: Default::default(),
+                },
+                InventoryHost {
+                    name: "stg1".into(),
+                    groups: vec!["linux_clients".into(), "staging".into()],
+                    vars: Default::default(),
+                },
+            ],
+            groups: vec![
+                "linux_clients".into(),
+                "production".into(),
+                "staging".into(),
+            ],
+            group_vars: Default::default(),
+        };
+        assert_eq!(
+            login_group_hosts(&policy, &inv, "linux-login-all"),
+            vec!["app1", "stg1"]
+        );
+        assert_eq!(
+            login_group_hosts(&policy, &inv, "linux-login-production"),
+            vec!["app1"]
+        );
+        assert!(
+            login_group_hosts(&policy, &inv, "linux-admins-production").is_empty(),
+            "sudo groups are not login groups"
+        );
+        assert_eq!(
+            login_groups(&policy),
+            vec!["linux-login-all", "linux-login-production"]
+        );
+        let obj = |name: &str, kind: ObjectKind, ou: &str| OrgObject {
+            name: name.into(),
+            kind,
+            ou: ou.into(),
+            description: String::new(),
+            system: false,
+        };
+        let objects = vec![
+            obj("linux-login-all", ObjectKind::Group, "OU=Groups,OU=Linux"),
+            obj(
+                "linux-login-production",
+                ObjectKind::Group,
+                "OU=Prod,OU=Groups,OU=Linux",
+            ),
+            obj(
+                "linux-admins-production",
+                ObjectKind::Group,
+                "OU=Groups,OU=Linux",
+            ),
+            obj("alice", ObjectKind::User, "OU=Groups,OU=Linux"),
+            obj("linux-login-staging", ObjectKind::Group, "OU=Other"),
+        ];
+        assert_eq!(
+            login_groups_in_ou(&policy, &objects, "OU=Groups,OU=Linux"),
+            vec!["linux-login-all", "linux-login-production"]
+        );
+        assert_eq!(
+            login_groups_in_ou(&policy, &objects, "ou=prod,ou=groups,ou=linux"),
+            vec!["linux-login-production"]
+        );
+        assert!(login_groups_in_ou(&policy, &objects, "OU=Linux").len() == 2);
+        assert!(
+            login_groups_in_ou(&policy, &objects, "OU=Other").is_empty(),
+            "not a login group"
+        );
     }
 
     #[test]

@@ -73,8 +73,10 @@ adctl pre-stages Windows computer accounts and provides the join script (see
 joined. Everything after the join is Windows administration: RSAT, Group
 Policy, RDP. The Linux access policy is never applied to Windows (SSSD
 enforces it; Windows has no SSSD), and GPOs are not evaluated on the Linux
-hosts (`ad_gpo_access_control = disabled` with the `simple` access provider),
-so the two worlds cannot override each other. Windows machines are not in the
+hosts (`ad_gpo_access_control = disabled`, whichever SSSD access provider is
+in use), so the two worlds cannot override each other. Login access on Linux
+is decided only by the policy's login groups; Windows logon-right GPOs do not
+reach Linux, and a GPO-processing failure can never lock Linux users out. Windows machines are not in the
 Ansible inventory. A remote mode (running the join over WinRM) is not
 implemented. macOS is not covered at all.
 
@@ -110,3 +112,18 @@ addresses and the LAN DNS must delegate the AD zone to them.
 - **Group names are case-sensitive and short:** lower case, letters, digits,
   `_ . -`, 32 characters at most, like everything else that becomes a Unix
   name.
+
+## Login groups are tracked by DN on the hosts
+
+With `access_provider = ad` every Linux host holds the login groups as **DNs**
+(`ad_access_filter`). Moving a login group to another OU, renaming it, or
+moving/renaming its OU changes that DN; until the policy is re-applied the
+group's members cannot log in to the hosts that list it (they are never let
+in by mistake). adctl starts the re-apply itself for moves and OU changes it
+performs (the answer and the Jobs page name the job; if another Ansible job is
+running at that moment the answer says so and asks for **Policy → Apply**).
+Changes made with RSAT or `samba-tool` are picked up by each host's
+`ad-access-filter.timer` (every hour by default) or by the next policy apply.
+With `access_provider = simple` the hosts hold names and a move changes
+nothing. `ldap_id_mapping` stays `false` in both cases: the POSIX IDs always
+come from AD's `uidNumber`/`gidNumber`, never from SIDs.

@@ -23,6 +23,7 @@ pub struct PodmanAssets;
 #[derive(RustEmbed)]
 #[folder = "../../ansible/"]
 #[exclude = "filter_plugins/__pycache__/*"]
+#[exclude = "roles/*/files/__pycache__/*"]
 #[exclude = "inventories/lab/*"]
 #[exclude = ".ansible-lint"]
 pub struct AnsibleAssets;

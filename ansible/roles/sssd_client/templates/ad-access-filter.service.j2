@@ -11,4 +11,4 @@ ConditionPathExists=/etc/krb5.keytab
 
 [Service]
 Type=oneshot
-ExecStart={{ ansible_facts.python.executable }} {{ sssd_access_filter_tool }} refresh --path {{ sssd_access_filter_file }} --restart
+ExecStart={{ ansible_facts.python.executable }} {{ sssd_access_filter_tool }} refresh --path {{ sssd_access_filter_file }} --keep-on-failure --restart

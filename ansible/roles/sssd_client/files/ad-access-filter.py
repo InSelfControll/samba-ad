@@ -266,7 +266,8 @@ def render_snippet(domain, groups, resolved, fmt):
         lines = ["# Written by ad-access-filter from the access policy's login groups; do not edit.",
                  "%s %s" % (HEADER_GROUPS, " ".join(groups))]
         lines += ["# %s = %s" % (g, resolved[g]["dn"]) for g in groups]
-        lines.append("AD_ACCESS_FILTER=%s" % ad_access_filter_value(domain, dns))
+        # systemd EnvironmentFile= processes backslash escapes: double them
+        lines.append("AD_ACCESS_FILTER=%s" % ad_access_filter_value(domain, dns).replace("\\", "\\\\"))
         return "\n".join(lines) + "\n"
     lines = ["# Managed by Ansible (role sssd_client), written by ad-access-filter. Do not edit:",
              "# regenerated from access_policy login_groups by every role run and by",
@@ -345,8 +346,18 @@ def write_atomic(path, content, mode, group):
         raise
 
 
-def do_write(path, domain, realm, servers, base, groups, fmt, mode, group, check, validate):
-    resolved = resolve(groups, domain, realm, servers, base)
+def do_write(path, domain, realm, servers, base, groups, fmt, mode, group, check, validate,
+             keep_on_failure=False):
+    try:
+        resolved = resolve(groups, domain, realm, servers, base)
+    except ToolError as e:
+        # A DC that cannot be reached right now (boot, outage) must not take
+        # the existing filter away: stale DNs deny, they never allow.
+        if keep_on_failure and e.code == EX_LOOKUP and current_content(path) is not None:
+            log("%s; keeping the existing %s" % (e, path))
+            print("unchanged")
+            return False
+        raise
     content = render_snippet(domain, groups, resolved, fmt)
     if "AD_ACCESS_FILTER=\n" in content or "ad_access_filter = \n" in content:
         raise ToolError(EX_USAGE, "internal error: empty filter")
@@ -365,6 +376,13 @@ def do_write(path, domain, realm, servers, base, groups, fmt, mode, group, check
     log("%s written for %s" % (path, ", ".join("%s=%s" % (g, resolved[g]["dn"]) for g in groups)))
     print("changed")
     return True
+
+
+def restart_sssd():
+    rc, out, err = run(["systemctl", "try-restart", "sssd.service"], timeout=120)
+    if rc != 0:
+        raise ToolError(EX_LOOKUP, "sssd restart failed: %s" % (err.strip() or out.strip()))
+    log("sssd restarted with the new group DNs")
 
 
 # ------------------------------------------------------------------- main --
@@ -407,6 +425,9 @@ def main(argv):
     p.add_argument("--group", default="root", help="file group (default root)")
     p.add_argument("--check", action="store_true", help="report changed/unchanged, write nothing")
     p.add_argument("--no-validate", action="store_true", help="skip sssctl config-check of the candidate")
+    p.add_argument("--keep-on-failure", action="store_true",
+                   help="when no DC answers and the file exists, keep it and exit 0")
+    p.add_argument("--restart", action="store_true", help="systemctl try-restart sssd after a change")
     p.add_argument("groups", nargs="+")
     p = sub.add_parser("refresh", help="re-resolve the groups recorded in the file; rewrite when a DN changed")
     add_lookup_opts(p)
@@ -415,6 +436,8 @@ def main(argv):
     p.add_argument("--mode", default=None, help="file mode (default: keep the current one)")
     p.add_argument("--group", default=None, help="file group (default: keep the current one)")
     p.add_argument("--restart", action="store_true", help="systemctl try-restart sssd after a change")
+    p.add_argument("--keep-on-failure", action="store_true",
+                   help="when no DC answers, keep the file and exit 0 (default: exit 5)")
     a = ap.parse_args(argv)
     if a.cmd is None:
         ap.print_help()
@@ -431,8 +454,11 @@ def main(argv):
             return 0
         if a.cmd == "write":
             domain, realm, servers, base = lookup_params(a, need_conf=False)
-            do_write(a.path, domain, realm, servers, base, a.groups, a.format,
-                     int(a.mode, 8), a.group, a.check, not a.no_validate)
+            changed = do_write(a.path, domain, realm, servers, base, a.groups, a.format,
+                               int(a.mode, 8), a.group, a.check, not a.no_validate,
+                               a.keep_on_failure)
+            if changed and a.restart and not a.check:
+                restart_sssd()
             return 0
         if a.cmd == "refresh":
             groups = read_header_groups(a.path)
@@ -442,12 +468,9 @@ def main(argv):
             mode = int(a.mode, 8) if a.mode else (st.st_mode & 0o777)
             group = a.group or grp.getgrgid(st.st_gid).gr_name
             changed = do_write(a.path, domain, realm, servers, base, groups, a.format,
-                               mode, group, False, True)
+                               mode, group, False, True, a.keep_on_failure)
             if changed and a.restart:
-                rc, out, err = run(["systemctl", "try-restart", "sssd.service"], timeout=120)
-                if rc != 0:
-                    raise ToolError(EX_LOOKUP, "sssd restart failed: %s" % (err.strip() or out.strip()))
-                log("sssd restarted with the new group DNs")
+                restart_sssd()
             return 0
     except ToolError as e:
         log(str(e))

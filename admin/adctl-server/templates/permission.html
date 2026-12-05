@@ -39,7 +39,7 @@
 </div>
 
 <section class="card card-flush" aria-labelledby="h-login">
-  <div class="card-head"><h2 id="h-login"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Login access</h2><span class="muted small"><code>login_groups</code> → <code>simple_allow_groups</code> in sssd.conf</span></div>
+  <div class="card-head"><h2 id="h-login"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>Login access</h2><span class="muted small">{% if access_provider == "ad" %}<code>login_groups</code> → rendered into sssd.conf <code>ad_access_filter</code> (the groups' DNs, nested membership; <code>access_provider = ad</code>){% else %}<code>login_groups</code> → <code>simple_allow_groups</code> in sssd.conf (<code>access_provider = simple</code>){% endif %}</span></div>
   <div class="table-wrap plain stackable">
   <table class="data stackable">
     <thead><tr><th scope="col">Inventory group</th><th scope="col">Scope</th><th scope="col">Hosts</th><th scope="col">Where this comes from</th></tr></thead>

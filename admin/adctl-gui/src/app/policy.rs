@@ -291,7 +291,7 @@ impl App {
                         .num_columns(2)
                         .spacing([10.0, 6.0])
                         .show(ui, |ui| {
-                            ui.label("Login groups").on_hover_text("AD groups allowed to log in (sssd simple_allow_groups); comma separated");
+                            ui.label("Login groups").on_hover_text("AD groups whose members (nested too) may log in; rendered into sssd.conf (ad_access_filter with access_provider = ad, simple_allow_groups with simple); comma separated");
                             ui.add(
                                 egui::TextEdit::singleline(&mut sec.login_groups)
                                     .desired_width(f32::INFINITY)

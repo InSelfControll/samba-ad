@@ -61,8 +61,15 @@ they belong to, plus how to reach each host.
 (`production`, `staging`). `linux_clients` contains every managed client;
 `samba_dcs` the domain controllers. Policy keys are inventory groups.
 
-**Login group** — an AD group listed under `login_groups`; its members may log
-in to the hosts of that inventory group (`simple_allow_groups` in SSSD).
+**Login group** — an AD group listed under `login_groups`; its members
+(nested too) may log in to the hosts of that inventory group. SSSD enforces it
+as `ad_access_filter` of the groups' DNs (`access_provider = ad`, default) or
+as `simple_allow_groups` (`simple`).
+
+**Access provider** — how SSSD decides login access on a host: `ad` (filter
+on the group DNs plus the account state: disabled/expired accounts are refused
+for key logins too) or `simple` (group names only). Set per inventory with
+`sssd_access_provider`; shown on the Policy page.
 
 **Effective policy** — what one host actually gets: the union of the rules of
 all its inventory groups. Shown per host on the Policy page.

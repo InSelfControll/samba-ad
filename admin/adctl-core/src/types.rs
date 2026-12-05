@@ -288,6 +288,12 @@ pub struct PolicyView {
     pub login_messages_path: String,
     #[serde(default)]
     pub login_messages_problem: Option<String>,
+    /// SSSD `access_provider` the hosts are configured with (`sssd_access_provider`
+    /// in the inventory's `group_vars/all`, role default `ad`): decides how the
+    /// login groups reach sssd.conf (`ad_access_filter` of the groups' DNs, or
+    /// `simple_allow_groups`).
+    #[serde(default = "default_access_provider")]
+    pub access_provider: String,
     /// The file does not exist: `login_messages` holds the role defaults.
     #[serde(default)]
     pub login_messages_defaults: bool,
@@ -401,6 +407,10 @@ pub struct OnboardRequest {
 
 fn default_port() -> u16 {
     22
+}
+
+fn default_access_provider() -> String {
+    "ad".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
