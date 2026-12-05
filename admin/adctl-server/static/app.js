@@ -228,6 +228,18 @@
     });
   });
 
+  // ------------------------------------------- JS-only controls, expand/collapse all
+  // Elements marked data-js-only are useless without JavaScript: they stay
+  // hidden until it runs. <button data-toggle-all="open|close" data-toggle-target="selector">
+  // opens or closes every matching <details>.
+  $$("[data-js-only]").forEach(function (el) { el.hidden = false; });
+  $$("button[data-toggle-all]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var open = b.getAttribute("data-toggle-all") === "open";
+      $$(b.getAttribute("data-toggle-target")).forEach(function (d) { d.open = open; });
+    });
+  });
+
   // ------------------------------------------------------------ live filter
   // <input data-filter="[row selector]"> narrows rows by their data-name as
   // the user types. The surrounding GET form still works without JavaScript;
@@ -246,10 +258,24 @@
         r.hidden = !hit;
         if (hit) { shown++; }
       });
-      if (countEl) { countEl.textContent = shown + " of " + total + " groups" + (q ? " match “" + inp.value.trim() + "”" : ""); }
+      if (countEl) { countEl.textContent = shown + " of " + total + " " + (inp.getAttribute("data-filter-noun") || "groups") + (q ? " match “" + inp.value.trim() + "”" : ""); }
       if (emptyEl) { emptyEl.hidden = shown !== 0; }
     }
     inp.addEventListener("input", apply);
+    // Quick-filter chips: <button data-filter-set="text"> fills the box and filters.
+    $$("button[data-filter-set]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        inp.value = chip.getAttribute("data-filter-set");
+        apply();
+        syncChips();
+      });
+    });
+    function syncChips() {
+      $$("button[data-filter-set]").forEach(function (c) {
+        c.setAttribute("aria-pressed", c.getAttribute("data-filter-set") === inp.value.trim().toLowerCase() ? "true" : "false");
+      });
+    }
+    inp.addEventListener("input", syncChips);
     if (btn) { btn.classList.add("hide"); }
     if (inp.form) { inp.form.addEventListener("submit", function (ev) { ev.preventDefault(); apply(); }); }
   });

@@ -18,25 +18,46 @@
 {% endblock %}
 {% block content %}
 
-<div class="table-wrap stackable">
-<table class="data stackable">
-  <thead><tr><th scope="col">Host</th><th scope="col">Inventory groups</th><th scope="col">Join state</th><th scope="col">Computer OU</th><th scope="col">Login groups</th><th scope="col">Sudo groups</th><th scope="col">Last job</th>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
-  <tbody>
+<div class="toolbar" role="group" aria-label="Find and arrange machines">
+  <form class="search-form" role="search" data-js-only hidden>
+    <label class="visually-hidden" for="srv-q">Search machines</label>
+    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+    <input id="srv-q" type="search" name="q" placeholder="Search machines…" autocapitalize="none" spellcheck="false" data-filter="[data-filter-row]" data-filter-noun="machines" data-filter-count="#srv-count" data-filter-empty="#srv-empty">
+  </form>
+  <div class="cluster" data-js-only hidden>
+    <div class="cluster chips" role="group" aria-label="Quick filter">
+      <button type="button" class="btn btn-sm chip" data-filter-set="" aria-pressed="true">All</button>
+      <button type="button" class="btn btn-sm chip" data-filter-set="state-ok" aria-pressed="false"><span class="dot dot-ok" aria-hidden="true"></span>Healthy</button>
+      <button type="button" class="btn btn-sm chip" data-filter-set="state-bad" aria-pressed="false"><span class="dot dot-bad" aria-hidden="true"></span>Needs attention</button>
+    </div>
+    <div class="cluster" role="group" aria-label="Show or hide details">
+      <button type="button" class="btn btn-sm btn-ghost" data-toggle-all="open" data-toggle-target="details.host-card:not([hidden])">Expand all</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-toggle-all="close" data-toggle-target="details.host-card:not([hidden])">Collapse all</button>
+    </div>
+  </div>
+</div>
+<p class="muted small" id="srv-count" aria-live="polite">{{ hosts.len() + windows.len() }} machines</p>
+
+<section class="host-list" aria-label="Linux hosts">
   {% for h in hosts %}
-  <tr>
-    <td class="row-title" data-label="Host"><strong>{{ h.name }}</strong></td>
-    <td data-label="Inventory groups"><div class="tags">{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</div></td>
-    <td data-label="Join state" class="cell-wide">
+  <details class="disclosure host-card" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux {% if h.join_class == "badge-ok" %}state-ok{% else %}state-bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
+    <summary>
+      <svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>
+      <span class="host-name">{{ h.name }}</span>
       <span class="badge {{ h.join_class }}">{{ h.join }}</span>
-      <span class="sub"><code>{{ h.probe }}</code>{% if !h.join_detail.is_empty() %} · {{ h.join_detail }}{% endif %}</span>
-    </td>
-    <td data-label="Computer OU">{% if h.is_dc %}<span class="muted">—</span>{% else %}<code>{{ h.computer_ou }}</code>{% endif %}</td>
-    <td data-label="Login groups">{% if let Some(e) = h.policy_error %}<span class="text-danger">{{ e }}</span>{% else if h.login_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.login_groups }}{% endif %}</td>
-    <td data-label="Sudo groups">{% if h.sudo_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.sudo_groups }}{% endif %}</td>
-    <td data-label="Last job">{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}"><span class="badge {{ h.last_job_class }}">{{ h.last_job_label }}</span></a><span class="sub">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-    {% if page.can_write %}
-    <td class="actions">
-      <div class="cluster">
+      <span class="tags host-tags">{% for g in h.groups %}<span class="tag">{{ g }}</span>{% endfor %}</span>
+      <svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+    </summary>
+    <div class="body">
+      <dl class="kv">
+        <dt>Join state</dt><dd><span class="badge {{ h.join_class }}">{{ h.join }}</span> <span class="sub"><code>{{ h.probe }}</code>{% if !h.join_detail.is_empty() %} · {{ h.join_detail }}{% endif %}</span></dd>
+        <dt>Computer OU</dt><dd>{% if h.is_dc %}<span class="muted">—</span>{% else %}<code>{{ h.computer_ou }}</code>{% endif %}</dd>
+        <dt>Login groups</dt><dd>{% if let Some(e) = h.policy_error %}<span class="text-danger">{{ e }}</span>{% else if h.login_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.login_groups }}{% endif %}</dd>
+        <dt>Sudo groups</dt><dd>{% if h.sudo_groups.is_empty() %}<span class="muted">none</span>{% else %}{{ h.sudo_groups }}{% endif %}</dd>
+        <dt>Last job</dt><dd>{% if let Some(j) = h.last_job %}<a href="/jobs/{{ j.id }}"><span class="badge {{ h.last_job_class }}">{{ h.last_job_label }}</span></a> <span class="sub">{{ j.started_at.format("%Y-%m-%d %H:%M") }}</span>{% else %}<span class="muted">—</span>{% endif %}</dd>
+      </dl>
+      {% if page.can_write %}
+      <div class="cluster host-actions">
         <form method="post" action="/servers/{{ h.name }}/join"><input type="hidden" name="csrf" value="{{ page.csrf }}"><button class="btn btn-sm"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-play"></use></svg>Run playbook</button></form>
         {% for g in h.groups %}
         <form method="post" action="/servers/{{ h.name }}/remove" data-confirm="Remove {{ h.name }} from the inventory group {{ g }}? The host itself is not changed." data-confirm-action="Remove">
@@ -45,14 +66,13 @@
         </form>
         {% endfor %}
       </div>
-    </td>
-    {% endif %}
-  </tr>
+      {% endif %}
+    </div>
+  </details>
   {% endfor %}
-  {% if hosts.is_empty() %}<tr><td class="empty" colspan="{% if page.can_write %}8{% else %}7{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</td></tr>{% endif %}
-  </tbody>
-</table>
-</div>
+  {% if hosts.is_empty() %}<div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</div>{% endif %}
+</section>
+<div class="empty" id="srv-empty" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><strong>No machines match</strong>Try a different name, group or state, or choose All.</div>
 
 <section class="card card-flush" aria-labelledby="h-win">
   <div class="card-head"><h2 id="h-win"><svg class="icon" aria-hidden="true"><use href="#i-windows"></use></svg>Windows machines <span class="count">{{ windows.len() }}</span></h2><a class="btn btn-ghost btn-sm" href="/help/windows">How joining works<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
@@ -64,7 +84,7 @@
   <table class="data compact stackable">
     <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Computer</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Operating system</th><th scope="col">DNS</th><th scope="col">OU</th></tr></thead>
     <tbody>
-    {% for w in windows %}<tr>
+    {% for w in windows %}<tr data-filter-row data-name="{{ w.name }} {{ w.os }} {{ w.ou }} {{ w.status }} windows {% if w.status_class == "badge-ok" %}state-ok{% else %}state-bad{% endif %}">
       {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ w.name }}" form="move-windows"><span class="visually-hidden">Select {{ w.name }}</span></label></td>{% endif %}
       <td class="row-title" data-label="Computer"><a href="/servers/windows/{{ w.name }}"><strong>{{ w.name }}</strong></a></td>
       <td data-label="Type"><span class="badge badge-plain badge-info">Windows</span></td>
