@@ -9,6 +9,7 @@
   ],
   "dc_fqdn": "dc1.ad.example.com",
   "dc_host_ip": "192.0.2.10",
+  "dc_mac_address": "02:00:c0:00:02:0a",
   "dc_resolvers": [
     "192.0.2.10",
     "192.0.2.11"

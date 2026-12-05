@@ -23,5 +23,7 @@
         dc_container_name: "{{ dc_name }}"
         dc_fqdn: "{{ dc_name }}.ad.example.com"
         dc_resolvers: ["{{ dc_ip }}", "10.89.250.10"]
+        # same derivation as roles/samba_dc_podman/defaults (fixed MAC per DC IP)
+        dc_mac_address: "{{ '02:00:%02x:%02x:%02x:%02x' | format(dc_host_ip.split('.')[0] | int, dc_host_ip.split('.')[1] | int, dc_host_ip.split('.')[2] | int, dc_host_ip.split('.')[3] | int) }}"
         dc_ntp_allow: [10.89.250.0/24]
         dc_ntp_servers: []

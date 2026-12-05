@@ -19,6 +19,13 @@ Exec=run
 HostName=dc2.corp.example.org
 Network=samba-dc.network
 IP=10.1.0.11
+# Fixed MAC address (docs/linux-clients.md#failover). Every start recreates the
+# container, and Podman gives a new container a RANDOM MAC: after each DC
+# restart every LAN neighbour (clients, the other DC) kept a stale ARP entry
+# for the DC IP for up to ~45 s, during which the DC was unreachable for them
+# and SSSD went offline (lab test C03). Same convention as the Kubernetes
+# NetworkAttachmentDefinitions: 02:00 + the IPv4 address in hex.
+PodmanArgs=--mac-address=02:00:0a:01:00:0b
 DNS=10.1.0.11
 DNS=10.1.0.10
 DNSSearch=corp.example.org

@@ -168,20 +168,14 @@ follows. Three mechanisms close that window:
 cache, immediate login; 10 iterations, 20 logins) after the switch: first run
 **19 of 20 OK**, 4.9–6.5 s on Rocky 9 with DC1 down, 0.3–0.8 s otherwise, one
 login failed after 29.5 s; second run (SSSD `debug_level = 7` on client1)
-**20 of 20 OK**, 0.3–5.7 s except one 19.7 s login; the acceptance C03 failed
-once (16.7 s) and passed on re-run. The debug log of the slow login shows what
-happened: right after the DC that had been stopped in the *previous* iteration
-was started again, the client resolved it, its LDAP port was marked
-`not working` 3 s later (not serving yet), the stopped DC's name could not be
-resolved (`Timeout while contacting DNS servers`), the SRV lookups timed out,
-SSSD went **offline** and answered the login from the cache
-(`sdap_access_decide_offline`). So the extra time is the restarted DC not yet
-serving LDAP/DNS at the start of the next iteration, not the access check: the
-`ad_access_filter` check ran offline from the cached verdict. The failure
-cases are logins whose cache had just been emptied while the client was in
-that offline window. Not an access-provider effect; the two-DC lab with the
-DCs as the clients' only name servers is the sensitive part
-([failover](#failover)).
+**20 of 20 OK**, 0.3–5.7 s except one 19.7 s login; the acceptance C03 then
+failed on every run. The first reading of the debug log ("the restarted DC is
+not yet serving LDAP/DNS") was wrong: the DC was serving, the **client could
+not reach it at layer 2** because the restarted container had a new MAC
+address and the client's ARP entry still held the old one. Root cause, fix
+and measurements: [a restarted DC had a new MAC](#dc-mac). Not an
+access-provider effect: the same sequence failed identically with
+`access_provider = simple` once the ARP state was reproduced.
 
 ### Offline behaviour (DCs unreachable)
 
@@ -374,6 +368,76 @@ SSSD on both clients, log in at once; 10 iterations, 20 logins each):
 
 Pilot (real VMs, `samba-dc` stopped on adpilot-dc1, SSSD restarted on the
 client, login at once): 3 iterations, **6 of 6 logins succeeded**, Rocky 9 4.7–5.0 s, Ubuntu 20.04 0.2–6.7 s (`tests/results/vm-pilot-failover-after-20261204.log`).
+
+<a name="dc-mac"></a>
+#### A restarted DC container had a new MAC address (C03, fixed)
+
+After the measurements above, C03 failed on **every** run, always in its
+second phase: dc1 had been stopped and started again a minute earlier, now
+dc2 is stopped, SSSD on client1 is restarted with an empty cache and `alice`
+logs in at once: `Connection reset by peer` after ~16 s. Short manual
+sequences (stop dc2, restart SSSD, log in) never reproduced it. Found with
+`debug_level = 9` on client1 and the ARP table (`/proc/net/arp`) sampled at
+every step:
+
+1. **Every start of a DC container gave it a new, random MAC** (`podman
+   start` of the lab's dc1: `2a:c5:2b:03:7c:f1` → `8a:7d:41:cf:82:66`; the
+   Quadlet recreates the container, so the same on every `systemctl restart
+   samba-dc`). Nothing announced the change: a container cannot send a
+   gratuitous ARP (`NET_RAW` is dropped), and Linux does not send one when an
+   interface comes up.
+2. client1 kept its ARP entry for `10.89.250.10` with the **old** MAC. An entry
+   the kernel still considers *reachable* (it had just been confirmed by dc1's
+   last DNS answer before dc1 was stopped) is used as is, without probing,
+   for 15–45 s; only then does it go stale, wait 5 s, send 3 unicast probes
+   to the old MAC (3 s) and finally broadcast. Measured: DNS queries to the
+   restarted dc1 went unanswered for 5–15 s, then the entry flipped to the
+   new MAC and the DC answered at once.
+3. SSSD, restarted inside that window, resolved `dc1.ad.example.com` through
+   the name servers dc1 (black hole) and dc2 (stopped):
+   `Failed to resolve server 'dc1.ad.example.com': Timeout while contacting
+   DNS servers` → dc1 marked `not working` (the failover retry timeout is
+   30 s); dc2 then resolved (dc1 was reachable again by then) but its LDAP
+   connect timed out → `No available servers for service 'AD'` →
+   `Failed to connect, going offline`.
+4. In offline mode SSSD still runs `krb5_child` for a password login, and
+   `krb5_child` found the KDC on its own (dc1 was reachable again) and got a
+   TGT - but it validates the TGT against the host keytab (`krb5_validate`
+   is on for the AD provider), and **offline** `krb5_child` does not copy
+   `/etc/krb5.keytab` into memory before it drops privileges, so as `alice`
+   it hit `validate_tgt: error reading keytab [/etc/krb5.keytab]` →
+   `[13][Permission denied]` → `pam_sss(sshd:auth): 4 (System error)`. sshd's
+   second method (keyboard-interactive) authenticated once SSSD was online
+   again, then `fatal: PAM: pam_setcred(): Failure setting user credentials`
+   closed the connection. (Online, the same helper reads
+   `MEMORY:/etc/krb5.keytab` and succeeds.)
+
+Why only the second phase, and why not by hand: the client's ARP entry for the
+restarted DC must still be *reachable* when the other DC goes down. The test
+sequence (dc1 stopped ~15 s, started, dc2 stopped a few seconds later) lands in
+that window; a manual sequence with longer gaps does not. With the entry primed
+(one DNS query answered by dc1 right before dc1 is stopped) it reproduced 3 of
+3 times (14.7 s, empty reply) - also with `access_provider = simple` (13.6 s),
+so the access provider was never the factor; the earlier 20/20 was luck with
+the ARP state.
+
+**Fix: the DC container has a fixed MAC address.** `podman/quadlet/samba-dc.container.j2`
+sets `PodmanArgs=--mac-address=<dc_mac_address>`; `roles/samba_dc_podman`
+derives `dc_mac_address` from the DC IP as `02:00` + the IPv4 address in hex
+(`10.0.11.3` → `02:00:0a:00:0b:03`; override it in the inventory only with
+another locally administered, unique address), `adctl install` renders the
+same (`admin/adctl/src/render.rs`, golden fixtures), the lab's `dc_run` and
+`render-quadlet.yml` use the same derivation, and the Kubernetes
+NetworkAttachmentDefinitions already pinned the MAC with this convention for
+the same reason. Existing Podman DCs: re-run the role or `adctl install`
+(the unit changes, the DC is restarted once) - the container keeps the pinned
+MAC from then on, so later restarts need no ARP convergence anywhere on the
+LAN (Windows clients and the other DC included).
+
+Verified in the lab after the fix: the primed sequence passes (phase 2 login
+0.4 s), `tests/acceptance.sh only t_dc_failover` **10 of 10 runs passed**,
+then the full suite. The SSSD settings above are unchanged; nothing on the
+client can work around a layer-2 black hole.
 
 Not changed, and still slow while the first name server is down: everything
 else on the host that resolves names through glibc, including the SSH

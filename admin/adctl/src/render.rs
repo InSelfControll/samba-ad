@@ -22,6 +22,7 @@ pub struct DcVars {
     pub ad_dns_forwarders: Vec<String>,
     pub dc_fqdn: String,
     pub dc_host_ip: String,
+    pub dc_mac_address: String,
     pub dc_resolvers: Vec<String>,
     pub dc_data_root: String,
     pub dc_image: String,
@@ -51,6 +52,7 @@ impl DcVars {
             ad_dns_forwarders: a.dns_forwarders.clone(),
             dc_fqdn: a.dc_fqdn(),
             dc_host_ip: a.dc_ip.clone(),
+            dc_mac_address: mac_for_ip(&a.dc_ip).unwrap_or_default(),
             dc_resolvers: a.resolvers(),
             dc_data_root: a.data_root.to_string_lossy().into_owned(),
             dc_image: dc_image.to_string(),
@@ -89,6 +91,20 @@ impl DcVars {
             dc_join_server: a.join_server.clone().unwrap_or_default(),
         }
     }
+}
+
+/// The DC container's fixed MAC address: `02:00` + the IPv4 address in hex, the
+/// same derivation as `roles/samba_dc_podman/defaults` (`dc_mac_address`) and
+/// the Kubernetes NetworkAttachmentDefinitions. A recreated container with a
+/// random MAC leaves every LAN neighbour with a stale ARP entry for the DC IP
+/// (docs/linux-clients.md#failover). `None` for anything but an IPv4 address;
+/// `Answers::validate` has already required one.
+pub fn mac_for_ip(ip: &str) -> Option<String> {
+    let o = ip.parse::<std::net::Ipv4Addr>().ok()?.octets();
+    Some(format!(
+        "02:00:{:02x}:{:02x}:{:02x}:{:02x}",
+        o[0], o[1], o[2], o[3]
+    ))
 }
 
 /// Template name → embedded source.
@@ -182,6 +198,7 @@ mod tests {
         assert!(s.contains("Image=localhost/samba-ad-dc@sha256:0123\n"));
         assert!(s.contains("HostName=dc1.ad.example.com\n"));
         assert!(s.contains("IP=192.0.2.10\n"));
+        assert!(s.contains("PodmanArgs=--mac-address=02:00:c0:00:02:0a\n"));
         assert!(s.contains("DNS=192.0.2.10\nDNS=192.0.2.11\nDNSSearch=ad.example.com\n"));
         assert!(s.contains("ConditionPathExists=/srv/samba-dc/state/private/sam.ldb\n"));
         assert!(s.contains("Environment=\"NTP_ALLOW=192.0.2.0/24\"\n"));
@@ -247,6 +264,15 @@ mod tests {
             }
         }
         assert_eq!(cases, 2 * TEMPLATES.len());
+    }
+
+    #[test]
+    fn mac_is_02_00_plus_ipv4_hex() {
+        assert_eq!(mac_for_ip("192.0.2.10").unwrap(), "02:00:c0:00:02:0a");
+        assert_eq!(mac_for_ip("10.0.11.3").unwrap(), "02:00:0a:00:0b:03");
+        assert_eq!(mac_for_ip("10.1.0.11").unwrap(), "02:00:0a:01:00:0b");
+        assert!(mac_for_ip("dc1.example.com").is_none());
+        assert!(mac_for_ip("2001:db8::10").is_none());
     }
 
     #[test]

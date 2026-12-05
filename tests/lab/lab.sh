@@ -29,9 +29,14 @@ FORWARDER=10.89.250.1
 log() { printf '\n== %s\n' "$*"; }
 genpw() { python3 -c 'import secrets,string; a=string.ascii_letters+string.digits; print("Lab-"+"".join(secrets.choice(a) for _ in range(20))+"-9x")'; }
 
+# Fixed MAC per DC IP (02:00 + IPv4 hex), as the production Quadlet and the K8s
+# manifests do: a restarted DC with a new random MAC leaves every client with a
+# stale ARP entry for the DC IP (C03, docs/linux-clients.md#failover).
+lab_mac() { local a b c d; IFS=. read -r a b c d <<<"$1"; printf '02:00:%02x:%02x:%02x:%02x' "$a" "$b" "$c" "$d"; }
+
 dc_run() { # name ip state-subdir
   podman run -d --name "$1" --hostname "$1.$DOMAIN" \
-    --network $NET --ip "$2" --dns "$2" --dns-search $DOMAIN \
+    --network $NET --ip "$2" --mac-address "$(lab_mac "$2")" --dns "$2" --dns-search $DOMAIN \
     --cap-drop ALL \
     --cap-add CHOWN,DAC_OVERRIDE,FOWNER,FSETID,KILL,SETGID,SETUID,SETPCAP,NET_BIND_SERVICE,SYS_CHROOT,SYS_ADMIN \
     --security-opt no-new-privileges \

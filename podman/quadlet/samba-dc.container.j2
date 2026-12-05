@@ -19,6 +19,13 @@ Exec=run
 HostName={{ dc_fqdn }}
 Network={{ dc_quadlet_network | default('samba-dc.network') }}
 IP={{ dc_host_ip }}
+# Fixed MAC address (docs/linux-clients.md#failover). Every start recreates the
+# container, and Podman gives a new container a RANDOM MAC: after each DC
+# restart every LAN neighbour (clients, the other DC) kept a stale ARP entry
+# for the DC IP for up to ~45 s, during which the DC was unreachable for them
+# and SSSD went offline (lab test C03). Same convention as the Kubernetes
+# NetworkAttachmentDefinitions: 02:00 + the IPv4 address in hex.
+PodmanArgs=--mac-address={{ dc_mac_address }}
 {% for ip in dc_resolvers %}
 DNS={{ ip }}
 {% endfor %}

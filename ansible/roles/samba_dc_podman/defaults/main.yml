@@ -3,6 +3,12 @@ dc_image: "registry.example.com/infra/samba-ad-dc:4.22.11-deb13u1-r2@sha256:REPL
 dc_data_root: /srv/samba-dc
 dc_fqdn: "{{ inventory_hostname }}"
 dc_parent_iface: eth0
+# Fixed MAC of the DC container (docs/linux-clients.md#failover): a restarted
+# container must keep its MAC, or every LAN neighbour holds a stale ARP entry
+# for the DC IP for up to ~45 s. Default: 02:00 + the IPv4 address in hex (the
+# convention of the Kubernetes NetworkAttachmentDefinitions); override only
+# with another locally administered, unique address.
+dc_mac_address: "{{ '02:00:%02x:%02x:%02x:%02x' | format(dc_host_ip.split('.')[0] | int, dc_host_ip.split('.')[1] | int, dc_host_ip.split('.')[2] | int, dc_host_ip.split('.')[3] | int) }}"
 dc_lan_subnet: 192.0.2.0/24
 dc_lan_gateway: 192.0.2.1
 # Resolvers inside the DC container: itself first, then peer DCs. Never the

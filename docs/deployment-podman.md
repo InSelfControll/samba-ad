@@ -71,6 +71,11 @@ samba-dc-sysvol-sync            # on the PDC emulator host — see high-availabi
 - `systemctl start|stop|restart samba-dc`. Every start recreates the container
   (`--replace --rm`) from the persistent volumes; identity lives only in
   `/srv/samba-dc`. Tests A07 and C (DC2 under systemd) verify this.
+- The container's MAC address is fixed (`PodmanArgs=--mac-address=`,
+  `dc_mac_address`, default `02:00` + the DC IPv4 in hex). Without it every
+  start got a random MAC and LAN neighbours kept a stale ARP entry for the DC
+  IP for up to ~45 s after a restart - clients saw the DC as unreachable and
+  SSSD went offline (lab test C03; [linux-clients.md](linux-clients.md#dc-mac)).
 - The unit has `ConditionPathExists=…/sam.ldb`: on an empty or wiped data
   directory it does not start at all, and the entrypoint refuses too (exit 64/65).
 - Health is readiness only (`HealthOnFailure=none`). `Restart=on-failure`

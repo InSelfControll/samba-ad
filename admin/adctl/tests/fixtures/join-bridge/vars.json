@@ -8,6 +8,7 @@
   ],
   "dc_fqdn": "dc2.corp.example.org",
   "dc_host_ip": "10.1.0.11",
+  "dc_mac_address": "02:00:0a:01:00:0b",
   "dc_resolvers": [
     "10.1.0.11",
     "10.1.0.10"
