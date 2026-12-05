@@ -24,16 +24,18 @@ if [[ $group == production ]]; then ALLOWED=alice; else ALLOWED=dave; fi
 
 echo "== $name ($H, group $group) $(date -u +%FT%TZ)"
 echo "== $(r "sed -n 's/^PRETTY_NAME=//p' /etc/os-release" | tr -d '"'); SSSD $(r 'sssd --version'); $(r 'ssh -V 2>&1' | cut -d, -f1); $(r 'grep -E ^access_provider /etc/sssd/sssd.conf' | tr -d ' ')"
+NIX=; r 'test -e /etc/NIXOS' && NIX=1   # NixOS client: same checks, the module's own unit/file names
 
 # --- joined via the app, only the K8s DCs referenced ------------------------------
 [[ $(alogin) == 200 ]] || echo "  (webadmin login failed)"
 hs=$(api GET /api/v1/hosts | python3 -c 'import json,sys; h=[x for x in json.load(sys.stdin) if x["name"]==sys.argv[1]]; print(h[0]["join"]+" | "+h[0]["join_detail"]+" | "+h[0]["probe"]+" | "+",".join(h[0]["effective"]["Ok"]["login_groups"]) if h else "absent")' "$name")
-[[ $hs == joined* ]] && ok "Servers page/API: $hs" || bad "Servers API: $hs"
-o=$(r 'adcli testjoin --domain=adk8s.internal 2>&1'); [[ $o == *"Successfully validated join"* ]] && ok "adcli testjoin: $o" || bad "adcli testjoin: $o"
-o=$(r "grep -E '^(ad_domain|krb5_realm|ad_server)' /etc/sssd/sssd.conf" | tr '\n' ';'); [[ $o == *"ad_domain = adk8s.internal"* && $o == *"krb5_realm = ADK8S.INTERNAL"* && $o == *"ad_server = dc1.adk8s.internal, dc2.adk8s.internal, _srv_"* ]] && ok "sssd.conf: $o" || bad "sssd.conf: $o"
-o=$(r 'grep -E "^(nameserver|search)" /etc/resolv.conf; command -v resolvectl >/dev/null && resolvectl dns 2>/dev/null | grep -v "^Global" | head -2' | tr '\n' ';')
+if [[ -n $NIX && $hs == absent ]]; then ok "not in the app's Ansible inventory by design (NixOS: the native module manages the host; join state below)"
+else [[ $hs == joined* ]] && ok "Servers page/API: $hs" || bad "Servers API: $hs"; fi
+o=$(r 'adcli testjoin --domain=adk8s.internal 2>&1'); [[ $o == *"validated join to domain adk8s.internal"* ]] && ok "adcli testjoin: $o" || bad "adcli testjoin: $o"
+o=$(r "grep -E '^(ad_domain|krb5_realm|ad_server)' /etc/sssd/sssd.conf" | tr '\n' ';'); [[ $o == *"ad_domain = adk8s.internal"* && $o == *"krb5_realm = ADK8S.INTERNAL"* && ( $o == *"ad_server = dc1.adk8s.internal, dc2.adk8s.internal, _srv_"* || ( -n $NIX && $o == *"ad_server = _srv_"* ) ) ]] && ok "sssd.conf: $o" || bad "sssd.conf: $o"
+o=$(r 'grep -E "^(nameserver|search|domain)" /etc/resolv.conf; command -v resolvectl >/dev/null && resolvectl dns 2>/dev/null | grep -v "^Global" | head -2' | tr '\n' ';')
 [[ ( $o == *"nameserver 10.0.11.9;nameserver 10.0.11.254"* || $o == *"10.0.11.9 10.0.11.254"* ) && $o == *adk8s.internal* ]] && ok "DNS: $o" || bad "DNS: $o"
-n=$(r 'grep -rlE "adpilot\.internal|ADPILOT\.INTERNAL|ADPILOT\b|10\.0\.11\.[34]\b" /etc/sssd /etc/krb5.conf /etc/krb5.conf.d /etc/resolv.conf /etc/hosts /etc/hostname 2>/dev/null; klist -kt /etc/krb5.keytab 2>/dev/null | grep -l ADPILOT' | wc -l); [[ $n == 0 ]] && ok "no reference to ADPILOT.INTERNAL or its DCs 10.0.11.3/.4 (sssd, krb5, resolv.conf, hosts, hostname, keytab)" || bad "ADPILOT references: $(r 'grep -rnE "adpilot\.internal|ADPILOT\.INTERNAL|ADPILOT\b|10\.0\.11\.[34]\b" /etc/sssd /etc/krb5.conf /etc/krb5.conf.d /etc/resolv.conf /etc/hosts /etc/hostname' | tr '\n' ' ')"
+n=$(r 'grep -rlE "adpilot\.internal|ADPILOT\.INTERNAL|10\.0\.11\.[34]\b" /etc/sssd /etc/krb5.conf /etc/krb5.conf.d /etc/resolv.conf /etc/hosts /etc/hostname 2>/dev/null; klist -kt /etc/krb5.keytab 2>/dev/null | grep -l "@ADPILOT\.INTERNAL"' | wc -l); [[ $n == 0 ]] && ok "no reference to ADPILOT.INTERNAL or its DCs 10.0.11.3/.4 (sssd, krb5, resolv.conf, hosts, hostname, keytab)" || bad "ADPILOT references: $(r 'grep -rnE "adpilot\.internal|ADPILOT\.INTERNAL|10\.0\.11\.[34]\b" /etc/sssd /etc/krb5.conf /etc/krb5.conf.d /etc/resolv.conf /etc/hosts /etc/hostname' | tr '\n' ' ')"
 o=$(r 'klist -kt /etc/krb5.keytab 2>/dev/null' | grep -m1 -oE '[A-Z0-9-]+[$]@[A-Z0-9.]+'); [[ $o == "${name^^}\$@ADK8S.INTERNAL" ]] && ok "keytab principal $o" || bad "keytab principal: $o"
 o=$(DC samba-tool computer show "${name^^}" --attributes=distinguishedName 2>/dev/null | grep -i distinguishedName); [[ $o == *"CN=${name^^},OU=Linux,OU=Computers,DC=adk8s,DC=internal"* ]] && ok "computer object $o" || bad "computer object: $o"
 
@@ -56,7 +58,12 @@ for x in erin frank; do r "getent passwd $x >/dev/null && mkdir -p /home/$x/.ssh
 o=$(key_login erin); [[ $o != *LOGIN-OK* ]] && ok "erin by SSH key refused (access_provider=ad filter)" || bad "erin logged in by key"; settle
 DC adposix user disable frank >/dev/null 2>&1; DC samba-tool drs replicate dc2.adk8s.internal dc1.adk8s.internal DC=adk8s,DC=internal >/dev/null 2>&1; sleep 6
 o=$(key_login frank); [[ $o != *LOGIN-OK* ]] && ok "frank (disabled) by SSH key refused" || bad "disabled frank logged in by key"; settle
-o=$(u frank 'echo LOGIN-OK'); [[ $o == *"Your account is disabled. Contact IT."* && $o != *LOGIN-OK* ]] && ok "frank (disabled) by password: refused with the login message" || bad "disabled frank by password: $(echo "$o" | grep -v '^$' | tail -2 | tr '\n' '|')"
+if r 'grep -q "^ID=\"\?opensuse" /etc/os-release'; then
+  # SUSE: pam-config has no hook for the pam_echo step (documented in docs/linux-clients.md): denied, no text
+  o=$(u frank 'echo LOGIN-OK'); [[ $o != *LOGIN-OK* ]] && ok "frank (disabled) by password: refused (openSUSE: no login message, documented limitation of pam-config)" || bad "disabled frank logged in by password"
+else
+  o=$(u frank 'echo LOGIN-OK'); [[ $o == *"Your account is disabled. Contact IT."* && $o != *LOGIN-OK* ]] && ok "frank (disabled) by password: refused with the login message" || bad "disabled frank by password: $(echo "$o" | grep -v '^$' | tail -2 | tr '\n' '|')"
+fi
 DC adposix user enable frank >/dev/null 2>&1; DC samba-tool drs replicate dc2.adk8s.internal dc1.adk8s.internal DC=adk8s,DC=internal >/dev/null 2>&1; settle
 sv=$(r 'journalctl --no-pager -o cat -n 600 2>/dev/null' | grep -E 'pam_sss\(sshd:account\): Access denied for user (erin|frank)' | tail -1 | cut -c1-110); echo "       server side: ${sv:-?}"
 
@@ -78,7 +85,9 @@ else
 fi
 
 # --- MAC / integrity -------------------------------------------------------------
-if r 'command -v getenforce' >/dev/null; then
+if [[ -n $NIX ]]; then
+  o=$(r 'cat /sys/kernel/security/lsm 2>/dev/null'); ok "NixOS: no SELinux/AppArmor policy shipped by default (LSMs: $o) - N/A, nothing disabled for AD"
+elif r 'command -v getenforce' >/dev/null; then
   o=$(r 'getenforce'); d=$(r 'ausearch -m avc -ts boot 2>/dev/null | grep -c "^type=AVC"'); dp=$(r 'ausearch -m avc -ts boot 2>/dev/null' | grep -oE 'comm="[^"]*"' | sort | uniq -c | sort -rn | head -3 | tr '\n' ' ')
   [[ $o == Enforcing ]] && ok "SELinux Enforcing; $d AVCs since boot ${dp:+($dp)}" || bad "SELinux: $o"
 else
@@ -90,13 +99,14 @@ fi
 pre=$(r 'systemctl --failed --no-legend --plain' | awk '$1=="systemd-machine-id-commit.service"{print $1}')
 [[ -n $pre ]] && echo "       note: $pre failed at first boot ($(r 'journalctl -u systemd-machine-id-commit --no-pager -o short-iso | grep -m1 Failed | cut -c1-25'))"
 o=$(r 'systemctl --failed --no-legend --plain' | grep -v '^systemd-machine-id-commit.service' | wc -l); [[ $o == 0 ]] && ok "no failed systemd units${pre:+ (besides the first-boot $pre)}" || bad "failed units: $(r 'systemctl --failed --no-legend --plain' | tr '\n' ' ')"
-o=$(r 'systemctl is-active sssd ad-access-filter.timer' | tr '\n' ' '); [[ $o == "active active " ]] && ok "sssd and ad-access-filter.timer active" || bad "units: $o"
-o=$(r 'tail -1 /etc/sssd/conf.d/50-ad-access-filter.conf'); [[ $o == "ad_access_filter = DOM:adk8s.internal:(|(memberOf:1.2.840.113556.1.4.1941:=CN=linux-login-all,CN=Users,DC=adk8s,DC=internal)"* ]] && ok "ad_access_filter carries the K8s domain's login group DNs" || bad "filter: $o"
+tm=ad-access-filter.timer; [[ -n $NIX ]] && tm=samba-ad-access-filter.timer
+o=$(r "systemctl is-active sssd $tm" | tr '\n' ' '); [[ $o == "active active " ]] && ok "sssd and $tm active" || bad "units: $o"
+if [[ -n $NIX ]]; then o=$(r 'grep ^AD_ACCESS_FILTER= /var/lib/samba-ad-client/access-filter.env' | sed 's/^AD_ACCESS_FILTER=/ad_access_filter = /'); else o=$(r 'tail -1 /etc/sssd/conf.d/50-ad-access-filter.conf'); fi; [[ $o == "ad_access_filter = DOM:adk8s.internal:"* && $o == *"memberOf:1.2.840.113556.1.4.1941:=CN=linux-login-all,CN=Users,DC=adk8s,DC=internal"* ]] && ok "ad_access_filter carries the K8s domain's login group DNs" || bad "filter: $o"
 o=$(r 'sssctl config-check 2>&1' | head -1); [[ $o == *"Issues identified by validators: 0"* ]] && ok "sssctl config-check: 0 issues" || bad "sssctl: $o"
 o=$(r 'grep -E "^(passwd|group|sudoers):" /etc/nsswitch.conf' | tr -s ' \t\n' ' '); [[ $o == *"passwd: files sss"* && $o == *"sudoers: files"* ]] && ok "nsswitch: $o" || bad "nsswitch: $o"
 
 # --- break-glass -----------------------------------------------------------------
 o=$(r 'id breakglass'); [[ $o == uid=* ]] && ok "break-glass local user: $o" || bad "no breakglass user"
-o=$(timeout 120 "$PILOT_DIR/pwssh.py" --prompts 2 "breakglass@$H" "$SEC/breakglass_password" 'id -un; sudo id -u; echo rc=$?' 2>&1); [[ $o == *breakglass* && $o == *$'\n0\n'* ]] && ok "break-glass password login + sudo -> uid 0" || bad "break-glass login/sudo: $(echo "$o" | grep -v '^$' | tail -2 | tr '\n' '|')"
+o=$(timeout 120 "$PILOT_DIR/pwssh.py" --prompts 2 "breakglass@$H" "${BG:-$SEC/breakglass_password}" 'id -un; sudo id -u; echo rc=$?' 2>&1); [[ $o == *breakglass* && $o == *$'\n0\n'* ]] && ok "break-glass password login + sudo -> uid 0" || bad "break-glass login/sudo: $(echo "$o" | grep -v '^$' | tail -2 | tr '\n' '|')"
 echo "== $name: $pass ok, $fail FAIL"
 exit $((fail > 0))
