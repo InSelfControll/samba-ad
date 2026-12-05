@@ -598,6 +598,16 @@ pub async fn add_host(
                     .unwrap_or_default()
             )
         })?;
+        // record the add now: the join job commits again after it succeeds, but an
+        // onboarding whose join fails must not leave an uncommitted inventory change
+        files::commit_hosts(
+            state,
+            &format!(
+                "inventory: {} added to {} via adctl by {}",
+                req.name, req.group, user.username
+            ),
+        )
+        .await;
     }
     if req.join {
         start_job(state, user, JobKind::HostJoin, &req.name).map(Some)
@@ -614,7 +624,20 @@ pub async fn remove_host(
 ) -> Result<(), AppError> {
     let _g = state.files_lock.lock().await;
     let res = files::remove_host(state, group, host);
-    audited(state, user, "host.remove", host, res, |_| {
+    let removed = res.is_ok();
+    let out = audited(state, user, "host.remove", host, res, |_| {
         format!("group={group}")
-    })
+    });
+    if removed {
+        // like every other inventory change: recorded in the repo's history right away
+        files::commit_hosts(
+            state,
+            &format!(
+                "inventory: {host} removed from {group} via adctl by {}",
+                user.username
+            ),
+        )
+        .await;
+    }
+    out
 }
