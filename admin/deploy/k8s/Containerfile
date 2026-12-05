@@ -1,0 +1,57 @@
+# adctl web admin for a Kubernetes-hosted Samba AD domain (docs/kubernetes.md,
+# "Admin web app"). One binary + its Ansible control node, nothing else:
+#   /usr/local/bin/adctl         the adctl binary (adctl serve = adctl-server)
+#   /opt/adctl/venv              ansible-core + pypsrp (WinRM join), pinned in requirements.txt
+#   /opt/adctl/collections       ansible.posix, community.general (pinned)
+#   /opt/adctl/ansible-dist      the repository's ansible/ tree (roles, playbooks, filters)
+#   /opt/adctl/bin               entrypoint, Ansible wrapper, SSH_ASKPASS helper
+# No kubectl: the Kubernetes backend talks to the API server directly (kube-rs).
+# Runs as uid 65532 (adctl) under tini (PID 1 forwards SIGTERM, so a pod stops in
+# seconds instead of waiting for the kill); state lives on the volume at /var/lib/adctl.
+# Build with admin/deploy/k8s/build.sh (same pinned Debian base as the DC image).
+ARG BASE_IMAGE
+ARG BASE_DIGEST
+FROM ${BASE_IMAGE}@${BASE_DIGEST}
+ARG ANSIBLE_POSIX_VERSION=2.2.2
+ARG COMMUNITY_GENERAL_VERSION=14.1.0
+
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3 python3-venv openssh-client git ca-certificates tini; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*; \
+    groupadd -g 65532 adctl; \
+    useradd -u 65532 -g 65532 -d /var/lib/adctl/home -M -s /usr/sbin/nologin adctl; \
+    install -d -m 0755 /opt/adctl /opt/adctl/bin; \
+    install -d -m 0750 -o adctl -g adctl /var/lib/adctl
+
+COPY requirements.txt /opt/adctl/requirements.txt
+RUN set -eux; \
+    python3 -m venv /opt/adctl/venv; \
+    /opt/adctl/venv/bin/pip install --no-cache-dir --no-deps -r /opt/adctl/requirements.txt; \
+    ANSIBLE_COLLECTIONS_PATH=/opt/adctl/collections /opt/adctl/venv/bin/ansible-galaxy collection install \
+        -p /opt/adctl/collections "ansible.posix:==${ANSIBLE_POSIX_VERSION}" "community.general:==${COMMUNITY_GENERAL_VERSION}"; \
+    find /opt/adctl -name __pycache__ -type d -prune -exec rm -rf {} +; \
+    /opt/adctl/venv/bin/ansible --version | head -1
+
+COPY ansible/ /opt/adctl/ansible-dist/
+COPY adctl /usr/local/bin/adctl
+COPY entrypoint.sh /opt/adctl/bin/entrypoint
+COPY adctl-ansible /opt/adctl/bin/adctl-ansible
+COPY askpass-file /opt/adctl/bin/askpass-file
+RUN chmod 0755 /usr/local/bin/adctl /opt/adctl/bin/*; \
+    /usr/local/bin/adctl --help >/dev/null
+
+ENV HOME=/var/lib/adctl/home \
+    ADCTL_REPO_ROOT=/var/lib/adctl/repo \
+    ADCTL_STATE_DIR=/var/lib/adctl/state \
+    ADCTL_INVENTORY=ansible/inventories/k8s \
+    ADCTL_ANSIBLE_CMD=/opt/adctl/bin/adctl-ansible \
+    ADCTL_ASKPASS=/opt/adctl/bin/askpass-file \
+    ADCTL_WINRM_PYTHON=/opt/adctl/venv/bin/python3 \
+    ADCTL_BACKEND=kubernetes \
+    ADCTL_BIND=0.0.0.0:8443
+USER 65532:65532
+WORKDIR /var/lib/adctl
+EXPOSE 8443
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/adctl/bin/entrypoint"]

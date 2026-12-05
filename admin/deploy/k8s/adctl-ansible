@@ -1,0 +1,16 @@
+#!/bin/bash
+# Ansible wrapper for adctl-server inside the adctl container (ADCTL_ANSIBLE_CMD).
+# Same contract as the installer's /opt/adctl/bin/adctl-ansible: runs
+# linux-clients.yml, or the playbook named in ADCTL_PLAYBOOK (revoke-now.yml),
+# against the managed inventory on the state volume. Extra arguments are passed on.
+set -euo pipefail
+: "${ADCTL_REPO_ROOT:=/var/lib/adctl/repo}" "${ADCTL_INVENTORY:=ansible/inventories/k8s}"
+cd "$ADCTL_REPO_ROOT/ansible"
+export ANSIBLE_CONFIG=$ADCTL_REPO_ROOT/ansible/ansible.cfg
+export ANSIBLE_COLLECTIONS_PATH=/opt/adctl/collections
+case "${ADCTL_PLAYBOOK:-linux-clients.yml}" in
+  linux-clients.yml|revoke-now.yml) ;;
+  *) echo "unknown playbook ${ADCTL_PLAYBOOK}" >&2; exit 2 ;;
+esac
+exec /opt/adctl/venv/bin/ansible-playbook -i "$ADCTL_REPO_ROOT/$ADCTL_INVENTORY/hosts.yml" \
+  "playbooks/${ADCTL_PLAYBOOK:-linux-clients.yml}" "$@"

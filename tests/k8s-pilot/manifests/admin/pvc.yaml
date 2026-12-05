@@ -1,0 +1,13 @@
+# adctl's state: the managed Ansible repository (inventory, access policy, git
+# history), audit log, job logs, TLS certificate, SSH key and pinned host keys.
+# One pod at a time (Deployment strategy Recreate), so RWO is enough. Any
+# storage class works (no xattr requirements, unlike the DC volumes).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: adctl-state
+  namespace: samba-ad-admin
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 2Gi}}

@@ -1,0 +1,19 @@
+# Ansible control node of the adctl container image: exactly the versions the
+# lab's venv runs (admin/deploy/k8s/Containerfile installs this file with
+# --no-deps --require-hashes off, so every transitive dependency is listed).
+ansible-core==2.21.7
+pypsrp==0.9.1
+pyspnego==0.13.0
+cryptography==51.0.0
+cffi==2.1.1
+pycparser==3.12
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+PyYAML==6.0.4
+resolvelib==1.2.1
+packaging==26.4
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.21
+urllib3==2.8.0

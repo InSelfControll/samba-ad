@@ -1,0 +1,51 @@
+# What `adctl install` would generate from its answers: the initial inventory
+# (created once; afterwards adctl-server and the administrators own it) and
+# domain.yml (regenerated from here on every start). The two secret files the
+# roles read come from Secret adctl-ansible-secrets, created imperatively:
+#
+#   kubectl -n samba-ad-admin create secret generic adctl-ansible-secrets \
+#       --from-file=join_password=/dev/stdin < join_password_file
+#   kubectl -n samba-ad-admin patch secret adctl-ansible-secrets -p "$(python3 -c '...')"  # or create both in one go
+#
+# (tests/k8s-pilot/80-admin-deploy.sh shows the one-shot version with both keys.)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: adctl-seed
+  namespace: samba-ad-admin
+data:
+  hosts.yml: |
+    # Inventory of the Kubernetes-hosted domain, created by adctl's entrypoint from
+    # ConfigMap adctl-seed on first start. Hosts are assigned to inventory groups;
+    # the access rules for those groups live ONLY in group_vars/all/access_policy.yml.
+    # adctl-server edits this file (Servers page, SSH onboarding).
+    # The domain controllers are pods, not Ansible-managed hosts: no samba_dcs group.
+    all:
+      children:
+        linux_clients:
+          children:
+            production:
+              hosts: {}
+            staging:
+              hosts: {}
+  domain.yml: |
+    # Generated from ConfigMap adctl-seed on every start of the adctl pod (edit the
+    # ConfigMap, not this file). Same variables as the installer's domain.yml.
+    ad_realm: AD.EXAMPLE.COM
+    ad_domain: ad.example.com
+    ad_netbios: EXAMPLE
+    ad_base_dn: "DC=ad,DC=example,DC=com"
+    ad_dc_ips: [192.0.2.10, 192.0.2.11]
+    ad_dns_forwarders: [192.0.2.1]
+    ad_join_user: svc-linux-join
+    # the delegated join account password lives only in Secret adctl-ansible-secrets
+    ad_join_password: "{{ lookup('ansible.builtin.file', '/etc/adctl/secrets/join_password') }}"
+    ad_computer_ou: "OU=Linux,OU=Computers"
+    sssd_revocation_window: 300
+    sssd_offline_credentials_days: 1
+    sssd_offline_failed_login_attempts: 3
+    sssd_offline_failed_login_delay: 5
+    sssd_dyndns_update: true
+    # break-glass local admin (local_breakglass role): hash from the same Secret
+    breakglass_user: breakglass
+    breakglass_password_hash: "{{ lookup('ansible.builtin.file', '/etc/adctl/secrets/breakglass_hash') }}"

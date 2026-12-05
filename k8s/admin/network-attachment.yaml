@@ -1,0 +1,43 @@
+# LAN address of the web admin: a Multus macvlan attachment ADDED to the pod
+# (annotation k8s.v1.cni.cncf.io/networks), unlike the DCs where it replaces
+# the cluster network. The pod keeps eth0 (cluster network: API server, DNS)
+# and gets net1 on the LAN with a fixed IP and MAC, so browsers open
+# https://<this IP>:8443 — no NodePort, no LoadBalancer, no Ingress, and the
+# address is as stable as the DCs' (same convention: MAC = 02:00 + IPv4 hex).
+#
+# Routing inside the pod: the default route stays on the cluster network;
+# only the LAN subnet (connected) and the "routes" below go out via net1.
+# Add one route per subnet your browsers/SSH targets come from through the LAN
+# gateway (placeholder 198.51.100.0/24), and NEVER a prefix that covers the
+# cluster's pod/service CIDRs (10.42/10.43 on k3s): the API server is reached
+# through the service IP on eth0.
+# Known limitation (macvlan): a node cannot reach the macvlan address of a pod
+# running on that same node; this only matters for curl from the node itself.
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: adctl-lan
+  namespace: samba-ad-admin
+spec:
+  config: |
+    {
+      "cniVersion": "1.0.0",
+      "name": "adctl-lan",
+      "plugins": [
+        {
+          "type": "macvlan",
+          "master": "LAN_PARENT_IFACE",
+          "mode": "bridge",
+          "mac": "02:00:c0:00:02:02",
+          "ipam": {
+            "type": "static",
+            "addresses": [{ "address": "192.0.2.2/24" }],
+            "routes": [{ "dst": "198.51.100.0/24", "gw": "192.0.2.1" }]
+          }
+        },
+        {
+          "type": "tuning",
+          "sysctl": { "net.ipv6.conf.IFNAME.disable_ipv6": "1" }
+        }
+      ]
+    }

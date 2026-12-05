@@ -1,0 +1,13 @@
+# The adctl web admin lives in its OWN namespace: it needs none of the DC
+# namespace's privileges (SYS_ADMIN, host-level macvlan as the only network),
+# so it runs under the restricted Pod Security level, and the DC namespace's
+# rules (no Service/Ingress/LB, replicas <= 1, nothing else running there) stay
+# untouched. Its ServiceAccount is granted exec on the two DC pods by a Role +
+# RoleBinding in the DC namespace (rbac.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: samba-ad-admin
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
