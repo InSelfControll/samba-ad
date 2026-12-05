@@ -19,7 +19,8 @@ dn_dc() { ./vssh root@10.0.11.7 "podman exec samba-dc ldbsearch -H /var/lib/samb
 
 echo "before: AD DN $(dn_dc)"; for h in "${HOSTS[@]}"; do echo "  $h filter: $(filt "$h")  alice login: $(login "$h")"; done
 t0=$(date +%s)
-papi POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"linux-login-production\"],\"target\":\"OU=$OU\",\"new_ou\":\"$OU\"}" > tmp/mv1.out
+papi POST /api/v1/ous "{\"name\":\"$OU\",\"description\":\"access-provider OU-move test\"}" > tmp/mv0.out; echo "OU=$OU created [$PCODE]"
+papi POST /api/v1/move "{\"kind\":\"group\",\"names\":[\"linux-login-production\"],\"target\":\"OU=$OU\"}" > tmp/mv1.out
 echo "move -> OU=$OU [$PCODE]: $(msgs tmp/mv1.out)"
 J1=$(job_of tmp/mv1.out); [[ -n $J1 ]] || { echo "NO RE-APPLY JOB"; exit 1; }
 st=$(pjob_wait "$J1"); echo "re-apply job $J1: $st after $(( $(date +%s) - t0 ))s"; pjob_out "$J1" | grep -E "^adpilot"

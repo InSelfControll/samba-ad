@@ -388,7 +388,20 @@
       # without this it can hang forever waiting on the debconf readline UI.
       environment:
         DEBIAN_FRONTEND: noninteractive
+      register: _pau
       changed_when: false   # idempotent; reported via the checks below
+    # pam-auth-update refuses silently ("Local modifications to /etc/pam.d/common-*")
+    # when the files do not match its saved state - which the earlier ad-sss
+    # profile (success=end + default=1) caused on every host. The common-*
+    # files are made of profiles only (nothing is edited by hand), so
+    # regenerating them from the profiles is the right recovery.
+    - name: Regenerate common-* from the profiles when pam-auth-update saw "local modifications"
+      ansible.builtin.command:
+        argv: [pam-auth-update, --package, --force, --disable, sss, --disable, mkhomedir, --enable, ad-sss, --enable, ad-mkhomedir]
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: "'Local modifications' in (_pau.stdout ~ _pau.stderr)"
+      changed_when: true
     - name: Verify pam_mkhomedir with umask=0077 is in the PAM session stack
       ansible.builtin.command:
         argv: [grep, -q, "pam_mkhomedir.so umask=0077", /etc/pam.d/common-session]

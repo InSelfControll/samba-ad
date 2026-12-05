@@ -162,6 +162,27 @@ follows. Three mechanisms close that window:
    interval (plus the 2 min randomised delay). A lookup failure keeps the
    current file (`--keep-on-failure`): stale DNs deny, they never allow.
 
+### Failover (C03) re-measured with the `ad` provider
+
+`tests/failover-measure.sh` (one DC stopped, SSSD restarted with an emptied
+cache, immediate login; 10 iterations, 20 logins) after the switch: first run
+**19 of 20 OK**, 4.9–6.5 s on Rocky 9 with DC1 down, 0.3–0.8 s otherwise, one
+login failed after 29.5 s; second run (SSSD `debug_level = 7` on client1)
+**20 of 20 OK**, 0.3–5.7 s except one 19.7 s login; the acceptance C03 failed
+once (16.7 s) and passed on re-run. The debug log of the slow login shows what
+happened: right after the DC that had been stopped in the *previous* iteration
+was started again, the client resolved it, its LDAP port was marked
+`not working` 3 s later (not serving yet), the stopped DC's name could not be
+resolved (`Timeout while contacting DNS servers`), the SRV lookups timed out,
+SSSD went **offline** and answered the login from the cache
+(`sdap_access_decide_offline`). So the extra time is the restarted DC not yet
+serving LDAP/DNS at the start of the next iteration, not the access check: the
+`ad_access_filter` check ran offline from the cached verdict. The failure
+cases are logins whose cache had just been emptied while the client was in
+that offline window. Not an access-provider effect; the two-DC lab with the
+DCs as the clients' only name servers is the sensitive part
+([failover](#failover)).
+
 ### Offline behaviour (DCs unreachable)
 
 With the `ad` provider SSSD evaluates the filter **online** at every login and
