@@ -1,7 +1,9 @@
 # Ansible control node of the adctl container image: exactly the versions the
 # lab's venv runs (admin/deploy/k8s/Containerfile installs this file with
 # --no-deps --require-hashes off, so every transitive dependency is listed).
-ansible-core==2.21.7
+# ansible-core 2.19+ refuses Python 3.8 targets (Ubuntu 20.04 ships only 3.8):
+# capped like the host installer (admin/adctl/src/answers.rs). 2.18 needs resolvelib < 1.1.
+ansible-core==2.18.20
 pypsrp==0.9.1
 pyspnego==0.13.0
 cryptography==51.0.0
@@ -10,7 +12,7 @@ pycparser==3.12
 Jinja2==3.1.6
 MarkupSafe==3.0.4
 PyYAML==6.0.4
-resolvelib==1.2.1
+resolvelib==1.0.1
 packaging==26.4
 requests==2.34.2
 certifi==2026.11.20

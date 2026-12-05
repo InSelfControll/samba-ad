@@ -13,7 +13,8 @@ ARG BASE_IMAGE
 ARG BASE_DIGEST
 FROM ${BASE_IMAGE}@${BASE_DIGEST}
 ARG ANSIBLE_POSIX_VERSION=2.2.2
-ARG COMMUNITY_GENERAL_VERSION=14.1.0
+# community.general 12+ requires ansible-core >= 2.19; 11.x supports 2.16+
+ARG COMMUNITY_GENERAL_VERSION=11.4.10
 
 RUN set -eux; \
     apt-get update; \
