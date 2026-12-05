@@ -18,17 +18,17 @@
 {% endblock %}
 {% block content %}
 
-<div class="toolbar" role="group" aria-label="Find and arrange machines">
-  <form class="search-form" role="search" data-js-only hidden>
+<div class="toolbar" role="group" aria-label="Find and arrange machines" data-js-only hidden>
+  <form class="search-form" role="search">
     <label class="visually-hidden" for="srv-q">Search machines</label>
     <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
     <input id="srv-q" type="search" name="q" placeholder="Search machines…" autocapitalize="none" spellcheck="false" data-filter="[data-filter-row]" data-filter-noun="machines" data-filter-count="#srv-count" data-filter-empty="#srv-empty">
   </form>
-  <div class="cluster" data-js-only hidden>
+  <div class="cluster">
     <div class="cluster chips" role="group" aria-label="Quick filter">
-      <button type="button" class="btn btn-sm chip" data-filter-set="" aria-pressed="true">All</button>
-      <button type="button" class="btn btn-sm chip" data-filter-set="state-ok" aria-pressed="false"><span class="dot dot-ok" aria-hidden="true"></span>Healthy</button>
-      <button type="button" class="btn btn-sm chip" data-filter-set="state-bad" aria-pressed="false"><span class="dot dot-bad" aria-hidden="true"></span>Needs attention</button>
+      <button type="button" class="btn btn-sm chip" data-filter-state="" aria-pressed="true">All</button>
+      <button type="button" class="btn btn-sm chip" data-filter-state="ok" aria-pressed="false"><span class="dot dot-ok" aria-hidden="true"></span>Healthy</button>
+      <button type="button" class="btn btn-sm chip" data-filter-state="warn bad" aria-pressed="false"><span class="dot dot-warn" aria-hidden="true"></span>Needs attention</button>
     </div>
     <div class="cluster" role="group" aria-label="Show or hide details">
       <button type="button" class="btn btn-sm btn-ghost" data-toggle-all="open" data-toggle-target="details.host-card:not([hidden])">Expand all</button>
@@ -40,7 +40,7 @@
 
 <section class="host-list" aria-label="Linux hosts">
   {% for h in hosts %}
-  <details class="disclosure host-card" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux {% if h.join_class == "badge-ok" %}state-ok{% else %}state-bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
+  <details class="disclosure host-card" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux" data-state="{% if h.join_class == "badge-ok" %}ok{% else if h.join_class == "badge-warn" %}warn{% else %}bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
     <summary>
       <svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>
       <span class="host-name">{{ h.name }}</span>
@@ -84,7 +84,7 @@
   <table class="data compact stackable">
     <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Computer</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Operating system</th><th scope="col">DNS</th><th scope="col">OU</th></tr></thead>
     <tbody>
-    {% for w in windows %}<tr data-filter-row data-name="{{ w.name }} {{ w.os }} {{ w.ou }} {{ w.status }} windows {% if w.status_class == "badge-ok" %}state-ok{% else %}state-bad{% endif %}">
+    {% for w in windows %}<tr data-filter-row data-name="{{ w.name }} {{ w.os }} {{ w.ou }} {{ w.status }} windows" data-state="{% if w.status_class == "badge-ok" %}ok{% else if w.status_class == "badge-warn" %}warn{% else %}bad{% endif %}">
       {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ w.name }}" form="move-windows"><span class="visually-hidden">Select {{ w.name }}</span></label></td>{% endif %}
       <td class="row-title" data-label="Computer"><a href="/servers/windows/{{ w.name }}"><strong>{{ w.name }}</strong></a></td>
       <td data-label="Type"><span class="badge badge-plain badge-info">Windows</span></td>

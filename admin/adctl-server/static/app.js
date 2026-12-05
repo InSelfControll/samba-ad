@@ -255,27 +255,26 @@
       var shown = 0;
       rows.forEach(function (r) {
         var hit = !q || (r.getAttribute("data-name") || r.textContent).toLowerCase().indexOf(q) !== -1;
+        if (hit && states && (" " + states + " ").indexOf(" " + r.getAttribute("data-state") + " ") === -1) { hit = false; }
         r.hidden = !hit;
         if (hit) { shown++; }
       });
-      if (countEl) { countEl.textContent = shown + " of " + total + " " + (inp.getAttribute("data-filter-noun") || "groups") + (q ? " match “" + inp.value.trim() + "”" : ""); }
+      if (countEl) { countEl.textContent = shown + " of " + total + " " + (inp.getAttribute("data-filter-noun") || "groups") + (q ? " match “" + inp.value.trim() + "”" : "") + (states ? (q ? " and" : "") + " in the selected state" : ""); }
       if (emptyEl) { emptyEl.hidden = shown !== 0; }
     }
     inp.addEventListener("input", apply);
-    // Quick-filter chips: <button data-filter-set="text"> fills the box and filters.
-    $$("button[data-filter-set]").forEach(function (chip) {
+    // State chips: <button data-filter-state="ok|warn bad"> narrows rows whose
+    // data-state is in that space-separated list; "" shows every state. The
+    // chips combine with the text box instead of typing into it.
+    var chips = $$("button[data-filter-state]");
+    var states = "";
+    chips.forEach(function (chip) {
       chip.addEventListener("click", function () {
-        inp.value = chip.getAttribute("data-filter-set");
+        states = chip.getAttribute("data-filter-state");
+        chips.forEach(function (c) { c.setAttribute("aria-pressed", c === chip ? "true" : "false"); });
         apply();
-        syncChips();
       });
     });
-    function syncChips() {
-      $$("button[data-filter-set]").forEach(function (c) {
-        c.setAttribute("aria-pressed", c.getAttribute("data-filter-set") === inp.value.trim().toLowerCase() ? "true" : "false");
-      });
-    }
-    inp.addEventListener("input", syncChips);
     if (btn) { btn.classList.add("hide"); }
     if (inp.form) { inp.form.addEventListener("submit", function (ev) { ev.preventDefault(); apply(); }); }
   });
