@@ -381,3 +381,47 @@ bind address, `localhost`, the pod name and the `ADCTL_PUBLIC_URL` host).
 - The pod was deleted/recreated: same TLS certificate, SSH key, audit log,
   job history and inventory (PVC); sessions are gone (by design): log in
   again.
+
+## Clients of the K8s domain
+
+> **Status (2026-12-05): every pilot client is a member of ADK8S.INTERNAL**:
+> [tests/results/k8s-clients-2026-12-05.md](../tests/results/k8s-clients-2026-12-05.md).
+> The old Podman pilot domain ADPILOT.INTERNAL is shut down.
+
+| VM | IP | OS | How it is managed |
+|---|---|---|---|
+| adpilot-rocky, adpilot-u24, adpilot-u26, adk8s-client | .5, .35, .36, .31 | Rocky 9.9, Ubuntu 24.04, Ubuntu 26.04, Rocky 9.9 | app inventory group `production` |
+| adpilot-ubuntu, adpilot-suse | .6, .33 | Ubuntu 20.04, openSUSE Leap 15.6 | app inventory group `staging` |
+| adnix-client | .32 | NixOS 25.11 | native module (`nixos/pilot/configuration.nix`), not Ansible |
+| adpilot-win10, adpilot-win10b | .12, .28 | Windows 10 Pro | app *Add Windows machine* (one-time script), `OU=Windows,OU=Computers` |
+
+Scripts (`tests/k8s-pilot/clients/`, settings in `env.sh`; passwords only from the
+git-ignored `tests/k8s-pilot/secrets/`, on stdin or in request bodies):
+
+| Script | Does |
+|---|---|
+| `leave-adpilot.sh NAME IP` | takes a Linux machine out of another domain: lists files owned by AD ids (the domains number the same names differently), moves old AD homes and `/srv/app` test data aside (no chown), drops sudo markers/time stamps and krb5 caches named by old uids, removes keytab/SSSD state, revokes the old app's SSH key, FQDN + DNS → the DC pods per distribution (NetworkManager, netplan + networkd drop-in ignoring RA DNS, SUSE netconfig), disables cloud-init |
+| `onboard.sh NAME [GROUP]` (`ADDR=` for fixed addresses) | the app's SSH onboarding over the API: management user `onboard` (NOPASSWD sudo, one-time password), start → fingerprints compared with the VM's own keys → confirm (key, OS detection, preflight) → join job → Servers API `joined` |
+| `20-export-nix-policy.sh`, `nix-join.sh [NAME] [IP]` | NixOS: export the app's policy to `nixos/policy/adk8s-production.json`; after `nixos/pilot/deploy.sh switch` deliver the join password at run time and start `samba-ad-join.service` |
+| `win-move.sh VM NAME` | Windows over the qemu guest agent: validate the local admin, unjoin the old domain, DNS → DC pods, app pre-stage + one-time script (downloaded once), run, reboot, `nltest /sc_verify` |
+| `checks.sh NAME GROUP` | per-host checks (join state in the app, only ADK8S referenced, ids, logins incl. key login of a disabled user, sudo, `/srv/app` ACLs, login message, SELinux/AppArmor, break-glass) |
+| `fleet-checks.sh [apply] [revoke] [failover] [unreachable]` | policy apply ×2 (`changed=0`), Revoke now, DC pod deletion (never scaling), each DC made unreachable from the clients |
+| `win-rdp-check.sh VM IP [USER]` | RDP login of a domain user (xfreerdp under Xvfb, `/from-stdin`) checked on the machine (quser, 4624) |
+| `mkclient.sh`, `mknix.sh`, `retire-duplicate.sh` | create a fresh cloud-image client / NixOS image VM (not needed for the moved VMs); retire a VM: app remove-host, computer + DNS A via the app's `adwin.py` in the dc1 pod, `virsh shutdown` |
+
+Lessons:
+
+- **A deleted DC pod is back on its IP in ~4 s** (StatefulSet + fixed macvlan IP/MAC), so
+  "delete the pod" hardly tests client failover. Make the DC unreachable *from the
+  client* instead (`fleet-checks.sh unreachable`): all Linux clients and both Windows
+  machines kept working through the other DC (Windows: `nltest /sc_reset` → other DC,
+  Group Policy applied from it).
+- **ansible-core in the image must stay < 2.19** while Ubuntu 20.04 (Python 3.8) clients
+  exist (image r7: 2.18.20 with community.general 11.x).
+- Ubuntu clients need the router's IPv6 RDNSS ignored (networkd drop-in), otherwise
+  resolved can ask a resolver that does not know the AD zone.
+- Moving a host between domains changes the numeric ids behind the same names: never
+  chown blindly; move the old data aside and let the policy recreate ownership/ACLs.
+- Windows GPO *content* needs a Domain Admin; the K8s domain's Administrator secret is
+  deleted after provisioning, so GPO editing is an RSAT task for an admin (the app only
+  links GPOs).

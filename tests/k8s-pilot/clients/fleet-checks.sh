@@ -9,7 +9,12 @@
 #             `sss_cache -E; systemctl restart sssd` and an AD login immediately; Windows:
 #             nltest /sc_verify + gpupdate/gpresult while dc1 is gone; wait until the pod is
 #             Ready again; the same for dc2
-#   fleet-checks.sh [apply] [revoke] [failover]      (default: all three)
+#   unreachable  a deleted DC pod is back on its IP within ~5 s (StatefulSet + fixed macvlan
+#             IP), so "failover" barely tests the client side. Here each DC IP is made
+#             unreachable FROM THE CLIENT (Linux: blackhole route; Windows: outbound
+#             firewall block), then sss_cache -E + restart sssd + login / nltest /sc_reset
+#             + gpupdate + gpresult must work through the other DC; the block is removed after
+#   fleet-checks.sh [apply] [revoke] [failover] [unreachable]   (default: all four)
 set -uo pipefail
 . "$(dirname "$0")/env.sh"
 exec > >(tee "$CL_DIR/logs/fleet-checks-$(date +%Y%m%dT%H%M).log") 2>&1
@@ -17,7 +22,7 @@ pass=0 fail=0
 ok() { pass=$((pass+1)); echo "  ok   $*"; }
 bad() { fail=$((fail+1)); echo "  FAIL $*"; }
 want() { [[ $# -eq 0 ]] && return 0; local x; for x in "${ARGS[@]}"; do [[ $x == "$1" ]] && return 0; done; return 1; }
-ARGS=("$@"); [[ ${#ARGS[@]} -eq 0 ]] && ARGS=(apply revoke failover)
+ARGS=("$@"); [[ ${#ARGS[@]} -eq 0 ]] && ARGS=(apply revoke failover unreachable)
 # name address group(production|staging|nixos) login-user
 LINUX=(
   "adpilot-rocky  10.0.11.5  production alice"
@@ -83,6 +88,27 @@ if want failover; then
     for _ in $(seq 1 60); do u1=$(k -n samba-ad get pod $pod -o jsonpath='{.metadata.uid}' 2>/dev/null); [[ $u1 != "$uid0" && $(dc_ready $pod) == True ]] && break; sleep 10; done
     [[ $(dc_ready $pod) == True ]] && ok "$pod recreated by the StatefulSet and Ready again" || bad "$pod not Ready"
     ip=$(k -n samba-ad exec $pod -c samba -- ip -4 -br addr show 2>/dev/null | awk '$1 ~ /^net|^eth/ {print $3}' | tr '\n' ' '); echo "   $pod addresses: $ip"
+  done
+fi
+if want unreachable; then
+  for dcip in "$DC1_IP:dc1:$DC2_IP:dc2" "$DC2_IP:dc2:$DC1_IP:dc1"; do
+    IFS=: read ip dc oip odc <<<"$dcip"
+    echo "== $dc ($ip) unreachable from the clients"
+    for l in "${LINUX[@]}"; do
+      set -- $l; n=$1 a=$2 u=$4
+      vssh root@"$a" "ip route add blackhole $ip/32 && sss_cache -E && systemctl restart sssd" </dev/null >/dev/null 2>&1
+      t=$(vssh root@"$a" "timeout 3 bash -c '</dev/tcp/$ip/389' 2>/dev/null && echo open || echo blocked" </dev/null 2>/dev/null)
+      o=$(ulogin "$u" "$a" 'echo LOGIN-OK')
+      srv=$(vssh root@"$a" "sssctl domain-status $DOMAIN --active-server 2>/dev/null | grep -i 'AD Domain Controller' | head -1" </dev/null 2>/dev/null)
+      vssh root@"$a" "ip route del blackhole $ip/32; sss_cache -E; systemctl restart sssd" </dev/null >/dev/null 2>&1
+      [[ $t == blocked && $o == *LOGIN-OK* ]] && ok "$n: $dc blocked ($ip:389 $t), $u logs in through $odc (${srv:-sssctl n/a})" || bad "$n: $dc blocked ($t): $(echo "$o" | grep -v '^$' | tail -1)"
+    done
+    for v in "${WIN[@]}"; do
+      o=$(WINVM=$v WINEXEC_WAIT=240 "$W/winexec.py" "New-NetFirewallRule -DisplayName adk8s-block-$dc -Direction Outbound -RemoteAddress $ip -Action Block | Out-Null; ipconfig /flushdns | Out-Null; 'reach ' + (Test-NetConnection $ip -Port 389 -InformationLevel Quiet -WarningAction SilentlyContinue); nltest /sc_reset:$DOMAIN | Select-String 'Trusted DC Name|Status = '; gpupdate /force | Select-String 'Computer Policy'; gpresult /scope computer /r | Select-String 'applied from'; Remove-NetFirewallRule -DisplayName adk8s-block-$dc" 2>&1)
+      echo "$o" | grep -v '^$' | sed "s/^/   $v: /"
+      [[ $o == *"reach False"* && $o == *"\\\\$odc.$DOMAIN"* && $o == *NERR_Success* && $o == *"completed successfully"* && $o == *"applied from: *$odc"* || $o == *"reach False"* && $o == *"$odc.$DOMAIN"* && $o == *NERR_Success* && $o == *"completed successfully"* ]] \
+        && ok "$v: $dc blocked, secure channel reset to $odc, gpupdate ok ($(echo "$o" | grep -o 'applied from: *[a-z0-9.]*' | tr -s ' '))" || bad "$v with $dc blocked"
+    done
   done
 fi
 echo "== fleet: $pass ok, $fail FAIL"

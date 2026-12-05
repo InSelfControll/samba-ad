@@ -325,3 +325,23 @@ analysis and fix: [linux-clients.md#dc-mac](linux-clients.md#dc-mac).
 | `tests/lab/lab.sh ansible` ×2, B13/B14 | `changed=0 failed=0` on all three clients both runs; B13/B14 PASS (`20261205T074229Z-only.md`) |
 | Pilot: `adctl install` re-run on adpilot-dc1 and `--join` on adpilot-dc2 (unit changed → one restart each, `dc-health ready (3s)`), MACs `02:00:0a:00:0b:03/04`; adpilot-rocky + adpilot-u26: dc1 down, dc2 down, and the C03 sequence | **12 of 12 logins OK** (0.3–5.0 s), ARP entries on the pinned MACs throughout |
 | Not done | `admin/tests/smoke.sh`, `ui-shots.js` (not needed per instruction); Windows clients not re-measured (they benefit the same way: no ARP convergence after a DC restart) |
+
+## Pilot clients moved to the Kubernetes-hosted domain (2026-12-05)
+
+Report: [tests/results/k8s-clients-2026-12-05.md](../tests/results/k8s-clients-2026-12-05.md).
+The existing pilot VMs left ADPILOT.INTERNAL and joined ADK8S.INTERNAL through the K8s
+adctl app (SSH onboarding; Windows one-time script; NixOS module); ADPILOT's DCs are shut
+down.
+
+| Check | Result |
+|---|---|
+| Joined via the app: adpilot-rocky, -u24, -u26 (production), adpilot-ubuntu (20.04), adpilot-suse (staging); adnix-client (module); adpilot-win10, adpilot-win10b | PASS (Servers API `joined`, `adcli testjoin`, `nltest /sc_verify`) |
+| Only ADK8S referenced (sssd.conf, krb5, resolv.conf, hosts, keytab) | PASS on all |
+| Identities, allowed/denied logins (password and SSH key, disabled user), home 0700, sudo allowed/denied, `/srv/app` ACL + inheritance, login message, break-glass | PASS on all (openSUSE: denial without the message text, documented) |
+| SELinux/AppArmor enforcing, no unexpected denials | PASS (u26: Ubuntu's own `who` profile only) |
+| Policy apply twice | PASS: `changed=0 failed=0` on all 6 inventory hosts |
+| Revoke now | PASS: refused on all production hosts at once; restored after re-add |
+| Failover: DC pod deleted (dc1, dc2; never scaled) and each DC unreachable from the clients | PASS: Linux logins after `sss_cache -E` + sssd restart; Windows secure channel + Group Policy from the other DC |
+| RDP as `ADK8S\k8suser` | PASS on both Windows VMs |
+| GPO with settings applied | NOT DONE: needs a Domain Admin of ADK8S for GPO content (empty `K8s-Pilot-GPO` linked through the app and synced to dc2; processed from either DC) |
+| Bugs fixed | K8s image ansible-core 2.21 refused Python 3.8 targets → 2.18.20 (r7); NixOS module did not re-run `samba-ad-directories` after a re-join; app did not git-commit host add/remove (fixed by the coordinator, r8 pending) |
