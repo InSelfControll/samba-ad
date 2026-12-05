@@ -435,8 +435,13 @@ MAC from then on, so later restarts need no ARP convergence anywhere on the
 LAN (Windows clients and the other DC included).
 
 Verified in the lab after the fix: the primed sequence passes (phase 2 login
-0.4 s), `tests/acceptance.sh only t_dc_failover` **10 of 10 runs passed**,
-then the full suite. The SSSD settings above are unchanged; nothing on the
+0.4 s), `tests/acceptance.sh only t_dc_failover` **10 of 10 runs passed** (40 logins,
+0.3–5.0 s), `tests/acceptance.sh all` **28 passed, 0 failed, 1 not run** (W01;
+`tests/results/20261205T073423Z-all.md`), the lab playbook twice with
+`changed=0`, B13/B14 pass. Pilot (real VMs, `adctl install` re-run on both
+DCs): 12 of 12 logins OK on adpilot-rocky and adpilot-u26 with dc1 down, dc2
+down and in the exact C03 sequence (`tests/results/lab-c03-dc-mac-20261205.md`).
+The SSSD settings above are unchanged; nothing on the
 client can work around a layer-2 black hole.
 
 Not changed, and still slow while the first name server is down: everything
