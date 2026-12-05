@@ -38,7 +38,9 @@
 </div>
 <p class="muted small" id="srv-count" aria-live="polite">{{ hosts.len() + windows.len() }} machines</p>
 
-<section class="host-list" aria-label="Linux hosts">
+<details class="section-fold" data-remember="section-linux" open>
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><h2>Linux hosts <span class="count">{{ hosts.len() }}</span></h2><svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+<div class="host-list" aria-label="Linux hosts">
   {% for h in hosts %}
   <details class="disclosure host-card" data-remember="host-{{ h.name }}" data-filter-row data-name="{{ h.name }} {% for g in h.groups %}{{ g }} {% endfor %}{{ h.join }} {{ h.computer_ou }} {{ h.login_groups }} {{ h.sudo_groups }} linux" data-state="{% if h.join_class == "badge-ok" %}ok{% else if h.join_class == "badge-warn" %}warn{% else %}bad{% endif %}"{% if hosts.len() <= 4 %} open{% endif %}>
     <summary>
@@ -71,40 +73,51 @@
   </details>
   {% endfor %}
   {% if hosts.is_empty() %}<div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><strong>No managed hosts</strong>Add a lab container or onboard a machine over SSH.</div>{% endif %}
-</section>
+</div>
+</details>
 <div class="empty" id="srv-empty" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><strong>No machines match</strong>Try a different name, group or state, or choose All.</div>
 
-<section class="card card-flush" aria-labelledby="h-win">
-  <div class="card-head"><h2 id="h-win"><svg class="icon" aria-hidden="true"><use href="#i-windows"></use></svg>Windows machines <span class="count">{{ windows.len() }}</span></h2><a class="btn btn-ghost btn-sm" href="/help/windows">How joining works<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>
+<details class="section-fold" data-remember="section-windows" open>
+  <summary><svg class="icon" aria-hidden="true"><use href="#i-windows"></use></svg><h2>Windows machines <span class="count">{{ windows.len() }}</span></h2><svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+  <p class="section-help"><a href="/help/windows">How joining works<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></p>
   {% if let Some(e) = windows_error %}<div class="alert alert-danger" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><div class="alert-body">{{ e }}</div></div>{% endif %}
   {% if windows.is_empty() %}
   <div class="empty"><svg class="icon" aria-hidden="true"><use href="#i-windows"></use></svg><strong>No Windows machines</strong>Pre-stage a computer account with <em>Add Windows machine</em>; the machine joins with a one-time script. Not Ansible targets: GPOs apply, the Linux policy does not.</div>
   {% else %}
-  <div class="table-wrap plain stackable">
-  <table class="data compact stackable">
-    <thead><tr>{% if page.can_write %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Computer</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Operating system</th><th scope="col">DNS</th><th scope="col">OU</th></tr></thead>
-    <tbody>
-    {% for w in windows %}<tr data-filter-row data-name="{{ w.name }} {{ w.os }} {{ w.ou }} {{ w.status }} windows" data-state="{% if w.status_class == "badge-ok" %}ok{% else if w.status_class == "badge-warn" %}warn{% else %}bad{% endif %}">
-      {% if page.can_write %}<td class="select-cell" data-label="Select"><label class="check"><input type="checkbox" name="names" value="{{ w.name }}" form="move-windows"><span class="visually-hidden">Select {{ w.name }}</span></label></td>{% endif %}
-      <td class="row-title" data-label="Computer"><a href="/servers/windows/{{ w.name }}"><strong>{{ w.name }}</strong></a></td>
-      <td data-label="Type"><span class="badge badge-plain badge-info">Windows</span></td>
-      <td data-label="State"><div class="cell"><span class="badge {{ w.status_class }}">{{ w.status }}</span>{% if !w.expires.is_empty() %} <span class="sub">expires {{ w.expires }} UTC</span>{% endif %}</div></td>
-      <td data-label="Operating system">{% if w.os.is_empty() %}<span class="muted">—</span>{% else %}{{ w.os }}{% endif %}</td>
-      <td data-label="DNS">{% if w.dns.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ w.dns }}</code>{% endif %}</td>
-      <td data-label="OU"><code>{{ w.ou }}</code></td>
-    </tr>{% endfor %}
-    </tbody>
-  </table>
+  <div class="host-list" aria-label="Windows machines">
+    {% for w in windows %}
+    <details class="disclosure host-card" data-remember="win-{{ w.name }}" data-filter-row data-name="{{ w.name }} {{ w.os }} {{ w.ou }} {{ w.status }} windows" data-state="{% if w.status_class == "badge-ok" %}ok{% else if w.status_class == "badge-warn" %}warn{% else %}bad{% endif %}"{% if windows.len() <= 4 %} open{% endif %}>
+      <summary>
+        <svg class="icon" aria-hidden="true"><use href="#i-windows"></use></svg>
+        <span class="host-name">{{ w.name }}</span>
+        <span class="badge {{ w.status_class }}">{{ w.status }}</span>
+        <span class="tags host-tags"><span class="tag">windows</span></span>
+        <svg class="icon chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+      </summary>
+      <div class="body">
+        <dl class="kv">
+          <dt>State</dt><dd><span class="badge {{ w.status_class }}">{{ w.status }}</span>{% if !w.expires.is_empty() %} <span class="sub">expires {{ w.expires }} UTC</span>{% endif %}</dd>
+          <dt>Operating system</dt><dd>{% if w.os.is_empty() %}<span class="muted">—</span>{% else %}{{ w.os }}{% endif %}</dd>
+          <dt>DNS</dt><dd>{% if w.dns.is_empty() %}<span class="muted">—</span>{% else %}<code>{{ w.dns }}</code>{% endif %}</dd>
+          <dt>Computer OU</dt><dd><code>{{ w.ou }}</code></dd>
+        </dl>
+        <div class="cluster host-actions">
+          <a class="btn btn-sm" href="/servers/windows/{{ w.name }}">Open details<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          {% if page.can_write %}<label class="check"><input type="checkbox" name="names" value="{{ w.name }}" form="move-windows"><span>Select to move</span></label>{% endif %}
+        </div>
+      </div>
+    </details>
+    {% endfor %}
   </div>
   {% if page.can_write %}
   <form method="post" action="/organization/move" id="move-windows" class="form-grid bulk-bar" data-confirm="Move the selected Windows computers? The domain membership is not affected; GPOs linked to the new OU apply after the next policy refresh or restart." data-confirm-action="Move">
     <input type="hidden" name="csrf" value="{{ page.csrf }}"><input type="hidden" name="kind" value="computer"><input type="hidden" name="back" value="/servers">
-    {% call ou::picker(win_move_picker, "mw-target", "target", "Move the selected computers to", "Tick the computers above first. Linux computer accounts are moved on the Organization page.") %}{% endcall %}
+    {% call ou::picker(win_move_picker, "mw-target", "target", "Move the selected computers to", "Tick “Select to move” on the computers above first. Linux computer accounts are moved on the Organization page.") %}{% endcall %}
     <div class="form-actions"><button class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-move"></use></svg>Move selected</button></div>
   </form>
   {% endif %}
   {% endif %}
-</section>
+</details>
 
 <section class="card card-flush" aria-labelledby="h-cou">
   <div class="card-head"><h2 id="h-cou"><svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>Where Linux machines join</h2><a class="btn btn-ghost btn-sm" href="/help/organization#an-ou-for-linux-servers">OUs for Linux servers<svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></div>

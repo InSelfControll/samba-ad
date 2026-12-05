@@ -358,6 +358,18 @@ details.disclosure > .body { padding: var(--s-5); }
 /* Servers: toolbar, collapsible host cards, quick filters */
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; justify-content: space-between; margin-bottom: var(--s-3); }
 .host-list { display: grid; gap: var(--s-3); margin-bottom: var(--s-5); }
+/* collapsible section heading (Linux hosts / Windows machines) */
+details.section-fold { margin-bottom: var(--s-5); }
+details.section-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: var(--s-2); min-height: 44px; padding: var(--s-2) 0; border-radius: var(--r-sm); }
+details.section-fold > summary::-webkit-details-marker { display: none; }
+details.section-fold > summary > .icon:first-child { color: var(--text-3); flex: none; }
+details.section-fold > summary h2 { display: flex; align-items: center; gap: var(--s-2); margin: 0; }
+details.section-fold > summary .chev { margin-left: auto; color: var(--text-3); transition: transform .15s ease; }
+details.section-fold[open] > summary .chev { transform: rotate(180deg); }
+details.section-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.section-fold > .host-list { margin: var(--s-2) 0 0; }
+details.section-fold > .alert, details.section-fold > .empty, details.section-fold > .bulk-bar { margin-top: var(--s-3); }
+.section-help { margin: 0 0 var(--s-2); font-size: var(--t-sm); }
 details.host-card > summary { flex-wrap: wrap; row-gap: var(--s-2); padding: var(--s-3) var(--s-4); min-height: 56px; }
 details.host-card > summary > .icon:first-child { color: var(--text-3); flex: none; }
 details.host-card > summary .host-name { font-weight: 600; overflow-wrap: anywhere; }
