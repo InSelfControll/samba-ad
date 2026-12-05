@@ -296,3 +296,17 @@ design: [linux-clients.md#access-provider](linux-clients.md#access-provider).
 | NixOS `accessProvider = "ad"` (`samba-ad-access-filter.service` + env file, fail-closed) | `eval.nix` 20/20 true; deployed; `verify.sh` 23/24 + the fixed `login` section 4/4 |
 | Not done | locked-out accounts (lockout is off in Samba's defaults, not measured); macOS not applicable (`dsconfigad`); `admin/tests/smoke.sh`, `ui-shots.js` and the GUI live test were stopped/skipped on request in favour of the real machines (smoke: 253 checks passed before the stop) |
 
+
+## adctl web admin for the Kubernetes-hosted domain (2026-12-05)
+
+Full evidence: [k8s-pilot-adctl-2026-12-05.md](../tests/results/k8s-pilot-adctl-2026-12-05.md);
+design: [kubernetes.md#admin-web-app](kubernetes.md#admin-web-app),
+[admin-app.md#execution-backends](admin-app.md#execution-backends-adctl_backend).
+
+| Check | Result |
+|---|---|
+| `adctl-server` DC execution backend abstraction (`podman exec` unchanged; Kubernetes `pods/exec` over the API with kube-rs, no kubectl); CronJob-backed Backups page; `ADCTL_PUBLIC_URL` | `cargo fmt`, `clippy --all-targets -D warnings`, `cargo test` clean (53 server unit tests incl. argv/env/NUL construction, exec `Status` → exit code with the pilot API server's exact objects, config parsing, backup-log parsing, Job-from-CronJob); lab `adctl.service` rebuilt + restarted: login page 200, alice login 200; pilot (10.0.11.7) login page 200 |
+| Image `localhost/adctl:0.1.0-r1` (335 MB, pinned Debian 13 base + binary + ansible-core 2.21.7 venv + collections, tini, uid 65532), loaded by digest on both nodes; `k8s/admin` applied (namespace `samba-ad-admin` PSA restricted, SA with exec on the two DC pods only, macvlan attachment **10.0.11.2**, PVC, seed ConfigMap, Deployment) | pod Running on adk8s-n2, `https://10.0.11.2:8443` reachable from vlan11, certificate SAN includes 10.0.11.2 |
+| `tests/k8s-pilot/84-admin-verify.sh` against the real cluster and adk8s-client: auth matrix (admin/viewer/outsider/bad password/disabled/CSRF), 29 pages, user/group/OU/team create+delete with `kinit` and dc2 replication checks, policy, **SSH onboarding of adk8s-client through the app** + policy preview job, DCs (both healthy, `[ALL GOOD]`, 7 FSMO), Backups from the CronJob + **Run backup now** (Job from the template, encrypted bundle), Jobs, Audit, resilience (app pod deleted: same TLS cert/SSH key/audit/jobs/inventory; DC pod deleted: reported unhealthy then healthy, app untouched), RBAC `auth can-i` matrix, secrets hygiene, DC-namespace design rules | **134 passed, 0 failed** (run 3; runs 1–2 fixed test-script issues and the client's sudo setup) |
+| `tests/acceptance.sh all` after the work (`20261205T004428Z-all.md`, lab untouched by the K8s work) | **27 passed, 1 failed, 1 not run** (W01): the failure is **C03** (`dc2 down: alice@client1` login not within the window) — the same C03 state as the SSSD `access_provider = ad` run above (`20261205T001921Z-all.md`, 27/1/1); re-run of phase C: 4 passed, C03 failed identically. Not related to adctl (no client/SSSD change here); left to the access-provider work |
+| Not done | `admin/tests/smoke.sh` and `ui-shots.js` not run (per instruction); Windows join against the K8s domain; bundle list on Kubernetes is per retained Job, not a PVC listing |
